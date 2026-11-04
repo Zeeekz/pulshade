@@ -23,7 +23,9 @@ relay/pulshade-onion/
 pulshade-onion/
 tor/build/
 relay/direct-address
-website/
 relay/server-host
 relay/release.pub
 relay/admin-key.pub
+# Videos stay on disk but out of git
+website/**/*.mp4
+marketing/**/*.mp4
