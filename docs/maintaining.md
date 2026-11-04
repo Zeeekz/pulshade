@@ -1,7 +1,7 @@
 # Maintaining Pulshade
 
 Notes for running Pulshade's own server and making its builds. None of this is needed to use Pulshade, or to read
-and test the code (see [Building from source](../README.md#building-from-source)).
+the code.
 
 ## The operator's toolbox
 

@@ -71,29 +71,14 @@ An honest list. More detail is in [How Pulshade works](docs/how-it-works.md).
 
 macOS 26 or later, or iOS 26 or later.
 
-## Building from source
+## Open source
 
-The code is open so anyone can check what the app and the server do. A build you make yourself is for reading,
-testing and auditing: development builds can talk to a relay on your own Mac, while the official app only ever
-talks to Pulshade's servers.
-
-You'll need Xcode, Rust (`rustup`), Go and, for the iPhone, [XcodeGen](https://github.com/yonaskolb/XcodeGen). The first
-build compiles Tor ([Arti](https://gitlab.torproject.org/tpo/core/arti)) and its bridge transports (Snowflake and
-webtunnel, from Tor Project's [lyrebird](https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird)),
-which takes a few minutes.
-
-```bash
-./scripts/run-relay.sh            # a relay on this Mac, at 127.0.0.1:7878
-./scripts/build-app.sh debug      # builds build/Pulshade.app, a development build
-open build/Pulshade.app
-```
-
-```bash
-./scripts/test.sh                 # every test, against a throwaway relay
-```
+The code is open so anyone can read it and check what the app and the server do. Pulshade is made for people to
+use, not to build themselves: get the app from the App Store.
 
 The apps are in `Sources/Pulshade` (the Mac and iPhone share all their code), the server in `relay/`, and the Tor
-bridge in `tor/`.
+bridge in `tor/`. A build or fork someone runs for themselves must use its own servers, as the official app only ever
+talks to Pulshade's.
 
 ## Security
 
