@@ -1,53 +1,66 @@
-# Wake-up pushes
+# Push notifications (design, not built)
 
-**Status: built, always on while notifications are on.** The relay wakes a locked phone through Apple's push service
-(APNs) when a message or a friend request arrives. There is no separate switch for it (from build 19): turning
-notifications off in Settings → Notifications (or on the sign-up screen) is what stops it, and then the iPhone only
-receives while Pulshade is open, because iOS wakes a closed app only through Apple. An automatic lock keeps Pulshade
-receiving behind the passcode (unless a decoy or panic passcode is set, which needs the passcode to pick the account);
-a lock you press yourself closes everything.
+**Status: a plan for review. Nothing here exists in the app or the relay yet.**
 
-## What happens
+## Goal
 
-1. **Registering.** The phone gets a device token from Apple and tells the relay "wake this token when mail lands in
-   these mailboxes", proving the mailboxes are its own with their receive keys. They are the mailboxes your friends
-   write to and, if you have a public @handle, the one friend requests arrive at, and each shared group's current
-   mailbox. Only the main identity's mailboxes are covered, never a persona's or a decoy's. From build 22 they go in
-   parts, each in a request of its own on a Tor circuit of its own, a random few seconds apart: the handle's mailbox,
-   the one-to-one mailboxes in the same three parts they are fetched in, and each group alone. That keeps one request
-   from naming them all; it doesn't stop the relay linking them, because every part carries the same token. Over a
-   direct connection (Fast) every request comes from the same address anyway, so they go together, 256 mailboxes a
-   request, as before build 22. Mailboxes no longer covered go off together with the rest of their part. A registration
-   the relay refuses is not tried again for 15 to 60 minutes (one it couldn't be reached for, 1 to 5).
-2. **Marking messages.** Every deposit carries `x-pulshade-wake`: `1` for a message, `0` for anything else (a typing
-   signal, a receipt, a reaction). The relay can't read what's inside an envelope, so without this it couldn't tell a
-   message from a typing signal. Apps that don't send the header wake the phone as they always did.
-3. **Waking.** For a message, the relay sends Apple one push saying only "New message", and nothing about who or
-   what, with the alert tone you picked. Each message push also carries a random one-time code. On Fast, with
-   "Confirm delivery when locked" on (the default there), Pulshade's notification helper hands that code straight back
-   to the relay (`/v1/rang`), so the relay learns the wake-up reached the phone and the sender can show "delivered"
-   (`/v1/collected`). The helper holds no keys and reads nothing; it never runs with Tor on. The relay keeps each code in
-   memory only, for 15 minutes at most, and forgets it once used. The phone then fetches and decrypts as usual. A phone
-   is woken at most once every 3 seconds, however much mail lands, and the relay as a whole sends at most 30 pushes a
-   second.
-   **Calls.** If the app sent one, the relay also keeps a separate call token (Apple's VoIP push) and uses it to ring the
-   phone for an incoming call, at most once every 10 seconds.
-4. **Staying registered.** The relay keeps registrations in memory and, sealed, in a file on its disk, so a restart, crash or reboot keeps them, and a locked phone is still woken. Turning notifications off takes the phone out of the file within seconds. It
-   forgets one after 30 days without a renewal (as long as mail waits; 7 days on relays before December 2026). The phone renews every 15 minutes while Pulshade is open and at every launch. From build 26 it keeps note of which mailboxes the relay has taken (with the account, sealed like the rest): a part with a mailbox never registered goes first and without the pause between parts, renewals go longest-unrenewed first so a round cut short carries on next time, and a round under way when the app is put away gets iOS's background time to finish. While notifications are on, the app asks Apple for a device token the first time it is unlocked on an iPhone, and again at launches.
-5. **Removing.** Turning notifications off, Burn, Detach, a panic passcode or opening a decoy takes the phone's
-   registrations off the relay.
+Let people opt in to being woken when a message arrives on iPhone, without changing what Pulshade promises everyone
+else. Off by default. Settings says so plainly: *Recommended: keep this off. Notifications go through Apple, which can
+see that your phone got one and when.*
 
-## What each party learns
+## Why it costs privacy
 
-| | While notifications are on |
+iOS only wakes a closed app through Apple's push service (APNs). Using it means:
+
+1. **Apple** learns the device token and the time of each wake-up. Never message content.
+2. **Something Pulshade runs** must know "wake this token when mailbox X gets mail", which is a link between a device
+   and a mailbox. Today the relay knows no such link.
+3. **The phone's IP address reaches Apple** when the app registers, outside Tor.
+
+## Design
+
+- **Separate service.** A small push service, apart from the relay, holds the only token-to-wake-id table. The relay
+  never sees device tokens and the push service never sees mailbox keys or message envelopes.
+- **Wake ids, not mailboxes.** On opting in, the app makes a random wake id per mailbox group (per persona) and
+  registers `{wake id, device token}` with the push service, over Tor where possible (the token itself goes to Apple
+  directly, which can't be avoided).
+- **The relay pokes the wake id** when an envelope lands in a mailbox that has one. The poke carries no sender, no
+  size and no content: just "wake id W has mail". The relay learns the wake id, not the token, and the push service
+  learns the token, not the mailbox.
+- **The push is content-free.** A silent or "New message" push. The app then wakes, fetches over Tor as usual and
+  decrypts locally. Notification text still follows the existing setting (default "New message").
+- **Batching and delay.** Pokes are held a random few seconds and sent together so a push can't be lined up with one
+  specific send.
+- **Removal.** Turning the switch off, locking, Detach or Burn deletes the registration on the push service and
+  revokes the token. Registrations expire if not renewed.
+
+## What this does and doesn't protect
+
+| | With push on |
 |---|---|
-| Message content | Hidden from everyone but the recipient |
-| Apple | That your iPhone was woken for Pulshade, and when. Never who wrote or what |
-| The relay | The alert tone you picked and, for calls, a call token. Which of your mailboxes belong to one device token (in memory, and sealed on its disk), including your @handle's friend-request mailbox and your groups' mailboxes, so it can tell that handle, those chats and those groups are the same phone, and which phones are in the same group; and whether each deposit to them is a message. On Fast with "Confirm delivery when locked" on, that a wake-up reached the phone. It already saw when envelopes arrive and roughly how big they are |
-| After Burn | Apple's token for this copy of the app outlives the account. The relay is told to forget it, but a new account made in the same copy of Pulshade gets the same token, which the relay could match. Deleting and reinstalling Pulshade gets a fresh one; the Burn screen says so |
-| Your IP address | Reaches Apple when the phone registers, outside Tor, and reaches the relay as for any request |
-| Other mail | Receipts, typing signals and reactions don't wake the phone |
+| Message content | Still hidden from everyone but the recipient |
+| Who you talk to | Hidden from Apple. Hidden from the relay and the push service unless they cooperate |
+| That you use Pulshade | Apple can tell the app registered a push, and when it wakes |
+| Timing | Apple and the push service see when wake-ups happen |
+| Your IP | Reaches Apple |
 
-It's like notifications in any app, minus the content. People who need the strongest anonymity should turn
-notifications off. Settings says so plainly under Notifications.
+The honest summary for users: it's like the notifications on any app, minus the content. People who need the
+strongest anonymity should leave it off.
 
+## To decide before building
+
+1. **Who runs the push service**, and can it be a second small server beside the relay without becoming a second
+   point of failure for privacy?
+2. **Per persona or per account** wake ids. Per persona keeps personas unlinkable to Apple but costs more tokens.
+3. **Mac:** no push needed, the app can keep running.
+4. **Apple requirements:** the push entitlement, an APNs key, and a disclosure in the privacy label and policy.
+5. **Wording of the "recommended off" message** in Settings, and whether to show it again when switching on.
+
+## Work, in order
+
+1. Relay: optional wake poke, behind a setting that's off.
+2. Push service: register, remove, expire and send the content-free push.
+3. App: Settings switch (off by default) with the recommendation, registration over Tor, entitlement.
+4. Docs and policy: update [How Pulshade works](how-it-works.md), the [privacy policy](privacy-policy.md) and the
+   README's known limits.
+5. Tests: registration, removal on Burn and Detach, and that the relay never receives a token.

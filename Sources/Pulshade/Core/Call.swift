@@ -13,51 +13,36 @@ struct CallInvite: Codable, Equatable {
 /// Seals and opens call packets. Each direction has its own key, every packet its own number, and a
 /// packet that's been seen before (or is far too old) is refused. Every packet is padded to the same size,
 /// so how loud or how much someone is talking doesn't show in the sizes.
-///
-/// Each connection also picks a random salt of its own, which goes into its sending key and travels with every packet.
-/// Two of the callee's devices that answer the same call at once start counting from the same number, but with
-/// different salts they never seal under the same key and nonce.
 struct CallCrypto {
     enum Kind: UInt8 { case hello = 0, audio = 1 }
 
     /// Room for any 20 ms Opus packet at the bitrate calls use, plus its length.
     static let bodySize = 256
-    static let saltSize = 16
-    /// Kind, salt and number, in the clear and bound into the seal.
-    static let headerSize = 1 + saltSize + 8
 
-    private let key: SymmetricKey
-    private let caller: Bool
-    private let salt: Data
     private let sendKey: SymmetricKey
-    /// The other side's connections heard from, by their salt: each one's key and what it has sent. A few at most,
-    /// newest last.
-    private var peers: [(salt: Data, key: SymmetricKey, newest: UInt64, seen: Set<UInt64>)] = []
+    private let receiveKey: SymmetricKey
     private var sent: UInt64 = 0
-    static let maxPeers = 4
+    private var newest: UInt64 = 0
+    private var seen: Set<UInt64> = []
 
-    init(key: Data, caller: Bool, salt: Data = .random(CallCrypto.saltSize)) {
-        self.key = SymmetricKey(data: key)
-        self.caller = caller
-        self.salt = salt
-        sendKey = Self.derive(self.key, caller: caller, salt: salt)
-    }
-
-    /// One side's key for one connection: the call's key, which side it is, and that connection's salt.
-    private static func derive(_ key: SymmetricKey, caller: Bool, salt: Data) -> SymmetricKey {
-        HKDF<SHA256>.deriveKey(inputKeyMaterial: key, salt: salt, info: Data((caller ? "pulshade.call.caller.v2" : "pulshade.call.callee.v2").utf8),
-                               outputByteCount: 32)
+    init(key: Data, caller: Bool) {
+        func derive(_ label: String) -> SymmetricKey {
+            HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: key), info: Data(label.utf8), outputByteCount: 32)
+        }
+        let a = derive("pulshade.call.caller"), b = derive("pulshade.call.callee")
+        sendKey = caller ? a : b
+        receiveKey = caller ? b : a
     }
 
     private static func nonce(_ n: UInt64) -> ChaChaPoly.Nonce {
         try! ChaChaPoly.Nonce(data: Data(count: 4) + withUnsafeBytes(of: n.bigEndian) { Data($0) })
     }
 
-    /// `kind | salt | number | sealed`, with the kind, salt and number bound into the seal.
+    /// `kind | number | sealed`, with the kind and number bound into the seal.
     mutating func seal(_ kind: Kind, _ body: Data) -> Data? {
         guard body.count <= Self.bodySize - 2 else { return nil }
         sent += 1
-        let header = Data([kind.rawValue]) + salt + withUnsafeBytes(of: sent.bigEndian) { Data($0) }
+        let header = Data([kind.rawValue]) + withUnsafeBytes(of: sent.bigEndian) { Data($0) }
         var padded = withUnsafeBytes(of: UInt16(body.count).bigEndian) { Data($0) } + body
         padded.append(Data(count: Self.bodySize - padded.count))
         guard let box = try? ChaChaPoly.seal(padded, using: sendKey, nonce: Self.nonce(sent), authenticating: header) else { return nil }
@@ -66,31 +51,19 @@ struct CallCrypto {
 
     mutating func open(_ packet: Data) -> (Kind, Data)? {
         let bytes = Data(packet)
-        guard bytes.count >= Self.headerSize + 16, let kind = Kind(rawValue: bytes[0]) else { return nil }
-        let theirSalt = Data(bytes[1..<(1 + Self.saltSize)])
-        // Our own packets, sent back to us, are never theirs.
-        guard theirSalt != salt else { return nil }
-        let n = bytes[(1 + Self.saltSize)..<Self.headerSize].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-        let known = peers.firstIndex { $0.salt == theirSalt }
-        let peerKey = known.map { peers[$0].key } ?? Self.derive(key, caller: !caller, salt: theirSalt)
-        var newest = known.map { peers[$0].newest } ?? 0
-        var seen = known.map { peers[$0].seen } ?? []
-        // Compared without adding to the packet's own number, which could be made large enough to overflow.
-        guard n >= newest || newest - n < 100, !seen.contains(n),
-              let box = try? ChaChaPoly.SealedBox(nonce: Self.nonce(n), ciphertext: bytes[Self.headerSize..<(bytes.count - 16)],
+        guard bytes.count >= 9 + 16, let kind = Kind(rawValue: bytes[0]) else { return nil }
+        let n = bytes[1..<9].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        guard n + 100 > newest, !seen.contains(n),
+              let box = try? ChaChaPoly.SealedBox(nonce: Self.nonce(n), ciphertext: bytes[9..<(bytes.count - 16)],
                                                    tag: bytes[(bytes.count - 16)...]),
-              let padded = try? ChaChaPoly.open(box, using: peerKey, authenticating: bytes[0..<Self.headerSize]), padded.count >= 2
+              let padded = try? ChaChaPoly.open(box, using: receiveKey, authenticating: bytes[0..<9]), padded.count >= 2
         else { return nil }
         let length = Int(padded[padded.startIndex]) << 8 | Int(padded[padded.startIndex + 1])
         guard length <= padded.count - 2 else { return nil }
         let body = Data(padded.dropFirst(2).prefix(length))
         seen.insert(n)
         newest = max(newest, n)
-        if seen.count > 400 { seen = seen.filter { $0 >= newest || newest - $0 < 200 } }
-        // Only a packet that opened makes a connection known, so a stranger can't fill the list.
-        if let known { peers.remove(at: known) }
-        peers.append((theirSalt, peerKey, newest, seen))
-        if peers.count > Self.maxPeers { peers.removeFirst(peers.count - Self.maxPeers) }
+        if seen.count > 400 { seen = seen.filter { $0 + 200 > newest } }
         return (kind, body)
     }
 }
@@ -102,7 +75,6 @@ final class CallMedia: @unchecked Sendable {
 
     private let lock = NSLock()
     private var crypto: CallCrypto
-    private let session: URLSession
     private let task: URLSessionWebSocketTask
     private let onEvent: @MainActor (Event) -> Void
     private let withAudio: Bool
@@ -116,8 +88,6 @@ final class CallMedia: @unchecked Sendable {
     private var watchdog: Task<Void, Never>?
     private var greeter: Task<Void, Never>?
     private var audio: CallAudio?
-    /// Playing the ringing sound to the caller, until the other side answers.
-    private var ringing = false
     /// Packets that arrived, for tests without a microphone.
     private(set) var received: [Data] = []
 
@@ -128,23 +98,14 @@ final class CallMedia: @unchecked Sendable {
 
     init?(relay: String, invite: CallInvite, caller: Bool, withAudio: Bool, onEvent: @escaping @MainActor (Event) -> Void) {
         guard var parts = URLComponents(string: relay) else { return nil }
-        // Fail closed: only a plain-http relay (local or onion, already vetted by `Invite.allowedRelay`) may
-        // become an unencrypted `ws`. Anything unexpected is refused rather than silently downgraded.
-        switch parts.scheme?.lowercased() ?? "" {
-        case "https", "wss": parts.scheme = "wss"
-        case "http", "ws": parts.scheme = "ws"
-        default: return nil
-        }
+        parts.scheme = parts.scheme == "https" ? "wss" : "ws"
         parts.path = (parts.path.hasSuffix("/") ? String(parts.path.dropLast()) : parts.path) + "/v1/call/" + invite.room.hex
         // Each call on its own lane, so over Tor it gets its own circuit.
         guard let url = parts.url, let config = try? RelayClient.configuration(for: url, lane: "call|" + invite.room.hex) else { return nil }
         var request = URLRequest(url: url)
         // Over the onion service, joining is rate-limited per circuit only with a proof of work.
-        if Tor.isOnion(url) { request.setValue(Work.header(for: "call|" + invite.room.hex), forHTTPHeaderField: "X-Pulshade-Pow") }
-        // Pin alongside the relay's other requests, and keep the session so it can be invalidated on hang-up.
-        let session = URLSession(configuration: config, delegate: RelayPinning.shared, delegateQueue: nil)
-        self.session = session
-        task = session.webSocketTask(with: request)
+        if Tor.isOnion(url) { request.setValue(Work.proof(for: "call|" + invite.room.hex), forHTTPHeaderField: "X-Pulshade-Pow") }
+        task = URLSession(configuration: config).webSocketTask(with: request)
         task.maximumMessageSize = 16 * 1024
         crypto = CallCrypto(key: invite.key, caller: caller)
         self.onEvent = onEvent
@@ -173,11 +134,10 @@ final class CallMedia: @unchecked Sendable {
                 }
             }
             let audio = CallAudio { [weak self] packet in self?.send(.audio, packet) }
-            let (speaker, ringing) = lock.withLock {
+            let speaker = lock.withLock {
                 self.audio = audio
-                return (self.speaker, self.ringing)
+                return self.speaker
             }
-            audio?.setRingback(ringing)
             audio?.start()
             audio?.setSpeaker(speaker)
         }
@@ -193,11 +153,7 @@ final class CallMedia: @unchecked Sendable {
         watchdog?.cancel()
         audio?.stop()
         task.cancel(with: .normalClosure, reason: nil)
-        // The session is ours alone; invalidating it tears down its connection pool instead of leaking one per call.
-        session.invalidateAndCancel()
     }
-
-    deinit { stop() }
 
     /// Loudspeaker or earpiece (iPhone). Remembered, so it applies once the audio starts too.
     func setSpeaker(_ on: Bool) {
@@ -206,15 +162,6 @@ final class CallMedia: @unchecked Sendable {
             return self.audio
         }
         audio?.setSpeaker(on)
-    }
-
-    /// The ringing sound the caller hears while waiting. Remembered, so it starts with the audio if that isn't up yet.
-    func setRinging(_ on: Bool) {
-        let audio: CallAudio? = lock.withLock {
-            ringing = on
-            return self.audio
-        }
-        audio?.setRingback(on)
     }
 
     /// Sends a raw packet as audio. Tests use it in place of a microphone.
@@ -247,11 +194,7 @@ final class CallMedia: @unchecked Sendable {
             let first = !heard
             heard = true
             lastHeard = Date()
-            if opened.0 == .audio && !withAudio {
-                // Only tests without audio use this; bound it so a participant can't grow it without limit.
-                received.append(opened.1)
-                if received.count > 64 { received.removeFirst(received.count - 64) }
-            }
+            if opened.0 == .audio && !withAudio { received.append(opened.1) }
             // They're still saying hello, so they haven't heard us yet: answer.
             let reply = opened.0 == .hello && answered < 20
             if reply { answered += 1 }
@@ -272,9 +215,6 @@ final class CallAudio: @unchecked Sendable {
 
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
-    /// Plays the ringing sound while calling, on its own node so it never mixes into what's sent.
-    private let ringer = AVAudioPlayerNode()
-    private var ringbackWanted = false
     private let lock = NSLock()
     private let onPacket: (Data) -> Void
     private let opus: AVAudioFormat
@@ -284,15 +224,7 @@ final class CallAudio: @unchecked Sendable {
     /// Buffers handed to the player and not yet played, so the delay never builds up.
     private var queued = 0
     private var restarter: NSObjectProtocol?
-    private var routeWatcher: NSObjectProtocol?
-    /// Loudspeaker (iPhone) rather than the earpiece. The system forgets the override whenever the audio route
-    /// changes or echo cancelling comes on, so it's kept here and applied again each time.
-    private var speaker = false
-    private var isMuted = false
-    var muted: Bool {
-        get { lock.withLock { isMuted } }
-        set { lock.withLock { isMuted = newValue } }
-    }
+    var muted = false
 
     init?(onPacket: @escaping (Data) -> Void) {
         var description = AudioStreamBasicDescription(mSampleRate: Self.rate, mFormatID: kAudioFormatOpus, mFormatFlags: 0,
@@ -311,15 +243,12 @@ final class CallAudio: @unchecked Sendable {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-        // A call answered on the system's call screen has its session switched on by the system.
-        if !CallRinger.answeredOnScreen { try? session.setActive(true) }
+        try? session.setActive(true)
         #endif
-        // The speaker side has to be wired up before echo cancelling goes on, or the output can come up
+        // The speaker side has to be wired up before echo cancelling goes on, or the Mac's output comes up
         // with no channels and the engine won't start.
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: pcm)
-        engine.attach(ringer)
-        engine.connect(ringer, to: engine.mainMixerNode, format: pcm)
         _ = engine.outputNode
         try? engine.inputNode.setVoiceProcessingEnabled(true)
         let input = engine.inputNode.outputFormat(forBus: 0)
@@ -333,77 +262,29 @@ final class CallAudio: @unchecked Sendable {
         // The system can stop the engine mid-call (a route change, say). Start it again.
         restarter = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
                                                            queue: nil) { [weak self] _ in self?.resume() }
-        #if os(iOS)
-        // A route change (Bluetooth, headphones, echo cancelling settling) can put the sound back on the earpiece.
-        routeWatcher = NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil,
-                                                              queue: nil) { [weak self] note in
-            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
-            if reason != .override { self?.applyRoute() }
-        }
-        #endif
         resume()
     }
 
-    private var startTries = 0
-
     private func resume() {
         lock.withLock { queued = 0 }
-        guard (try? engine.start()) != nil else {
-            // The system's call screen switches the session on a moment after the call is answered; try again.
-            guard startTries < 20 else { return }
-            startTries += 1
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.resume() }
-            return
-        }
+        guard (try? engine.start()) != nil else { return }
         player.play()
-        applyRoute()
-        applyRingback()
-    }
-
-    func setRingback(_ on: Bool) {
-        lock.withLock { ringbackWanted = on }
-        applyRingback()
-    }
-
-    /// Starts or stops the ringing loop to match what's wanted. Safe to call at any time; does nothing while the
-    /// engine isn't running (it's called again when it starts).
-    private func applyRingback() {
-        let wanted = lock.withLock { ringbackWanted }
-        guard engine.isRunning else { return }
-        ringer.stop()
-        guard wanted, let buffer = Ringback.buffer(in: pcm) else { return }
-        ringer.scheduleBuffer(buffer, at: nil, options: .loops)
-        ringer.play()
     }
 
     func stop() {
         if let restarter { NotificationCenter.default.removeObserver(restarter) }
         restarter = nil
-        if let routeWatcher { NotificationCenter.default.removeObserver(routeWatcher) }
-        routeWatcher = nil
         engine.inputNode.removeTap(onBus: 0)
         player.stop()
-        ringer.stop()
         engine.stop()
         #if os(iOS)
-        if !CallRinger.answeredOnScreen { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
     }
 
     func setSpeaker(_ on: Bool) {
-        lock.withLock { speaker = on }
-        applyRoute()
-    }
-
-    private func applyRoute() {
         #if os(iOS)
-        let on = lock.withLock { speaker }
-        let session = AVAudioSession.sharedInstance()
-        // Only touch the route when it isn't already what was asked for, so this can't loop on its own change.
-        let onSpeaker = session.currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
-        let toBuiltIn = session.currentRoute.outputs.allSatisfy { [.builtInSpeaker, .builtInReceiver].contains($0.portType) }
-        guard toBuiltIn, onSpeaker != on else { return }
-        try? session.overrideOutputAudioPort(on ? .speaker : .none)
+        try? AVAudioSession.sharedInstance().overrideOutputAudioPort(on ? .speaker : .none)
         #endif
     }
 
@@ -443,8 +324,6 @@ final class CallAudio: @unchecked Sendable {
     }
 
     private func decode(_ packet: Data) -> AVAudioPCMBuffer? {
-        // An empty packet has no bytes to point at.
-        guard !packet.isEmpty else { return nil }
         let compressed = AVAudioCompressedBuffer(format: opus, packetCapacity: 1, maximumPacketSize: packet.count)
         packet.withUnsafeBytes { compressed.data.copyMemory(from: $0.baseAddress!, byteCount: packet.count) }
         compressed.byteLength = UInt32(packet.count)

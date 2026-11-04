@@ -13,9 +13,9 @@ struct CallView: View {
                 VStack(spacing: 0) {
                     Spacer(minLength: 40)
                     VStack(spacing: 16) {
-                        Avatar(image: contact?.avatar, seed: call.peer, size: 112, showsStory: false)
+                        Avatar(image: contact?.avatar, seed: call.peer, size: 112)
                             .overlay {
-                                if call.phase == .ringing, !Platform.reduceMotion {
+                                if call.phase == .ringing {
                                     Circle().strokeBorder(theme.accent.opacity(0.5), lineWidth: 2)
                                         .phaseAnimator([1.0, 1.25]) { v, s in v.scaleEffect(s).opacity(2 - s * 1.4) } animation: { _ in
                                             .easeOut(duration: 1.4)
@@ -31,7 +31,7 @@ struct CallView: View {
                     }
                     Spacer(minLength: 40)
                     controls(call)
-                        .padding(.bottom, 24)
+                        .padding(.bottom, Platform.isPhone ? 24 : 48)
                 }
                 .padding(.horizontal, 24)
             }
@@ -66,8 +66,10 @@ struct CallView: View {
                 round(call.muted ? "mic.slash.fill" : "mic.fill", call.muted ? "Unmute" : "Mute",
                       tint: call.muted ? .white : nil) { model.toggleMute() }
                 round("phone.down.fill", "End", tint: .red) { model.hangUp() }
-                round("speaker.wave.2.fill", "Speaker",
-                      tint: call.speaker ? .white : nil) { model.toggleSpeaker() }
+                if Platform.isPhone {
+                    round("speaker.wave.2.fill", "Speaker",
+                          tint: call.speaker ? .white : nil) { model.toggleSpeaker() }
+                }
             }
         }
     }
@@ -78,7 +80,7 @@ struct CallView: View {
             VStack(spacing: 8) {
                 Image(systemName: symbol)
                     .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(tint == nil ? Ink.text : (tint == .white ? .black : .white))
+                    .foregroundStyle(tint == .white ? .black : .white)
                     .frame(width: 68, height: 68)
                     .background(tint ?? Ink.raised, in: .circle)
                     .overlay(Circle().strokeBorder(tint == nil ? Ink.line : .clear))

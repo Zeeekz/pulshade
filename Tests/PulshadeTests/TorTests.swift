@@ -30,7 +30,7 @@ import PulshadeShared
 }
 
 /// A relay that's gone covers the app with the offline screen within half a minute, and coming back lifts it.
-@MainActor @Suite(.enabled(if: ProcessInfo.processInfo.environment["PULSHADE_RELAY_TEST"] == "1")) struct RelayOfflineTests {
+@MainActor @Suite struct RelayOfflineTests {
     @Test func aDeadRelayShowsAsOffline() async throws {
         let model = testModel("pulshade-offline")
         model.trafficShaping = true
@@ -49,7 +49,7 @@ import PulshadeShared
 }
 
 /// Goes out over the real Tor network, so it's off by default and runs on its own (it switches Tor on for the
-/// whole process): PULSHADE_TOR_TEST=1 swift test --filter TorNetworkTests
+/// whole process): PULSHADE_TOR_TEST=1 ./scripts/test.sh --filter TorNetworkTests
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["PULSHADE_TOR_TEST"] == "1"), .serialized)
 struct TorNetworkTests {
     init() { Tor.enabled = true }
@@ -107,7 +107,7 @@ struct TorNetworkTests {
         #expect(heard.contains("pulse"))
     }
 
-    /// A relay's own onion service, end to end: PULSHADE_TEST_ONION=http://….onion.
+    /// A relay's own onion service, end to end: PULSHADE_TEST_ONION=http://….onion (see relay/pulshade-onion/hostname).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["PULSHADE_TEST_ONION"] != nil))
     func reachesARelayOverItsOnion() async throws {
         let relay = try #require(Invite.validRelay(ProcessInfo.processInfo.environment["PULSHADE_TEST_ONION"]).flatMap(URL.init))
@@ -162,7 +162,7 @@ struct TorNetworkTests {
 }
 
 /// Connects through the built-in bridges over the real network, so it's off by default and runs on its own (Tor
-/// starts once per process): PULSHADE_BRIDGE_TEST=snowflake swift test --filter BridgeNetworkTests
+/// starts once per process): PULSHADE_BRIDGE_TEST=snowflake ./scripts/test.sh --filter BridgeNetworkTests
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["PULSHADE_BRIDGE_TEST"] != nil), .serialized)
 struct BridgeNetworkTests {
     @Test func reachesTorThroughABridge() async throws {
@@ -208,35 +208,7 @@ struct BridgeNetworkTests {
         Bridges.forget()
         Bridges.reload()
         #expect(!FileManager.default.fileExists(atPath: Bridges.file.path))
-        #expect(Bridges.current == .auto && !Bridges.autoUsesSnowflake && Bridges.customLines.isEmpty)
-    }
-
-    @Test func theTorSwitchIsSealedWithTheChoiceAndOlderOnesMoveIn() throws {
-        let folder = testDirectory("pulshade-bridges")
-        Bridges.file = folder.appendingPathComponent("bridges.sealed")
-        let defaults = UserDefaults.standard
-        defer { Bridges.forget(); defaults.removeObject(forKey: "pulshade.tor"); try? FileManager.default.removeItem(at: folder) }
-
-        // A switch an older build left in the preferences file is moved into the sealed file and removed there.
-        defaults.set(false, forKey: "pulshade.tor")
-        Bridges.reload()
-        #expect(Bridges.torSwitch == false)
-        #expect(defaults.object(forKey: "pulshade.tor") == nil, "nothing about the switch is left in the clear")
-        Bridges.reload()
-        #expect(Bridges.torSwitch == false, "it was kept in the sealed file")
-
-        // Saving a bridge choice keeps the switch, and saving the switch keeps the choice.
-        Bridges.remember(.snowflake)
-        Bridges.reload()
-        #expect(Bridges.torSwitch == false && Bridges.current == .snowflake)
-        Bridges.rememberTor(true)
-        Bridges.reload()
-        #expect(Bridges.torSwitch == true && Bridges.current == .snowflake)
-        #expect(defaults.object(forKey: "pulshade.tor") == nil)
-
-        Bridges.forget()
-        Bridges.reload()
-        #expect(Bridges.torSwitch == nil, "Burn leaves no trace of the switch")
+        #expect(Bridges.current == .off && Bridges.customLines.isEmpty)
     }
 
     @Test func aChoiceFromOlderBuildsMovesOutOfThePreferences() throws {
@@ -252,26 +224,6 @@ struct BridgeNetworkTests {
         #expect(UserDefaults.standard.object(forKey: "pulshade.bridges.custom") == nil)
         Bridges.reload()
         #expect(Bridges.current == .snowflake)
-    }
-
-    @Test func automaticGoesDirectUntilSnowflakeIsNeededAndRemembersIt() throws {
-        let folder = testDirectory("pulshade-bridges-auto")
-        Bridges.file = folder.appendingPathComponent("bridges.sealed")
-        defer { Bridges.forget(); try? FileManager.default.removeItem(at: folder) }
-        Bridges.forget()
-        #expect(Bridges.current == .auto && !Bridges.active && Bridges.lines.isEmpty)
-
-        Bridges.switchAuto(toSnowflake: true)
-        #expect(Bridges.active && Bridges.usable(Bridges.lines) == Bridges.builtIn[.snowflake]?.count)
-        Bridges.reload()
-        #expect(Bridges.current == .auto && Bridges.autoUsesSnowflake, "remembered for the next launch")
-
-        Bridges.switchAuto(toSnowflake: false)
-        #expect(!Bridges.active && Bridges.lines.isEmpty)
-
-        // A choice made by hand isn't touched by the automatic one.
-        Bridges.remember(.off)
-        #expect(!Bridges.switchAuto(toSnowflake: true) && !Bridges.active)
     }
 }
 

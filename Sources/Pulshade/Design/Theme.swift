@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// One of the complete looks: every surface, text colour and accent comes from here.
+/// One of three complete looks: every surface, text colour and accent comes from here.
 struct Theme: Identifiable, Equatable {
     let id: String
     let name: String
     let scheme: ColorScheme
     let colors: [Color]
     let ink: Palette
+    /// How strongly the drifting glow behind the app shows through. Zero keeps the background flat.
+    var glow: Double = 0
 
     var accent: Color { colors[0] }
     /// A restrained two-tone version of the accent, for primary buttons and your own bubbles.
@@ -17,6 +19,9 @@ struct Theme: Identifiable, Equatable {
     /// The full palette, kept for the logo and onboarding artwork.
     var vivid: LinearGradient {
         LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+    var angular: AngularGradient {
+        AngularGradient(colors: colors + [colors[0]], center: .center)
     }
     /// Accent tinted for backgrounds of selected things.
     var wash: Color { colors[0].opacity(scheme == .light ? 0.12 : 0.14) }
@@ -33,24 +38,19 @@ struct Theme: Identifiable, Equatable {
                                          raised: .hex(0x1C1C20), hover: .hex(0x232328), line: .white.opacity(0.065),
                                          text: .white.opacity(0.93), dim: .white.opacity(0.58), faint: .white.opacity(0.34),
                                          onAccent: .black))
-    /// Soft charcoal grays, a step lighter than Dark, with a chartreuse accent that pops against them.
-    static let graphite = Theme(id: "graphite", name: "Graphite", scheme: .dark,
-                                colors: [.hex(0xC8F560), .hex(0x7FE3C4), .hex(0xF2C66E)],
-                                ink: Palette(void: .hex(0x17181B), base: .hex(0x1E2024), surface: .hex(0x282A2F),
-                                             raised: .hex(0x32353B), hover: .hex(0x3C4047), line: .white.opacity(0.09),
-                                             text: .white.opacity(0.92), dim: .white.opacity(0.6), faint: .white.opacity(0.38),
-                                             onAccent: .hex(0x14170A)))
+    /// Deep midnight violet with a slow glow moving behind glass-like panels, and a violet-to-rose accent.
+    static let pulse = Theme(id: "pulse", name: "Pulse", scheme: .dark,
+                             colors: [.hex(0x9D7BFF), .hex(0xF06BC4), .hex(0x5FD3E8)],
+                             ink: Palette(void: .hex(0x070515), base: .hex(0x0A0818).opacity(0.58), surface: .hex(0x17132E).opacity(0.74),
+                                          raised: .hex(0x221D40).opacity(0.85), hover: .hex(0x2D2654), line: .hex(0xCBB8FF).opacity(0.11),
+                                          text: .hex(0xF4F0FF).opacity(0.95), dim: .hex(0xD9CFFF).opacity(0.62),
+                                          faint: .hex(0xC9BCF5).opacity(0.38), onAccent: .white),
+                             glow: 1)
 
-    static let all: [Theme] = [light, dark, graphite]
+    static let all: [Theme] = [light, dark, pulse]
 
-    /// Themes that were removed open as the closest one left; unknown ids open as Dark.
-    static func named(_ id: String) -> Theme {
-        switch id {
-        case "sand": light
-        case "midnight", "pulse": dark
-        default: all.first { $0.id == id } ?? dark
-        }
-    }
+    /// Ids from before there were three themes were all dark, so they open as Dark.
+    static func named(_ id: String) -> Theme { all.first { $0.id == id } ?? dark }
 }
 
 /// The colours of one theme's surfaces and text.
@@ -68,7 +68,7 @@ enum Signature {
     ]
 
     static func color(_ index: Int?, seed: String) -> Color {
-        colors[(index ?? seed.stableHash).wrapped(colors.count)]
+        colors[(index ?? abs(seed.stableHash)) % colors.count]
     }
 }
 
@@ -103,12 +103,6 @@ struct Heading: View {
             .foregroundStyle(Ink.text)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
-}
-
-extension Int {
-    /// This number as an index into something `count` long. Negative ones wrap too, so a number sent by someone
-    /// else can never point outside.
-    func wrapped(_ count: Int) -> Int { ((self % count) + count) % count }
 }
 
 extension Color {
@@ -219,32 +213,6 @@ struct IconButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.snappy(duration: 0.15), value: configuration.isPressed)
             .contentShape(RoundedRectangle(cornerRadius: size * 0.3))
-    }
-}
-
-/// A round icon button for the top bar. `prominent` fills it with the accent, for the main action.
-struct BarButtonStyle: ButtonStyle {
-    var prominent = false
-    /// Colours the glyph, such as the burn gradient; plain buttons use the dim ink.
-    var tint: AnyShapeStyle?
-    var size: CGFloat = 38
-    @Environment(\.theme) private var theme
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: size * 0.43, weight: .semibold))
-            .foregroundStyle(prominent ? AnyShapeStyle(Ink.onAccent.opacity(0.85)) : (tint ?? AnyShapeStyle(Ink.dim)))
-            .frame(width: size, height: size)
-            .background {
-                Circle().fill(prominent ? AnyShapeStyle(theme.accent) : AnyShapeStyle(configuration.isPressed ? Ink.hover : Ink.raised))
-            }
-            .overlay { if !prominent { Circle().strokeBorder(Ink.line) } }
-            .shadow(color: prominent ? theme.accent.opacity(0.35) : .clear, radius: 8, y: 2)
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .opacity(enabled ? 1 : 0.4)
-            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
-            .contentShape(Circle())
     }
 }
 

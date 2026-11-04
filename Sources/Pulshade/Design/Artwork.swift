@@ -1,70 +1,115 @@
 import SwiftUI
 import CryptoKit
 
-/// The flat background behind every screen: nothing animates or blurs behind the chats and the keyboard.
+/// Slowly drifting glow orbs behind every screen.
 struct Backdrop: View {
-    var body: some View {
-        Ink.void.ignoresSafeArea().allowsHitTesting(false)
-    }
-}
-
-/// The signed-out and locked screens' background: the theme's darkest surface with one soft, still light falling from
-/// above in the accent colour. Nothing on it moves.
-struct Aurora: View {
     @Environment(\.theme) private var theme
+    var intensity: Double = 1
 
     var body: some View {
-        ZStack {
-            Ink.void
-            Rectangle()
-                .fill(EllipticalGradient(colors: [theme.accent.opacity(theme.scheme == .light ? 0.10 : 0.13),
-                                                  theme.accent.opacity(0.03), .clear],
-                                         center: UnitPoint(x: 0.5, y: -0.1),
-                                         startRadiusFraction: 0, endRadiusFraction: 0.8))
+        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            Canvas { ctx, size in
+                ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Ink.void))
+                let orbs: [(Double, Double, Double, Int)] = [
+                    (0.13, 0.0, 0.62, 0), (0.09, 2.1, 0.5, 1), (0.11, 4.2, 0.55, 2), (0.07, 1.3, 0.4, 0),
+                ]
+                ctx.addFilter(.blur(radius: min(size.width, size.height) * 0.12))
+                for (speed, phase, scale, color) in orbs {
+                    let x = size.width * (0.5 + 0.38 * cos(t * speed + phase))
+                    let y = size.height * (0.5 + 0.34 * sin(t * speed * 1.3 + phase * 0.7))
+                    let r = max(size.width, size.height) * scale * 0.5
+                    ctx.opacity = 0.2 * intensity
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                             with: .color(theme.colors[color % theme.colors.count]))
+                }
+            }
         }
+        .overlay(Grain().opacity(0.025))
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }
 }
 
-/// The lock screen's cover: the mark, the name and the word Locked on the plain background, with a quiet hint to swipe
-/// at the bottom. It shows nothing of the account and nothing on it moves.
-struct LockWallpaper: View {
-    /// Taps on the hint, for VoiceOver where swiping is awkward.
-    var onOpen: () -> Void = {}
+/// The signed-out screens' background: near-black with one soft light falling from above in the theme's
+/// colour, a faint dot grid that fades out toward the edges, and a slow breath so it never feels static.
+struct Aurora: View {
+    @Environment(\.theme) private var theme
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer()
-            PulseMark(size: 76)
-            Wordmark(size: 19)
-                .padding(.top, 22)
-            Label("Locked", systemImage: "lock.fill")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Ink.faint)
-                .padding(.top, 10)
-            Spacer()
-            Spacer()
-            Button(action: onOpen) {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
-                    Text("Swipe to unlock").font(.system(size: 15, weight: .medium))
+        TimelineView(.animation(minimumInterval: 1 / 20)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let breath = 0.5 + 0.5 * sin(t * 0.35)
+            GeometryReader { geo in
+                let size = geo.size
+                let reach = max(size.width, size.height)
+                ZStack {
+                    Ink.void
+                    // The main light, falling from just above the top edge and fading out with no edge of its own.
+                    Rectangle()
+                        .fill(EllipticalGradient(colors: [theme.accent.opacity(0.20 + 0.05 * breath),
+                                                          theme.accent.opacity(0.06), .clear],
+                                                 center: UnitPoint(x: 0.5, y: -0.08),
+                                                 startRadiusFraction: 0, endRadiusFraction: 0.85))
+                    // A cooler second tone low on the opposite side, barely there.
+                    Circle()
+                        .fill(RadialGradient(colors: [theme.colors[theme.colors.count - 1].opacity(0.07), .clear],
+                                             center: .center, startRadius: 0, endRadius: reach * 0.45))
+                        .frame(width: reach * 0.9, height: reach * 0.9)
+                        .position(x: size.width * 0.85, y: size.height * 1.02)
+                    DotGrid(spacing: 22)
+                        .mask(RadialGradient(colors: [.white, .white.opacity(0.35), .clear],
+                                             center: UnitPoint(x: 0.5, y: 0.22), startRadius: 0, endRadius: reach * 0.62))
+                        .opacity(0.9)
+                    // A hairline of light where the glow meets the dark.
+                    LinearGradient(colors: [.clear, theme.accent.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(height: 1)
+                        .frame(width: size.width * 0.7)
+                        .blur(radius: 0.5)
+                        .position(x: size.width * 0.5, y: 0.5)
                 }
-                .foregroundStyle(Ink.dim)
-                .frame(minHeight: 44)
-                .padding(.horizontal, 20)
-                .contentShape(.rect)
             }
-            .buttonStyle(.plain)
-            .padding(.bottom, 20)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Aurora())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Pulshade is locked")
-        .accessibilityHint("Swipe left to enter your passcode")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { onOpen() }
+        .background(Ink.void)
+        .overlay(Grain().opacity(0.02))
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+}
+
+/// A grid of very faint dots, like graph paper in the dark.
+struct DotGrid: View {
+    var spacing: CGFloat
+
+    var body: some View {
+        Canvas { ctx, size in
+            let dot: CGFloat = 1.2
+            var y = spacing / 2
+            while y < size.height {
+                var x = spacing / 2
+                while x < size.width {
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - dot / 2, y: y - dot / 2, width: dot, height: dot)),
+                             with: .color(Ink.text.opacity(0.1)))
+                    x += spacing
+                }
+                y += spacing
+            }
+        }
+    }
+}
+
+/// Fine static noise that stops gradients looking flat.
+struct Grain: View {
+    var body: some View {
+        Canvas { ctx, size in
+            var rng = SeededRandom(seed: 7)
+            for _ in 0..<Int(size.width * size.height / 90) {
+                let p = CGPoint(x: rng.next() * size.width, y: rng.next() * size.height)
+                ctx.fill(Path(CGRect(origin: p, size: CGSize(width: 1, height: 1))),
+                         with: .color(.white.opacity(rng.next())))
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -105,20 +150,14 @@ struct GenerativeArt: View {
 /// owner's signature colour on a quiet disc, so a default picture looks like part of the app, not a placeholder.
 struct Avatar: View {
     @Environment(AppModel.self) private var model: AppModel?
-    @Environment(\.theme) private var theme
     var image: Data?
     var seed: String
     var size: CGFloat = 44
     var symbol: String?
-    /// Whether a story nobody here has watched yet makes the picture glow and tapping it open the story. Off where
-    /// a tap means something else (the story viewer itself, a banner, a call, a list you pick from), and where the
-    /// caller draws its own ring.
-    var showsStory = true
 
     var body: some View {
-        let reel = showsStory ? model?.unwatchedReel(of: seed) : nil
         ZStack {
-            if let image, let ns = DecodedImages.image(image) {
+            if let image, let ns = PlatformImage(data: image) {
                 Image(platformImage: ns).resizable().scaledToFill()
             } else {
                 PulseArt(tint: Signature.tint(for: seed, model: model), size: size, symbol: symbol)
@@ -127,34 +166,6 @@ struct Avatar: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay(Circle().strokeBorder(Ink.line))
-        .overlay {
-            if reel != nil {
-                Circle().strokeBorder(theme.accent, lineWidth: max(1.5, size * 0.045))
-                    .padding(-size * 0.07)
-                    .shadow(color: theme.accent.opacity(0.85), radius: max(3, size * 0.1))
-                    .allowsHitTesting(false)
-            }
-        }
-        .modifier(OpensStory(reel: reel, model: model))
-    }
-}
-
-/// Makes a picture open its owner's story when tapped. Without one it adds nothing, so the picture's usual tap
-/// (or the row it sits in) still works.
-private struct OpensStory: ViewModifier {
-    var reel: StoryReel?
-    var model: AppModel?
-
-    func body(content: Content) -> some View {
-        if let reel, let model {
-            content
-                .contentShape(Circle())
-                .onTapGesture { Haptics.tick(); model.storyToOpen = reel }
-                .accessibilityAddTraits(.isButton)
-                .accessibilityHint("Opens their story")
-        } else {
-            content
-        }
     }
 }
 
@@ -202,41 +213,15 @@ struct StoryRing<Content: View>: View {
     @Environment(\.theme) private var theme
     var active: Bool
     var size: CGFloat
-    /// 0...1 while the story is still going out: an arc fills slowly round the picture. Nil when it isn't.
-    var uploading: Double?
-    /// Nobody has viewed it yet: the ring glows.
-    var glow = false
     @ViewBuilder var content: Content
-    @State private var spin = false
-    @State private var pulse = false
 
     var body: some View {
         ZStack {
-            if let uploading {
-                Circle().strokeBorder(Ink.line, lineWidth: 2.5)
-                Circle()
-                    .trim(from: 0, to: max(uploading, 0.06))
-                    .stroke(theme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                    .padding(1.25)
-                    .rotationEffect(.degrees(-90))
-                    .animation(.smooth(duration: 0.6), value: uploading)
-                    .rotationEffect(.degrees(spin ? 360 : 0))
-                    .animation(.linear(duration: 2.4).repeatForever(autoreverses: false), value: spin)
-            } else {
-                Circle()
-                    .strokeBorder(active ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.line), lineWidth: glow ? 2.5 : 2)
-                    .shadow(color: theme.accent.opacity(glow ? (pulse ? 0.95 : 0.45) : 0), radius: glow ? (pulse ? 9 : 4) : 0)
-                    .shadow(color: theme.accent.opacity(glow ? 0.5 : 0), radius: glow ? 3 : 0)
-            }
+            Circle()
+                .strokeBorder(active ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.line), lineWidth: 2)
             content.padding(4)
         }
         .frame(width: size, height: size)
-        .animation(.smooth(duration: 0.4), value: uploading == nil)
-        .onAppear { spin = true }
-        .task(id: glow) {
-            guard glow else { pulse = false; return }
-            withAnimation(.easeInOut(duration: 1.3).repeatForever(autoreverses: true)) { pulse = true }
-        }
     }
 }
 

@@ -29,8 +29,8 @@ struct AnonymityReport: View {
                         .font(.system(size: 26))
                         .foregroundStyle(hidden ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Color.orange))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(branded: hidden ? "Your IP address is hidden from the server"
-                             : stuck ? "PULSHADE can't connect" : "The server can see your IP address")
+                        Text(branded: hidden ? "Your IP address is hidden from the relay"
+                             : stuck ? "PULSHADE can't connect" : "The relay can see your IP address")
                             .font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.text)
                         Text(summary).font(.system(size: 13)).foregroundStyle(Ink.dim)
                             .fixedSize(horizontal: false, vertical: true)
@@ -40,7 +40,7 @@ struct AnonymityReport: View {
                 .padding(16)
             }
 
-            SettingsGroup("What the server sees", footer: seenFooter) {
+            SettingsGroup("What the relay sees", footer: seenFooter) {
                 SettingRow("Address") {
                     if checking {
                         ProgressView().controlSize(.small)
@@ -109,34 +109,34 @@ struct AnonymityReport: View {
     }
 
     private var summary: String {
-        if onion { return "Everything goes over Tor, all the way to the server. Nobody along the way sees both you and the server." }
-        if tor { return "Everything goes over Tor. The server sees Tor's address, not yours." }
-        if stuck { return "Tor is on, but this server is on your own network, which Tor can't reach. Use the server's Tor address, or turn Tor off." }
-        if local { return "Your server is on your own network, which Tor can't reach, so the connection is direct." }
+        if onion { return "Your relay is an onion service: everything goes over Tor, and no Tor exit sees your traffic either." }
+        if tor { return "Everything goes over Tor. The relay sees a Tor exit's address instead of yours." }
+        if stuck { return "Tor is on, but your relay is on your own network, which Tor can't reach. Use the relay's onion address, or turn Tor off." }
+        if local { return "Your relay is on your own network, which Tor can't reach, so the connection is direct." }
         return "Turn on Tor in Settings → Network to hide it."
     }
 
     private var seenFooter: String {
         guard let seen else { return "Asked on a connection of its own, so it isn't tied to your messages." }
         if seen.hasPrefix("fd") && seen.contains(":") {
-            return "Over Tor the server never gets an IP address. It makes up a number for each connection, only to count requests."
+            return "Onion connections have no IP address. The relay makes one up for each circuit, only to count requests."
         }
-        if tor { return "This is Tor's address, shared with many other Tor users. Yours isn't sent." }
+        if tor { return "This is a Tor exit's address, shared with many other Tor users. Yours isn't sent." }
         if local { return "This is your device's address on your own network." }
         return "This is your public IP address, or your VPN's if you use one."
     }
 
     private var circuitsFooter: String {
         let ends = onion
-            ? "the last one is a meeting point that sees neither you nor the server, which reaches it through Tor relays of "
+            ? "the last one is a meeting point that sees neither you nor the relay, which joins it through Tor relays of "
                 + "its own, not shown here."
             : "the last one only sees where you're going."
-        return "Each persona, inbox and call takes its own route through Tor. The first stop on each sees your IP "
+        return "Each persona, inbox and call has its own circuit. The first relay on each (the guard) sees your IP "
             + "address but not where you're going; " + ends + " Only kept in memory."
     }
 
     private func path(_ hops: [String]) -> String {
-        (["You"] + hops.map { $0 == "onion" ? "server" : $0.isEmpty ? "?" : $0 }).joined(separator: " → ")
+        (["You"] + hops.map { $0 == "onion" ? "relay (onion)" : $0.isEmpty ? "?" : $0 }).joined(separator: " → ")
     }
 
     /// A lane's name for people: whose it is and what it's for.
@@ -149,6 +149,7 @@ struct AnonymityReport: View {
         switch name {
         case "main": return persona("main")
         case "send": return "Sending"
+        case "link": return "Linking devices"
         case "reports": return "Reports"
         case "call": return "Call"
         case "preview": return "Link previews"
@@ -160,39 +161,29 @@ struct AnonymityReport: View {
 
     private struct Check { var ok: Bool; var title: String; var detail: String }
 
-    /// Whether outside checkers have lately confirmed that everyone is shown the same usernames. Nothing while none are set.
-    private var nameChecks: [Check] {
-        guard let standing = model.nameWitnessStanding() else { return [] }
-        let ago = standing.since.formatted(.relative(presentation: .named))
-        return [Check(ok: !standing.overdue, title: "Usernames double-checked",
-                      detail: standing.signed ? "Outside checkers last confirmed everyone is shown the same usernames \(ago)."
-                          : "Outside checkers haven't confirmed the usernames yet. First asked \(ago).")]
-    }
-
     private var checks: [Check] {
         let security = model.data.security
         return [
             Check(ok: tor, title: tor ? "Tor is on" : "Tor is off",
-                  detail: tor ? "The server never learns your IP address." : "The server sees your IP address on every request."),
+                  detail: tor ? "The relay never learns your IP address." : "The relay sees your IP address on every request."),
             Check(ok: onion || relay?.scheme == "https" || local,
-                  title: onion ? "Server reached inside Tor" : relay?.scheme == "https" ? "Server over HTTPS" : "Server on your own network",
-                  detail: onion ? "Encrypted end to end by Tor, and nobody learns where the server is."
+                  title: onion ? "Onion relay" : relay?.scheme == "https" ? "Relay over HTTPS" : "Relay on your own network",
+                  detail: onion ? "Encrypted end to end by Tor, and nobody learns where the relay is."
                       : "Messages are end-to-end encrypted either way; this only protects the connection."),
             Check(ok: tor, title: "Separate connections per persona",
-                  detail: tor ? "Each persona, public inbox and call takes its own route through Tor, so they can't be linked by address."
+                  detail: tor ? "Each persona, public inbox and call has its own Tor circuit, so they can't be linked by address."
                       : "Personas use separate connections, but all from the same IP address."),
             Check(ok: true, title: "Random timing",
-                  detail: "Checking for messages, sending receipts and joining calls each wait a random moment, so the server can't line them up."),
-            Check(ok: !security.linkPreviews || tor, title: security.linkPreviews && !tor ? "Link previews are on" : "Link previews are off",
-                  detail: tor ? "With Tor on, links you send never make your device visit the website."
-                      : !security.linkPreviews ? "Links you send don't make your device visit the website."
-                      : "Building a preview visits the website directly."),
+                  detail: "Fetches, receipts and call joins wait random moments, so the relay can't line them up."),
+            Check(ok: !security.linkPreviews || tor, title: security.linkPreviews ? "Link previews are on" : "Link previews are off",
+                  detail: !security.linkPreviews ? "Links you send don't make your device visit the website."
+                      : tor ? "Previews are fetched over a Tor circuit of their own, so the website never sees your IP address."
+                      : "With Tor off, building a preview visits the website directly."),
             Check(ok: security.notificationContent == .hidden || !security.notifications,
                   title: "Notification text",
                   detail: security.notificationContent == .hidden || !security.notifications
                       ? "Notifications only say \"New message\"."
                       : "Names or text appear in notifications, which the system stores outside PULSHADE's encryption."),
-        ] + nameChecks + [
             Check(ok: security.blockCapture, title: "Screen protection",
                   detail: security.blockCapture ? "Screenshots and recordings of PULSHADE come out blank or covered."
                       : "PULSHADE can be captured in screenshots and recordings."),

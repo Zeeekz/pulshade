@@ -1,5 +1,5 @@
 # The iPhone app. Generate the Xcode project with: xcodegen generate
-# Pulshade is iPhone only. The Swift package also builds the code on macOS, but only so `swift test` can run.
+# (The Mac app builds with Swift Package Manager: ./scripts/build-app.sh)
 name: Pulshade
 options:
   deploymentTarget:
@@ -13,7 +13,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.1.1"
+    MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     # Crash messages and debug info carry source paths; these keep the home folder's name out of the app.
     OTHER_SWIFT_FLAGS: "$(inherited) -enable-upcoming-feature ConciseMagicFile -file-prefix-map $(SRCROOT)=."
@@ -33,71 +33,13 @@ targets:
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework
       - sdk: libresolv.tbd
-      # The notification helper (two ticks while the phone is locked), carried inside the app.
-      - target: PulshadeNotify
-      # Argon2id for the passcode (Sources/CArgon2/README.md).
-      - target: CArgon2
-    # A Release build with no relay would fall back to this machine and leave Tor off by default. Fail before compiling.
-    preBuildScripts:
-      - name: Check relay
-        basedOnDependencyAnalysis: false
-        script: |
-          if [ "$CONFIGURATION" = "Release" ] && [ -z "$PULSHADE_RELAY" ]; then
-            echo "error: PULSHADE_RELAY is empty; a release build must name its relay."
-            exit 1
-          fi
-          case "$PULSHADE_RELAY" in
-            ""|http://?*|https://?*) ;;
-            *) echo "error: PULSHADE_RELAY must be an http(s) URL: $PULSHADE_RELAY"; exit 1 ;;
-          esac
-          if [ "$CONFIGURATION" = "Release" ]; then
-            # A release must never point into this machine or a private network, and plain http only for an onion
-            # service (Tor encrypts it end to end). Anything else would be reachable in the clear.
-            scheme="${PULSHADE_RELAY%%://*}"
-            rest="${PULSHADE_RELAY#*://}"
-            authority="${rest%%/*}"
-            case "$authority" in
-              \[*) echo "error: a release relay must be a hostname, not an IPv6 literal: $PULSHADE_RELAY"; exit 1 ;;
-            esac
-            host="${authority%%:*}"
-            host="${host##*@}"
-            case "$host" in
-              ""|localhost|0.0.0.0|127.*|10.*|192.168.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|"::1"|*.local)
-                echo "error: a release relay must not be a local or private address: $PULSHADE_RELAY"; exit 1 ;;
-            esac
-            if [ "$scheme" = "http" ] && [ "${host%.onion}" = "$host" ]; then
-              echo "error: a release relay over plain http must be an .onion: $PULSHADE_RELAY"; exit 1
-            fi
-            # Without these a release ships unpinned, or with report and announcement authenticity checks silently off.
-            [ -n "$PULSHADE_RELAY_PIN" ] || { echo "error: PULSHADE_RELAY_PIN is empty; a release build must pin its relay."; exit 1; }
-            [ -n "$PULSHADE_ADMIN_KEY" ] || { echo "error: PULSHADE_ADMIN_KEY is empty; a release build must carry it."; exit 1; }
-            [ -n "$PULSHADE_RECORD_KEY" ] || { echo "error: PULSHADE_RECORD_KEY is empty; a release build must check the name record's signatures."; exit 1; }
-          fi
-    # Push: Xcode swaps "development" for "production" when it signs a build for TestFlight or the App Store.
-    entitlements:
-      path: ios/Pulshade.entitlements
-      properties:
-        aps-environment: development
-        # The app's own group first, so everything it keeps in the Keychain stays where only it can read it. The
-        # shared group holds only the notification helper's items (HelperStore).
-        keychain-access-groups:
-          - $(AppIdentifierPrefix)app.pulshade.ios
-          - $(AppIdentifierPrefix)app.pulshade.shared
-        # Web links (https://pulsh.me/name, /+#code) open in Pulshade: the domain's apple-app-site-association names
-        # this app. Keep it in step with PULSHADE_LINK_DOMAIN below.
-        com.apple.developer.associated-domains:
-          - applinks:$(PULSHADE_LINK_DOMAIN)
     info:
       path: ios/Info.plist
       properties:
-        CFBundleDisplayName: Pulshade
+        CFBundleDisplayName: PULSHADE
         PulshadeRelay: $(PULSHADE_RELAY)
         PulshadeRelayDirect: $(PULSHADE_RELAY_DIRECT)
         PulshadeRelayPin: $(PULSHADE_RELAY_PIN)
-        PulshadeRecordKey: $(PULSHADE_RECORD_KEY)
-        PulshadeWitnesses: $(PULSHADE_WITNESSES)
-        PulshadeLinkDomain: $(PULSHADE_LINK_DOMAIN)
-        PulshadeKeychainGroup: $(AppIdentifierPrefix)app.pulshade.shared
         PulshadeAdminKey: $(PULSHADE_ADMIN_KEY)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
@@ -106,22 +48,18 @@ targets:
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSHumanReadableCopyright: Built by Zeekz
-        # Pulshade has its own end-to-end encryption (Double Ratchet, X25519, ML-KEM-768) built on standard algorithms.
-        # App Store Connect's export compliance questions (2026-11-04: not distributed in France) said no documents are
-        # needed, so this is false and each upload isn't asked again. Revisit if the app is ever released in France.
-        ITSAppUsesNonExemptEncryption: false
-        NSCameraUsageDescription: Scan codes to add friends and verify them, and take photos for chats and photos and videos for stories. Frames are never saved.
+        # Pulshade has its own end-to-end encryption (Double Ratchet, X25519, ML-KEM-768), beyond what the system provides.
+        ITSAppUsesNonExemptEncryption: true
+        NSCameraUsageDescription: Scan codes to link your devices, add friends and verify them. Frames are never saved.
         CFBundleURLTypes:
           - CFBundleURLName: app.pulshade.link
             CFBundleURLSchemes: [pulshade]
-        NSPhotoLibraryAddUsageDescription: Save pictures from your chats to Photos. Pulshade only adds to your library and never reads it.
-        NSMicrophoneUsageDescription: Record voice notes, videos and make calls. Audio is encrypted before it leaves your phone.
-        NSSpeechRecognitionUsageDescription: Turn what you say into text for an anonymous voice note. This happens only on your iPhone; your voice is never sent to Apple.
+        NSMicrophoneUsageDescription: Record voice notes and make calls. Audio is encrypted before it leaves your phone.
         # fetch: iOS wakes the app now and then to check for announcements (AnnouncementWatch).
-        UIBackgroundModes: [audio, fetch, voip, remote-notification]
-        BGTaskSchedulerPermittedIdentifiers: [app.pulshade.ios.announcements, app.pulshade.ios.upload]
-        NSFaceIDUsageDescription: Unlock Pulshade with Face ID.
-        NSLocalNetworkUsageDescription: Reach a Pulshade relay running on your own network.
+        UIBackgroundModes: [audio, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [app.pulshade.ios.announcements]
+        NSFaceIDUsageDescription: Unlock PULSHADE with Face ID.
+        NSLocalNetworkUsageDescription: Reach a PULSHADE relay running on your own network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
           # An onion relay can use plain http: Tor already encrypts it end to end.
@@ -139,69 +77,6 @@ targets:
         ENABLE_PREVIEWS: NO
         # Tor is built for Apple silicon simulators only.
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-        # Where `import CArgon2` finds its module map.
-        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/Sources/CArgon2/include"
-        # Set when building, e.g. PULSHADE_RELAY=http://192.168.1.20:7878, to point the phone at the relay on your computer.
+        # Set when building, e.g. PULSHADE_RELAY=http://192.168.1.20:7878, to point the phone at your Mac's relay.
         PULSHADE_RELAY: ""
-        # The domain of web links for groups, channels and people (`https://<domain>/name`, `/+#code`; WebLinks.swift),
-        # also named in the associated domains above. Its page is served by the relay's server (install.sh --links).
-        PULSHADE_LINK_DOMAIN: pulsh.me
-        # The Pulshade Admin app's public key (relay/admin-key.pub): announcements and the reports mailbox count only if
-        # it signed them.
         PULSHADE_ADMIN_KEY: ""
-        PULSHADE_RECORD_KEY: ""
-        # The outside witnesses of the name record this build goes by: the record's name among logs, how many of them
-        # have to have signed, then each witness's published key, with spaces between. Empty: no witnessing asked for.
-        PULSHADE_WITNESSES: ""
-
-  # Argon2id, the reference C code, built as it is (Sources/CArgon2/README.md). The macOS test build gets it from Package.swift.
-  CArgon2:
-    type: library.static
-    platform: iOS
-    sources:
-      - path: Sources/CArgon2
-        excludes: ["LICENSE", "README.md", "include/module.modulemap"]
-    settings:
-      base:
-        PRODUCT_NAME: CArgon2
-        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) ARGON2_NO_THREADS=1"
-        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Sources/CArgon2/include"
-        SKIP_INSTALL: YES
-        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
-
-  # Pulshade's notification helper: iOS runs it when a message push arrives, even while the phone is locked, so a
-  # friend's message can get its second tick (LockedDelivery). Only what it needs: no Tor, no vault, no chats.
-  PulshadeNotify:
-    type: app-extension
-    platform: iOS
-    sources:
-      - path: ios/Notify
-        excludes: ["*.plist", "*.entitlements"]
-      - path: Sources/Pulshade/Core/EnvelopeCore.swift
-      - path: Sources/Pulshade/Core/EnvelopePQ.swift
-      - path: Sources/Pulshade/Core/LockedDelivery.swift
-      - path: Sources/Pulshade/Core/HelperStore.swift
-    entitlements:
-      path: ios/Notify/Notify.entitlements
-      properties:
-        keychain-access-groups:
-          - $(AppIdentifierPrefix)app.pulshade.shared
-    info:
-      path: ios/Notify/Info.plist
-      properties:
-        CFBundleDisplayName: Pulshade
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        PulshadeRelayPin: $(PULSHADE_RELAY_PIN)
-        PulshadeKeychainGroup: $(AppIdentifierPrefix)app.pulshade.shared
-        NSHumanReadableCopyright: Built by Zeekz
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.usernotifications.service
-          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.pulshade.ios.notify
-        PRODUCT_NAME: PulshadeNotify
-        TARGETED_DEVICE_FAMILY: "1"
-        SKIP_INSTALL: YES
-        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64

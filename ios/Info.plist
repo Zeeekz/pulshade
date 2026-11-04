@@ -2,15 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array>
-		<string>app.pulshade.ios.announcements</string>
-		<string>app.pulshade.ios.upload</string>
-	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Pulshade</string>
+	<string>PULSHADE</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -36,8 +31,6 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<false/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -54,41 +47,31 @@
 		</dict>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan codes to add friends and verify them, and take photos for chats and photos and videos for stories. Frames are never saved.</string>
+	<string>Scan codes to link your devices, add friends and verify them. Frames are never saved.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Unlock Pulshade with Face ID.</string>
+	<string>Unlock PULSHADE with Face ID.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Built by Zeekz</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Reach a Pulshade relay running on your own network.</string>
+	<string>Reach a PULSHADE relay running on your own network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Record voice notes, videos and make calls. Audio is encrypted before it leaves your phone.</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Save pictures from your chats to Photos. Pulshade only adds to your library and never reads it.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Turn what you say into text for an anonymous voice note. This happens only on your iPhone; your voice is never sent to Apple.</string>
+	<string>Record voice notes and make calls. Audio is encrypted before it leaves your phone.</string>
 	<key>PulshadeAdminKey</key>
 	<string>$(PULSHADE_ADMIN_KEY)</string>
-	<key>PulshadeKeychainGroup</key>
-	<string>$(AppIdentifierPrefix)app.pulshade.shared</string>
-	<key>PulshadeLinkDomain</key>
-	<string>$(PULSHADE_LINK_DOMAIN)</string>
-	<key>PulshadeRecordKey</key>
-	<string>$(PULSHADE_RECORD_KEY)</string>
 	<key>PulshadeRelay</key>
 	<string>$(PULSHADE_RELAY)</string>
 	<key>PulshadeRelayDirect</key>
 	<string>$(PULSHADE_RELAY_DIRECT)</string>
 	<key>PulshadeRelayPin</key>
 	<string>$(PULSHADE_RELAY_PIN)</string>
-	<key>PulshadeWitnesses</key>
-	<string>$(PULSHADE_WITNESSES)</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>app.pulshade.ios.announcements</string>
+	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
 		<string>fetch</string>
-		<string>voip</string>
-		<string>remote-notification</string>
 	</array>
 	<key>UILaunchScreen</key>
 	<dict>
