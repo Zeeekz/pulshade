@@ -17,6 +17,8 @@ struct SettingsView: View {
     #if DEBUG
     @State private var demoCrop: PendingCrop?
     @State private var demoFrame = CropFrame.avatar
+    @State private var demoCollection = false
+    @State private var demoDetail: Collectible?
     #endif
 
     var body: some View {
@@ -109,6 +111,14 @@ struct SettingsView: View {
             }
         }
         .cropper($demoCrop, frame: demoFrame) { _ in }
+        .onAppear {
+            // PULSHADE_DEMO_SHEET=collection opens your collection; =detail the rarest copy's card.
+            guard AppModel.demoRequested, let sheet = ProcessInfo.processInfo.environment["PULSHADE_DEMO_SHEET"] else { return }
+            if sheet == "collection" { demoCollection = true }
+            if sheet == "detail" { demoDetail = model.collection(for: model.activePersona).first }
+        }
+        .sheet(isPresented: $demoCollection) { NavigationStack { CollectionScreen() } }
+        .sheet(item: $demoDetail) { copy in CollectibleDetail(copy: copy, isMine: true) }
         #endif
     }
 

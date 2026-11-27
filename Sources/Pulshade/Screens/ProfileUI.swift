@@ -378,8 +378,18 @@ struct ProfileTabs: View {
     var hasCollectibleList = false
     /// Your own profile: opens the editor from an empty tab.
     var edit: (() -> Void)? = nil
-    @State private var picked: Kind?
+    @State private var picked: Kind? = Self.demoTab
     @State private var pickedShared: SharedKind?
+
+    /// Screenshots: PULSHADE_DEMO_TAB=collectibles opens profiles on that tab.
+    private static var demoTab: Kind? {
+        #if DEBUG
+        guard AppModel.demoRequested, let raw = ProcessInfo.processInfo.environment["PULSHADE_DEMO_TAB"] else { return nil }
+        return Kind.allCases.first { $0.rawValue.lowercased() == raw.lowercased() || "\($0)" == raw }
+        #else
+        return nil
+        #endif
+    }
 
     enum Kind: String, Identifiable, CaseIterable {
         case notes = "Notes", collectibles = "Collectibles", shared = "Shared", groups = "In common"
