@@ -11,12 +11,19 @@ public struct Collectible: Codable, Equatable, Hashable, Identifiable, Sendable 
     /// The signing key of the account holding it.
     public var owner: Data
     public var sig: Data
+    /// The week the relay last said this copy is still its holder's (`week(of:)`), and its signature over that
+    /// (`freshPart`). The relay signs them again each time the holder asks, so a copy let go, given away or taken back
+    /// stops counting within two weeks. Builds before 24 send neither, and skip them.
+    public var stamp: UInt32?
+    public var fresh: Data?
 
-    public init(item: String, serial: UInt32, owner: Data, sig: Data) {
+    public init(item: String, serial: UInt32, owner: Data, sig: Data, stamp: UInt32? = nil, fresh: Data? = nil) {
         self.item = item
         self.serial = serial
         self.owner = owner
         self.sig = sig
+        self.stamp = stamp
+        self.fresh = fresh
     }
 
     public var id: String { "\(item)#\(serial)" }
@@ -31,6 +38,30 @@ public struct Collectible: Codable, Equatable, Hashable, Identifiable, Sendable 
         guard CollectibleList.validID(item), serial > 0, self.owner == owner, let issuer,
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: issuer) else { return false }
         return key.isValidSignature(sig, for: Self.signedPart(item: item, serial: serial, owner: owner))
+    }
+
+    // MARK: Dated copies
+
+    /// Until then a copy with no week and no dated signature still counts on `sig` alone, because builds before 24
+    /// send none: 2027-01-15 00:00 UTC.
+    public static let undatedUntil = Date(timeIntervalSince1970: 1_799_971_200)
+
+    /// The week a moment falls in: whole weeks since 1970.
+    public static func week(of date: Date) -> UInt32 { UInt32(max(0, date.timeIntervalSince1970) / 604_800) }
+
+    public static func freshPart(item: String, serial: UInt32, owner: Data, stamp: UInt32) -> Data {
+        Data("pulshade.collectible.fresh.v1".utf8) + Data(item.utf8) + Data([0])
+            + withUnsafeBytes(of: serial.bigEndian) { Data($0) } + owner + withUnsafeBytes(of: stamp.bigEndian) { Data($0) }
+    }
+
+    /// Whether the relay said this copy was still its holder's this week, last week or next (clocks differ a little).
+    /// A copy with neither a week nor a dated signature counts until `undatedUntil`; one with only half never does.
+    public func isFresh(issuer: Data?, now: Date = Date()) -> Bool {
+        guard let stamp, let fresh else { return stamp == nil && fresh == nil && now < Self.undatedUntil }
+        let week = Int64(Self.week(of: now))
+        guard abs(Int64(stamp) - week) <= 1, let issuer,
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: issuer) else { return false }
+        return key.isValidSignature(fresh, for: Self.freshPart(item: item, serial: serial, owner: owner, stamp: stamp))
     }
 
     /// `list` with one entry per item and number, at most `limit`: anything a profile hands over may repeat an entry,
@@ -129,6 +160,7 @@ public struct Showcase: Codable, Equatable, Sendable {
         let extra = showcase.badgeExtra == true && showcase.nameBadge != nil && showcase.copies.last?.id == showcase.nameBadge
         let copies = Collectible.unique(showcase.copies.filter {
             $0.owner == showcase.collector && CollectibleList.validID($0.item) && $0.serial > 0 && $0.sig.count == 64
+                && ($0.fresh == nil || $0.fresh?.count == 64)
         }, limit: limit + (extra ? 1 : 0))
         guard !copies.isEmpty else { return nil }
         let badge = showcase.nameBadge.flatMap { id in copies.contains { $0.id == id } ? id : nil }
@@ -139,26 +171,28 @@ public struct Showcase: Codable, Equatable, Sendable {
     }
 
     /// The copies that can be shown on the profile: the genuine ones, without an extra name badge.
-    public func shown(for signingKey: Data, issuer: Data?) -> [Collectible] {
-        let real = genuine(for: signingKey, issuer: issuer)
+    public func shown(for signingKey: Data, issuer: Data?, now: Date = Date()) -> [Collectible] {
+        let real = genuine(for: signingKey, issuer: issuer, now: now)
         guard badgeExtra == true, let nameBadge else { return Array(real.prefix(Self.limit)) }
         return Array(real.filter { $0.id != nameBadge }.prefix(Self.limit))
     }
 
     /// The copy shown beside their name, if it's genuine.
-    public func badge(for signingKey: Data, issuer: Data?) -> Collectible? {
+    public func badge(for signingKey: Data, issuer: Data?, now: Date = Date()) -> Collectible? {
         guard let nameBadge else { return nil }
-        return genuine(for: signingKey, issuer: issuer).first { $0.id == nameBadge }
+        return genuine(for: signingKey, issuer: issuer, now: now).first { $0.id == nameBadge }
     }
 
     /// The copies that can be shown for the account with `signingKey`: the certificate is theirs, the collector key
-    /// signed their signing key back, and each copy was signed by `issuer` for that collector key.
-    public func genuine(for signingKey: Data, issuer: Data?) -> [Collectible] {
+    /// signed their signing key back, and each copy was signed by `issuer` for that collector key and is still dated
+    /// as theirs (`Collectible.isFresh`).
+    public func genuine(for signingKey: Data, issuer: Data?, now: Date = Date()) -> [Collectible] {
         guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: signingKey),
               key.isValidSignature(cert, for: Self.certPart(collector)),
               let bind, let collectorKey = try? Curve25519.Signing.PublicKey(rawRepresentation: collector),
               collectorKey.isValidSignature(bind, for: Self.bindPart(signingKey)) else { return [] }
-        return Collectible.unique(copies.filter { $0.isGenuine(for: collector, issuer: issuer) }, limit: Self.limit + 1)
+        return Collectible.unique(copies.filter { $0.isGenuine(for: collector, issuer: issuer) && $0.isFresh(issuer: issuer, now: now) },
+                                  limit: Self.limit + 1)
     }
 }
 

@@ -31,7 +31,7 @@ extension AppModel {
 
     nonisolated(unsafe) private static var openedList: (manifest: String, list: CollectibleList)?
 
-    private var identities: [UUID?] { [nil] + data.personas.map(\.id) }
+    var identities: [UUID?] { [nil] + data.personas.map(\.id) }
 
     private static func slot(_ persona: UUID?) -> String { persona?.uuidString ?? "main" }
 
@@ -71,15 +71,16 @@ extension AppModel {
         return try? Showcase.make(signing: me.signingKey, collector: me.collectorKey, copies: shown, nameBadge: badge)
     }
 
-    /// A contact's showcase as it can be shown: only copies the relay signed for the collector key their own key vouches for.
+    /// A contact's showcase as it can be shown: only copies the relay signed for the collector key their own key vouches
+    /// for, and dated as still theirs in the last week or so (`Collectible.isFresh`).
     func showcase(of contact: Contact) -> [Collectible] {
         guard let list = collectibleList, let showcase = contact.showcase else { return [] }
-        return showcase.shown(for: contact.signingKey, issuer: list.issuerKey).filter { list.item($0.item) != nil }
+        return showcase.shown(for: contact.signingKey, issuer: list.issuerKey, now: RelayClock.now).filter { list.item($0.item) != nil }
     }
 
     /// The collectible a contact shows beside their name, checked the same way.
     func nameBadge(of contact: Contact) -> Collectible? {
-        guard let list = collectibleList, let badge = contact.showcase?.badge(for: contact.signingKey, issuer: list.issuerKey),
+        guard let list = collectibleList, let badge = contact.showcase?.badge(for: contact.signingKey, issuer: list.issuerKey, now: RelayClock.now),
               list.item(badge.item) != nil else { return nil }
         return badge
     }
@@ -148,7 +149,8 @@ extension AppModel {
         }
     }
 
-    /// Called every tick: each identity asks for its copies when its own random time comes.
+    /// Called every tick: each identity asks for its copies when its own random time comes. While the app is open that
+    /// is a few times an hour, far inside the few days a copy's date lasts (`Collectible.isFresh`).
     func collectiblesTick() {
         guard phase == .unlocked, collectibleList != nil else { return }
         let now = Date()
@@ -171,7 +173,7 @@ extension AppModel {
         await refreshCopies(of: activePersona)
     }
 
-    private func collectorProof(_ label: String, about: Data? = nil, by me: Identity) -> (key: String, sig: String, ts: UInt64)? {
+    func collectorProof(_ label: String, about: Data? = nil, by me: Identity) -> (key: String, sig: String, ts: UInt64)? {
         let collector = me.collectorKey
         let ts = UInt64(RelayClock.now.timeIntervalSince1970)
         let message = Data(label.utf8) + (about ?? collector.publicKey.rawRepresentation) + withUnsafeBytes(of: ts.bigEndian) { Data($0) }
@@ -191,9 +193,13 @@ extension AppModel {
         guard var answer = try? await client.collectibles(key: k, sig: sig, ts: ts) else { return }
         // A drop is waiting for this key: it gives only once the work tied to the key is done, so made-up keys can't
         // empty it cheaply. Done here, off the main thread, and only when a drop asks for it.
-        if let bits = answer.dropBits {
+        // The relay says how much (more while a drop is in demand); if it wants more by the time the work is done, the
+        // work is done once more from scratch, since a proof is spent when shown.
+        var done = 0
+        while let bits = answer.dropBits, bits > done, done == 0 || bits <= Work.dropCeiling {
             let work = await Task.detached(priority: .utility) { Work.proof(for: Work.dropBound(k), bits: bits) }.value
-            if let again = try? await client.collectibles(key: k, sig: sig, ts: ts, dropWork: work) { answer = again }
+            guard let again = try? await client.collectibles(key: k, sig: sig, ts: ts, dropWork: work) else { break }
+            (answer, done) = (again, bits)
         }
         guard phase == .unlocked,
               self.me(persona)?.collectorKey.publicKey.rawRepresentation == me.collectorKey.publicKey.rawRepresentation else { return }
@@ -201,8 +207,11 @@ extension AppModel {
         // Kept only in shape; whether the relay signed each is checked when shown.
         let copies = answer.copies.prefix(Self.maxHeld * 2)
             .filter { $0.owner == key && CollectibleList.validID($0.item) && $0.serial > 0 && $0.sig.count == 64 }
-            .map { Collectible(item: $0.item, serial: $0.serial, owner: $0.owner, sig: $0.sig) }
-        let mine = Collectible.unique(Array(copies), limit: Self.maxHeld)
+            .filter { $0.fresh == nil || $0.fresh?.count == 64 }
+            .map(\.copy)
+        // A gift on its way out is no longer this key's to show, whatever an answer made a moment earlier says.
+        let leaving = givenAway(by: persona)
+        let mine = Collectible.unique(Array(copies), limit: Self.maxHeld).filter { !leaving.contains($0.id) }
         let before = (data.collectibles ?? []).filter { $0.owner == key }
         guard Set(mine.map(\.id)) != Set(before.map(\.id)) || mine != before else { return }
         let others = (data.collectibles ?? []).filter { $0.owner != key }
@@ -217,7 +226,31 @@ extension AppModel {
         if let badge = profile(for: persona).nameBadge, !held.contains(badge) {
             updateProfile(of: persona) { $0.nameBadge = nil }
         }
+        // The relay dated what friends are shown for a new week: they get it again, or it would stop counting for them.
+        let shown = Set((profile(for: persona).showcase ?? []) + [profile(for: persona).nameBadge].compactMap { $0 })
+        if data.hideCollection != true, Self.datesMoved(from: before, to: mine, shown: shown) { resendProfile(persona) }
         save()
+    }
+
+    /// Whether any copy friends are shown (`shown`, by id) carries a later week than it did.
+    nonisolated static func datesMoved(from before: [Collectible], to now: [Collectible], shown: Set<String>) -> Bool {
+        now.contains { copy in
+            guard shown.contains(copy.id), let stamp = copy.stamp else { return false }
+            guard let old = before.first(where: { $0.id == copy.id }) else { return false }
+            return stamp > (old.stamp ?? 0)
+        }
+    }
+
+    /// Takes a copy out of what this device holds for `persona`, and out of its showcase and from beside its name.
+    func dropHeld(_ copy: Collectible, of persona: UUID?) {
+        data.collectibles?.removeAll { $0.id == copy.id && $0.owner == copy.owner }
+        if data.collectibles?.isEmpty == true { data.collectibles = nil }
+        if let shown = profile(for: persona).showcase, shown.contains(copy.id) {
+            updateProfile(of: persona) { $0.showcase = shown.filter { $0 != copy.id }.nilIfEmpty }
+        }
+        if profile(for: persona).nameBadge == copy.id {
+            updateProfile(of: persona) { $0.nameBadge = nil }
+        }
     }
 
     /// Lets one of your copies go for good: its number goes back into the draw after a while.
@@ -227,13 +260,7 @@ extension AppModel {
         let about = Data(copy.item.utf8) + Data([0]) + withUnsafeBytes(of: copy.serial.bigEndian) { Data($0) }
         guard let (k, sig, ts) = collectorProof("pulshade.collect.release.v2", about: about, by: me),
               (try? await client.releaseCollectible(key: k, sig: sig, ts: ts, item: copy.item, serial: copy.serial)) != nil else { return false }
-        data.collectibles?.removeAll { $0 == copy }
-        if let shown = profile(for: persona).showcase, shown.contains(copy.id) {
-            updateProfile(of: persona) { $0.showcase = shown.filter { $0 != copy.id }.nilIfEmpty }
-        }
-        if profile(for: persona).nameBadge == copy.id {
-            updateProfile(of: persona) { $0.nameBadge = nil }
-        }
+        dropHeld(copy, of: persona)
         save()
         return true
     }

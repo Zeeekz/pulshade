@@ -130,6 +130,8 @@ struct DeviceLink: Codable {
     var readsMediaBlobs: Bool?
     /// Their app takes part in channels that share one mailbox. Nil for an app from before.
     var readsChannels: Bool?
+    /// Their app shows gifts of collectibles and opens them. Nil for an app from before, which is never sent one.
+    var readsGifts: Bool?
     /// Their app is from before the sparse post-quantum ratchet (bit 7 of what it can read; its messages say so too),
     /// so nothing is sent to it and nothing of its is read, until it updates. Nil: it isn't known to be.
     var needsUpdate: Bool?
@@ -422,6 +424,9 @@ struct OpenInvite: Codable, Identifiable {
     var isPublic = false
     /// When a public mailbox that's been replaced stops being read. Until then, requests already sent to it still arrive.
     var retiresAt: Date?
+    /// Its link was copied or shared out of the app, where other apps and servers can read it: whoever uses it arrives
+    /// as a message request, not as a contact. A code only shown on screen and scanned adds them at once.
+    var sentOut: Bool? = false
 
     init(receiveKey: Data, channel: UUID? = nil, persona: UUID? = nil, relay: String? = nil, isPublic: Bool = false) {
         self.receiveKey = receiveKey
@@ -440,6 +445,7 @@ struct OpenInvite: Codable, Identifiable {
         relay = try c.decodeIfPresent(String.self, forKey: .relay)
         isPublic = try c.decodeIfPresent(Bool.self, forKey: .isPublic) ?? false
         retiresAt = try c.decodeIfPresent(Date.self, forKey: .retiresAt)
+        sentOut = try c.decodeIfPresent(Bool.self, forKey: .sentOut)
     }
 }
 
@@ -704,6 +710,9 @@ struct Message: Codable, Identifiable, Equatable {
     var mediaDropped: Bool? = nil
     /// A dropped item that can no longer be fetched: the sender no longer has it, or it would not fit even on request.
     var mediaGone: Bool? = nil
+    /// A collectible given in this chat, shown as a card (`GiftCard`). The token that opens it is kept apart, in
+    /// `AppData.gifts`.
+    var gift: GiftCard? = nil
 
     var isVideo: Bool { video != nil || videoFile != nil }
     /// Whether this message @-mentions you.
@@ -751,7 +760,51 @@ struct Message: Codable, Identifiable, Equatable {
         awaiting = try? c.decodeIfPresent(Attachment.Kind.self, forKey: .awaiting)
         mediaDropped = try? c.decodeIfPresent(Bool.self, forKey: .mediaDropped)
         mediaGone = try? c.decodeIfPresent(Bool.self, forKey: .mediaGone)
+        gift = try? c.decodeIfPresent(GiftCard.self, forKey: .gift)
     }
+}
+
+/// A gift of a collectible as a chat shows it: which one, the giver's words, and how far it got.
+struct GiftCard: Codable, Equatable {
+    enum State: String, Codable {
+        /// Sent and not opened yet.
+        case waiting
+        /// The receiver has it in their collection.
+        case opened
+        /// The relay no longer holds it: taken already, or it waited too long.
+        case gone
+        /// The giver took it back.
+        case takenBack
+    }
+    var item: String
+    var serial: UInt32
+    var note: String?
+    var state: State = .waiting
+
+    static let maxNote = 100
+}
+
+/// A gift this account gave or was given, by the id its message carries. While `token` is here the gift is still
+/// open: the giver can take it back with it and the receiver can open it. Once settled the token is erased and only
+/// the id stays for a while, so the same gift arriving again is ignored.
+struct GiftRecord: Codable, Equatable, Identifiable {
+    var id: UUID
+    /// Who it went to or came from, and the identity of yours they know.
+    var peer: String
+    var persona: UUID?
+    var mine: Bool
+    var item: String
+    var serial: UInt32
+    var token: Data?
+    var at: Date
+    /// On a gift of yours: the relay said it holds the copy. Nil while that isn't known (the app closed mid-way, or the
+    /// answer never came), and then the token is tried once more to find out.
+    var parked: Bool?
+    /// On a gift to you: opened without a tap, at `claimAt`, because a friend sent it.
+    var auto: Bool?
+    var claimAt: Date?
+
+    var isOpen: Bool { token != nil }
 }
 
 /// Someone @-mentioned in a message: which part of its text (UTF-16 offsets, so it maps onto `NSRange`) names them.
@@ -1615,7 +1668,11 @@ struct AppData: Codable {
     /// Also in 30: a contact's last-seen wallets (`Contact.knownWallets`) and newest profile stamp (`profileStamp`); whether a channel you post in protects its posts from copying (`Conversation.protectPosts`), and how long the Burn tab's ring is held for Lock, Detach and Burn (`SecuritySettings.lockHold`,
     /// `detachHold`, `burnHold`) and whether they've been chosen (`holdTimesChosen`).
     /// Also in 30: the collectible shown beside your name (`Profile.nameBadge`).
-    static let currentFormat = 30
+    /// 31: gifts of collectibles: the tokens of the ones still open and the ids of the ones settled (`gifts`), a message
+    /// can be a gift card (`Message.gift`), a copy keeps the week the relay last dated it (`Collectible.stamp`, `fresh`),
+    /// and a device says if it opens gifts (`DeviceLink.readsGifts`). Also the groups a friend put you in without asking,
+    /// counted per day (`autoJoins`), and whether an invite's link left the app (`OpenInvite.sentOut`).
+    static let currentFormat = 31
     var profile = Profile()
     var contacts: [Contact] = []
     var invites: [OpenInvite] = []
@@ -1701,6 +1758,9 @@ struct AppData: Codable {
     /// "persona|fingerprint" → the codes of that person's channels you followed lately (`FollowedCode`): the invite for
     /// each code's own channel is taken without asking again, for two weeks after you followed it.
     var followsAsked: [String: [FollowedCode]] = [:]
+    /// "persona|fingerprint" → when that friend put this account in a group or channel without asking, in the last day:
+    /// kept here so closing the app doesn't start the daily count again.
+    var autoJoins: [String: [Date]] = [:]
     /// Public names this device claimed for groups and channels (`PublicName`), to keep them in step and let them go.
     var publicNames: [PublicName] = []
     /// Names given up that the relay may still list, tried again until it doesn't (`releasePendingNames`).
@@ -1741,6 +1801,9 @@ struct AppData: Codable {
     var collectibleListTag: String?
     /// Collectible pictures fetched so far, sealed in the media pool, by their SHA-256. This device only.
     var collectiblePictures: [String: MediaFileRef]?
+    /// Gifts of collectibles given and received (`GiftRecord`): the open ones with their tokens, and the ids of settled
+    /// ones for a while.
+    var gifts: [GiftRecord]?
     /// Friends don't see your collection or showcase.
     var hideCollection: Bool?
     init() {}
@@ -1826,6 +1889,7 @@ struct AppData: Codable {
         friendInvites = (try? c.decodeIfPresent([GroupFriendInvite].self, forKey: .friendInvites)) ?? []
         groupOffers = (try? c.decodeIfPresent([GroupOffer].self, forKey: .groupOffers)) ?? []
         followsAsked = (try? c.decodeIfPresent([String: [FollowedCode]].self, forKey: .followsAsked)) ?? [:]
+        autoJoins = (try? c.decodeIfPresent([String: [Date]].self, forKey: .autoJoins)) ?? [:]
         publicNames = (try? c.decodeIfPresent([PublicName].self, forKey: .publicNames)) ?? []
         namesToRelease = (try? c.decodeIfPresent([NameRelease].self, forKey: .namesToRelease)) ?? []
         shortLinks = (try? c.decodeIfPresent([ShortLinkRecord].self, forKey: .shortLinks)) ?? []
@@ -1859,6 +1923,7 @@ struct AppData: Codable {
         collectibleList = try? c.decodeIfPresent(CollectibleList.Signed.self, forKey: .collectibleList)
         collectibleListTag = try? c.decodeIfPresent(String.self, forKey: .collectibleListTag)
         collectiblePictures = try? c.decodeIfPresent([String: MediaFileRef].self, forKey: .collectiblePictures)
+        gifts = try? c.decodeIfPresent([GiftRecord].self, forKey: .gifts)
         hideCollection = try? c.decodeIfPresent(Bool.self, forKey: .hideCollection)
     }
 }

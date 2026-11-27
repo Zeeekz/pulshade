@@ -158,6 +158,18 @@ enum Work {
         return proof
     }
 
+    /// The most work this app does for a drop, and what a waiting drop wants when the relay doesn't say a number.
+    static let dropCeiling = 26
+    static let dropDefault = 22
+
+    /// How much work a waiting drop wants, from what the relay's answer said (`X-Pulshade-Drop-Pow-Bits`): nil when no
+    /// drop waits, the usual amount when it names none, and never more than this app's own ceiling.
+    static func dropBits(said: String?) -> Int? {
+        guard let said else { return nil }
+        guard let bits = Int(said.trimmingCharacters(in: .whitespaces)), bits >= 1 else { return dropDefault }
+        return min(bits, dropCeiling)
+    }
+
     /// What a collectibles drop's proof is tied to: the collector key asking, so one proof can't serve another key.
     static func dropBound(_ key: String) -> String { "drop|\(key)" }
 
@@ -873,7 +885,14 @@ struct RelayClient {
         return data
     }
 
-    struct HeldCopy: Decodable { var item: String; var serial: UInt32; var owner: Data; var sig: Data; var run: UInt32 }
+    struct HeldCopy: Decodable {
+        var item: String; var serial: UInt32; var owner: Data; var sig: Data; var run: UInt32
+        /// The week this answer was made in and the relay's signature over it (`Collectible.freshPart`). A relay from
+        /// before dated copies sends neither.
+        var stamp: UInt32?; var fresh: Data?
+
+        var copy: Collectible { Collectible(item: item, serial: serial, owner: owner, sig: sig, stamp: stamp, fresh: fresh) }
+    }
 
     /// The copies this key holds. Asking also collects anything an open drop has for it, when `dropWork` (the drop's
     /// proof of work for this key, `Work.dropBound`) comes along; without it, `dropBits` says how much work a drop
@@ -882,8 +901,8 @@ struct RelayClient {
         struct Proof: Encodable { var key: String; var sig: String; var ts: UInt64 }
         let (data, response) = try await post("v1/collectibles", JSONEncoder().encode(Proof(key: key, sig: sig, ts: ts)),
                                               work: "collectibles", headers: dropWork.map { ["X-Pulshade-Drop-Pow": $0] } ?? [:])
-        let bits = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Pulshade-Drop-Pow-Bits").flatMap(Int.init)
-        return (try JSONDecoder().decode([HeldCopy].self, from: data), bits.flatMap { (1...Work.ceiling).contains($0) ? $0 : nil })
+        let bits = Work.dropBits(said: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Pulshade-Drop-Pow-Bits"))
+        return (try JSONDecoder().decode([HeldCopy].self, from: data), bits)
     }
 
     /// Lets one of this key's copies go for good: its number goes back into the draw.
@@ -891,6 +910,28 @@ struct RelayClient {
         struct Release: Encodable { var key: String; var sig: String; var ts: UInt64; var item: String; var serial: UInt32 }
         _ = try await post("v1/collectibles/release", JSONEncoder().encode(Release(key: key, sig: sig, ts: ts, item: item, serial: serial)),
                            work: "collectibles")
+    }
+
+    /// Parks one of this key's copies under `claim` (the hex SHA-256 of a gift's token, `Gift.claimID`), for whoever
+    /// shows the token. Answers whether the relay took it, said no, or couldn't be heard.
+    func giftCollectible(key: String, sig: String, ts: UInt64, item: String, serial: UInt32, claim: String) async -> GiftParked {
+        struct Park: Encodable { var key: String; var sig: String; var ts: UInt64; var item: String; var serial: UInt32; var claim: String }
+        guard let body = try? JSONEncoder().encode(Park(key: key, sig: sig, ts: ts, item: item, serial: serial, claim: claim)),
+              let (_, status) = try? await postForStatus("v1/collectibles/gift", body, work: "collectibles") else { return .unknown }
+        // Only 204 means the copy has left. A no in the 400s, or "too many waiting" (507), moved nothing; anything else
+        // (503: it couldn't be saved) is found out later with the token.
+        if status == 204 { return .parked }
+        return ((400..<500).contains(status) && status != 408) || status == 507 ? .refused(status) : .unknown
+    }
+
+    /// Takes the copy waiting under a gift's token for this key: the receiver opening it, or the giver taking it back.
+    func claimCollectible(key: String, sig: String, ts: UInt64, token: Data) async -> GiftClaimed {
+        struct Claim: Encodable { var key: String; var sig: String; var ts: UInt64; var token: String }
+        guard let body = try? JSONEncoder().encode(Claim(key: key, sig: sig, ts: ts, token: token.base64EncodedString())),
+              let (data, status) = try? await postForStatus("v1/collectibles/claim", body, work: "collectibles") else { return .unknown }
+        if status == 404 { return .gone }
+        guard status == 200, let copy = try? JSONDecoder().decode(HeldCopy.self, from: data) else { return .unknown }
+        return .taken(copy.copy)
     }
 
     /// For an account that's burning: its handles stay unclaimable for a while, but no longer point back to its key.
@@ -1005,6 +1046,19 @@ struct RelayClient {
     }
 
     @discardableResult
+    /// A POST whose answer's status matters to the caller: the body and the status, whatever it is.
+    private func postForStatus(_ path: String, _ body: Data, work: String? = nil) async throws -> (Data, Int) {
+        var request = URLRequest(url: base.appending(path: path))
+        if let work { await prove(&request, work) }
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await load(request, body: body)
+        guard data.count <= Self.maxResponse, let status = (response as? HTTPURLResponse)?.statusCode else {
+            throw URLError(.badServerResponse)
+        }
+        return (data, status)
+    }
+
     private func post(_ path: String, _ body: Data, timeout: TimeInterval? = nil, work: String? = nil,
                       headers: [String: String] = [:]) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: base.appending(path: path))

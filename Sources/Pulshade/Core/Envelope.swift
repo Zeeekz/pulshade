@@ -26,6 +26,10 @@ enum Envelope {
     /// it is refused and told to update. Bit 7 alone can't tell build 16 (ratchet version 3) from build 17 (version 4), so every
     /// envelope also says its ratchet version (`EnvelopeCore.Inner.rv`), and that is what decides (`Opened.readsPostQuantumRatchet`).
     static let reads: UInt8 = 255
+    /// A second byte of the same, said beside the first (`EnvelopeCore.Inner.more`) now that its eight bits are used.
+    /// Bit 0: it shows gifts of collectibles (`Payload.gift`) and opens them. Builds before 24 say nothing here, and are
+    /// never sent one: they would drop it unread, and the collectible would wait for nobody.
+    static let readsMore: UInt8 = 1
 
     /// Opened envelope: the payload, who sent it, from which of their devices, and when.
     struct Opened {
@@ -40,6 +44,8 @@ enum Envelope {
         var caps: UInt8 = 0
         /// The sender's ratchet header version (0 from builds before it was said).
         var ratchet: UInt8 = 0
+        /// The second byte of what the sender's app says it can read (`Envelope.readsMore`; 0 from builds before 24).
+        var more: UInt8 = 0
         /// The sender's post-quantum keys, when this envelope introduced them (they weren't pinned yet) and both signatures on
         /// their card verified. The app pins them.
         var introduced: PQPin?
@@ -52,6 +58,7 @@ enum Envelope {
         var readsSharedGroups: Bool { caps & 16 == 16 }
         var readsMediaBlobs: Bool { caps & 32 == 32 }
         var readsChannels: Bool { caps & 64 == 64 }
+        var readsGifts: Bool { more & 1 == 1 }
         /// Its chats speak this build's ratchet. A build that leaves the version out, or says an older one, has to update.
         var readsPostQuantumRatchet: Bool { caps & 128 == 128 && ratchet >= RatchetHeader.version }
         /// Seals to and opens post-quantum envelopes (identity keys with an ML-KEM key and an ML-DSA key).
@@ -71,8 +78,8 @@ enum Envelope {
         let request = try payload.requestWire()
         return try EnvelopeCore.sealPQ(body: try request?.body ?? payload.wire(framed: framed), signing: me.signingKey,
                                        agreement: me.agreementKey, pq: me.pq, sign: !payload.isRatchet, unsignedTail: request?.note ?? 0,
-                                       introduce: introduce, device: device, caps: reads, ratchet: RatchetHeader.version,
-                                       at: RelayClock.now, to: recipient)
+                                       introduce: introduce, device: device, caps: reads, more: readsMore,
+                                       ratchet: RatchetHeader.version, at: RelayClock.now, to: recipient)
     }
 
     /// Seals to someone whose post-quantum keys aren't known yet, the one way left to a classical envelope: only for the
@@ -81,8 +88,8 @@ enum Envelope {
     static func sealIntroduction(_ payload: Payload, from me: Identity, device: Data = Data(), to agreementKey: Data) throws -> Data {
         precondition(payload.carriesPQCard)
         return try EnvelopeCore.seal(body: try payload.wire(framed: false), framed: false, signing: me.signingKey,
-                                     agreement: me.agreementKey, device: device, caps: reads, ratchet: RatchetHeader.version,
-                                     at: RelayClock.now, to: agreementKey)
+                                     agreement: me.agreementKey, device: device, caps: reads, more: readsMore,
+                                     ratchet: RatchetHeader.version, at: RelayClock.now, to: agreementKey)
     }
 
     /// Returns the payload and the sender's signing key.
@@ -107,7 +114,7 @@ enum Envelope {
             }
             let h = opened.header
             return Opened(payload: payload, signer: h.signer, agreement: h.agreement, device: h.device, sentAt: h.sentAt, caps: h.caps,
-                          ratchet: h.ratchet, introduced: opened.introduced, postQuantum: true)
+                          ratchet: h.ratchet, more: h.more, introduced: opened.introduced, postQuantum: true)
         }
         let header = try EnvelopeCore.open(blob, agreement: me.agreementKey)
         let payload = try Payload.fromWire(header.body)
@@ -120,10 +127,10 @@ enum Envelope {
         if let pinned = known(header.signer) {
             guard pinned == pin, payload.isRequest || payload.isIntroduction else { throw EnvelopeRefusal.classical(signer: header.signer, sentAt: header.sentAt) }
             return Opened(payload: payload, signer: header.signer, agreement: header.agreement, device: header.device,
-                          sentAt: header.sentAt, caps: header.caps, ratchet: header.ratchet)
+                          sentAt: header.sentAt, caps: header.caps, ratchet: header.ratchet, more: header.more)
         }
         return Opened(payload: payload, signer: header.signer, agreement: header.agreement, device: header.device,
-                      sentAt: header.sentAt, caps: header.caps, ratchet: header.ratchet, introduced: pin)
+                      sentAt: header.sentAt, caps: header.caps, ratchet: header.ratchet, more: header.more, introduced: pin)
     }
 
     static func paddedSize(of count: Int) -> Int { EnvelopeCore.paddedSize(of: count) }

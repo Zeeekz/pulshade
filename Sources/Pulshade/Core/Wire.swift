@@ -318,6 +318,12 @@ enum Payload: Codable, Equatable {
     /// each named by `LockedDelivery.digest(of:)`. Sent outside the chat's keys, which the helper never holds, so it
     /// can't say which message: the sender's app knows from the envelope. Older apps can't read it and drop it.
     case collected(digests: [Data])
+    /// A collectible given in a direct chat: `token` (32 bytes) is what the relay hands the copy over for, once, to
+    /// whoever shows it first. `id` is the message it appears as. Only sent to apps that said they open gifts
+    /// (`Envelope.readsMore`); builds before 24 can't read it and drop it.
+    case gift(id: UUID, item: String, serial: UInt32, token: Data, note: String? = nil)
+    /// "I opened your gift": the copy is in the sender's collection now.
+    case giftOpened(id: UUID)
 
     /// Signals that are worthless late: only the newest one waiting for a mailbox is kept, and one that fails
     /// to send is dropped, not retried.

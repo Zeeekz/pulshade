@@ -1512,7 +1512,10 @@ fileprivate struct Bubble: View, Equatable {
             if let card = message.note {
                 NoteCardView(card: card, message: message, mine: mine)
             }
-            if message.note != nil {
+            if message.gift != nil {
+                GiftBubble(message: message, mine: mine)
+            }
+            if message.note != nil || message.gift != nil {
                 // The card says it all; the words are only for apps that don't know cards.
             } else if bare {
                 BigEmoji(text: message.text, fresh: Date().timeIntervalSince(message.date) < 6)

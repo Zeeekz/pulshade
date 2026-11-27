@@ -104,8 +104,8 @@ struct PeopleView: View {
             .frame(maxWidth: .infinity)
         } footer: {
             model.activeProfile.handle == nil
-                ? "Show this code or send the link. Each code works for one person; tap the arrows for a new one."
-                : "Show this code, send the link, or tell them your @username. Each code works for one person."
+                ? "Show this code or send the link. Someone who uses a sent link arrives as a message request."
+                : "Show this code, send the link, or tell them your @username. Someone who uses a sent link arrives as a message request."
         }
     }
 

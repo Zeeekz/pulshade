@@ -59,6 +59,36 @@ struct MessageRequestTests {
         #expect(bob.visibleContacts.isEmpty, "his side is his own choice")
     }
 
+    /// A code scanned from Alice's screen adds Bob at once. Once its link has been copied or shared out of the app,
+    /// whoever uses it arrives as a message request instead, and adding them to contacts is her choice.
+    @Test func aSentLinkBringsARequestAndAShownCodeAContact() async throws {
+        let alice = try await makeUser("Alice"), bob = try await makeUser("Bob"), carol = try await makeUser("Carol")
+        defer { for m in [alice, bob, carol] { m.lock() } }
+
+        _ = try #require(bob.addContact(code: alice.makeInviteCode(), nickname: ""))
+        await until([alice, bob]) { alice.visibleContacts.contains { $0.name == "Bob" } }
+        #expect(alice.visibleContacts.map(\.name) == ["Bob"], "a code shown and scanned adds them")
+        #expect(alice.messageRequests.isEmpty)
+
+        let code = alice.makeInviteCode()
+        alice.noteSentOut(code)
+        _ = try #require(carol.addContact(code: code, nickname: ""))
+        await until([alice, carol]) { !alice.messageRequests.isEmpty }
+        let request = try #require(alice.messageRequests.first)
+        #expect(alice.isStranger(in: request))
+        #expect(alice.visibleContacts.map(\.name) == ["Bob"], "Carol isn't a contact yet")
+        #expect(carol.visibleContacts.map(\.name) == ["Alice"], "Carol chose to add Alice")
+
+        // Carol can write, and Alice's reply takes the chat in without adding her.
+        let aliceFP = try #require(carol.visibleContacts.first { $0.name == "Alice" }).fingerprint
+        let chat = carol.startConversation(kind: .direct, title: "", members: [aliceFP])
+        carol.send("hello from the link", in: chat.id)
+        await until([alice, carol]) { alice.conversation(request.id)?.messages.contains { $0.text == "hello from the link" } == true }
+        #expect(alice.conversation(request.id)?.messages.contains { $0.text == "hello from the link" } == true)
+        alice.addToContacts(request.members[0], persona: nil)
+        #expect(Set(alice.visibleContacts.map(\.name)) == ["Bob", "Carol"])
+    }
+
     /// With "Only people I accept", someone found by username sends a request first, as before.
     @Test func contactsOnlyKeepsTheRequest() async throws {
         let alice = try await makeUser("Alice"), bob = try await makeUser("Bob")

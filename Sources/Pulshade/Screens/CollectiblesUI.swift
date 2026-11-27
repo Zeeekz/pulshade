@@ -494,6 +494,7 @@ struct CollectibleDetail: View {
     var copy: Collectible
     var isMine: Bool
     @State private var confirmLetGo = false
+    @State private var gifting = false
     @State private var working = false
     @State private var failed = false
 
@@ -525,6 +526,13 @@ struct CollectibleDetail: View {
                             if !on && shown.count >= AppModel.showcaseLimit {
                                 Text("Your profile shows \(AppModel.showcaseLimit) at most.").font(.system(size: 12)).foregroundStyle(Ink.faint)
                             }
+                            if model.canGift(copy) {
+                                Button { gifting = true } label: {
+                                    Label("Gift", systemImage: "gift").frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(working)
+                            }
                             Button(role: .destructive) { confirmLetGo = true } label: {
                                 Text("Let go").frame(maxWidth: .infinity)
                             }
@@ -540,6 +548,7 @@ struct CollectibleDetail: View {
             }
             .background(Ink.base)
             .presentationDetents([.large])
+            .sheet(isPresented: $gifting) { NavigationStack { GiftSheet(copy: copy) { dismiss() } } }
             .confirmationDialog("Let go of \(item.name) #\(copy.serial)?", isPresented: $confirmLetGo, titleVisibility: .visible) {
                 Button("Let go", role: .destructive) {
                     working = true

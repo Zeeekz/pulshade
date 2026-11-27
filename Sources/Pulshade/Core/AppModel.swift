@@ -65,8 +65,6 @@ final class AppModel {
     /// When a video was last sent again on someone's asking, as "fingerprint|id", so one asking can't make it
     /// go over and over.
     @ObservationIgnored private var clipResent: [String: Date] = [:]
-    /// Groups and channels each friend put this account in without asking, by persona and friend, in the last day. Memory only.
-    @ObservationIgnored private var autoJoins: [String: [Date]] = [:]
     /// Requests already opened as a chat this run, by persona, sender and handshake. Memory only.
     @ObservationIgnored private var requestChatsOpened: Set<String> = []
     /// When chats were opened from requests, by persona, in the last hour. Memory only.
@@ -2084,8 +2082,13 @@ final class AppModel {
     }
 
 
-    private func profilePayload(_ persona: UUID?, for contact: String) -> Payload {
+    private func profilePayload(_ persona: UUID?, for contact: String, nameOnly: Bool = false) -> Payload {
         let profile = profile(for: persona)
+        // For someone who isn't a contact yet: who this is, and nothing else.
+        if nameOnly {
+            return .profile(name: profile.name, avatar: profile.avatar, color: profile.color, banner: nil, bio: nil, handle: nil,
+                            links: nil, notes: nil, showcase: nil, stamp: nextProfileStamp())
+        }
         return .profile(name: profile.name, avatar: profile.avatar, color: profile.color, banner: profile.banner,
                         bio: profile.bio.flatMap { $0.isEmpty ? nil : $0 }, handle: profile.handle,
                         links: Self.sharedLinks(profile), notes: Self.sharedNotes(profile, for: contact),
@@ -3769,6 +3772,7 @@ final class AppModel {
         guard let i = index(of: id) else { return }
         let convo = data.conversations[i]
         guard convo.messages.contains(where: { $0.id == messageID && $0.isMine }) else { return }
+        giftMessageRemoved(messageID)
         eraseFiles(in: convo.messages.filter { $0.id == messageID })
         withAnimation(.easeOut(duration: 0.38)) { data.conversations[i].messages.removeAll { $0.id == messageID } }
         if !postIfShared(.unsend(ids: [messageID]), in: id) {
@@ -5295,6 +5299,13 @@ final class AppModel {
     var newCollectibles = 0
     /// One collectibles check at a time.
     var checkingCollectibles = false
+    /// Gifts with a relay call under way (being sent, opened or taken back), for their cards (see `Gifts.swift`).
+    var giftsOpening: Set<UUID> = []
+    /// One pass over the open gifts at a time, and when the next is due.
+    @ObservationIgnored var settlingGifts = false
+    @ObservationIgnored var nextGiftCheck = Date.distantPast
+    /// Stands in for the relay's gift calls in tests.
+    @ObservationIgnored var giftRelayForTests: GiftRelay?
     /// Pictures being fetched now, by SHA-256, so two views asking for one fetch it once.
     @ObservationIgnored var fetchingPictures: [String: Task<Data?, Never>] = [:]
     /// One check at a time, so an answer that took long can't land after a newer one and undo it.
@@ -5523,6 +5534,8 @@ final class AppModel {
         data.conversations[i].isRequest = nil
         guard let fp = data.conversations[i].members.first, let sender = contact(fp, in: data.conversations[i].persona) else { return }
         for m in data.conversations[i].messages where m.sender == fp { queueReceipt(m.id, to: sender) }
+        // Held back from someone who came by a sent link until now.
+        enqueue(profilePayload(sender.persona, for: fp), to: sender)
     }
 
     /// Deletes a message request on this phone only: nothing is sent, so they aren't told.
@@ -6206,6 +6219,12 @@ final class AppModel {
         sendPending(contact: i)
     }
 
+    /// One payload to a contact over their chat's sessions, for code in other files; `message` ties it to a message of
+    /// yours, for its ticks.
+    func sendDirect(_ payload: Payload, to contact: Contact, message: UUID? = nil) {
+        enqueue(payload, to: contact, message: message)
+    }
+
     /// Encrypts whatever is waiting for each of a contact's devices, where the session can send yet.
     private func sendPending(contact i: Int) {
         for d in data.contacts[i].devices.indices {
@@ -6449,7 +6468,12 @@ final class AppModel {
         // New keys are in place: no more asking for them because of messages that were read with the old ones.
         unreadable[sessionKey(contact: i, device: d)] = nil
         seal(spare ? .spareAccept(myDevice(for: i), signed) : .sessionAccept(signed), contact: i, device: d)
-        let first: Payload = data.contacts[i].isSelf ? .sync(.hello) : profilePayload(data.contacts[i].persona, for: data.contacts[i].fingerprint)
+        // Someone who used a link that left the app isn't a contact yet: they get the name and picture, and the rest of
+        // the profile only once their chat is taken in (`takeRequest`).
+        var withheld = false
+        if case .hello = context { withheld = data.contacts[i].hidden && data.contacts[i].viaCode == nil && !data.contacts[i].isSelf }
+        let first: Payload = data.contacts[i].isSelf ? .sync(.hello)
+            : profilePayload(data.contacts[i].persona, for: data.contacts[i].fingerprint, nameOnly: withheld)
         data.contacts[i].devices[d].pending.insert(PendingPayload(payload: first, message: nil), at: 0)
         // A held friend's device gets the empty opener now; the profile waits with the rest until you allow it.
         if !data.contacts[i].isSelf, data.contacts[i].devices[d].unconfirmed == true {
@@ -7492,6 +7516,7 @@ final class AppModel {
             Task { await refreshCollectibleList() }
         }
         collectiblesTick()
+        giftsTick()
     }
 
     private func startSync() {
@@ -9017,6 +9042,9 @@ final class AppModel {
         if (data.contacts[i].devices[d].readsChannels == true) != opened.readsChannels {
             data.contacts[i].devices[d].readsChannels = opened.readsChannels ? true : nil
         }
+        if (data.contacts[i].devices[d].readsGifts == true) != opened.readsGifts {
+            data.contacts[i].devices[d].readsGifts = opened.readsGifts ? true : nil
+        }
         // Said on everything it sends, so a device that updates is let in again by its next envelope. A ratchet message in an
         // older header form is behind whatever its envelope says, so it never lets the device back in.
         var behind = !opened.readsPostQuantumRatchet
@@ -9186,6 +9214,11 @@ final class AppModel {
             // A message for a group or channel only comes in that group's own mailbox (see `receiveGroupMail`), never one by one.
             guard wire.conversation == nil else { break }
             deliver(wire, from: sender)
+        case let .gift(id, item, serial, token, note):
+            receiveGift(id: id, item: item, serial: serial, token: token, note: note, from: sender,
+                        sentAt: handlingSentAt ?? RelayClock.now)
+        case let .giftOpened(id):
+            giftWasOpened(id, by: sender)
         case let .receipt(ids, read):
             // With read receipts off you don't see other people's either.
             let seen = read == true && data.security.readReceipts
@@ -9516,6 +9549,15 @@ final class AppModel {
         return held.count < maxCodeStrangers
     }
 
+    /// A friend invite's link is leaving the app (copied or shared): from now on, whoever uses it is a message request.
+    func noteSentOut(_ target: String) {
+        guard let code = Invite(code: target), code.kind == .contact,
+              let i = data.invites.firstIndex(where: { !$0.isPublic && $0.channel == nil && Mailbox.sendID(for: $0.receiveKey) == code.sendID }),
+              data.invites[i].sentOut != true else { return }
+        data.invites[i].sentOut = true
+        save()
+    }
+
     private func acceptHello(_ card: PeerCard, _ request: SessionInit, fingerprint fp: String, device: Data,
                              via invite: OpenInvite, pq: PQPin, sentAt: Date? = nil) {
         let persona = invite.persona
@@ -9578,14 +9620,23 @@ final class AppModel {
             // The channel invites them into its mailbox once what their app reads is known (`noteReads`, right after this).
             save()
         } else {
-            peer.hidden = false
+            // A link that left the app may have been read on its way (a preview, a server, a forwarded message), so
+            // whoever used it can write but isn't a contact until this account says so. A contact already stays one.
+            // An invite saved by a build from before doesn't say whether its link was sent, so it counts as sent.
+            let asRequest = invite.sentOut != false && (known?.hidden ?? true)
+            peer.hidden = asRequest
             Self.takeBack(&peer)
             peer.receiveKey = invite.receiveKey
             upsert(peer)
             data.invites.removeAll { $0.receiveKey == invite.receiveKey }
             answer()
-            _ = startConversation(kind: .direct, title: peer.displayName, members: [fp], persona: .some(persona))
-            shareStories(with: peer)
+            let hadChat = directConversation(with: fp, persona: persona) != nil
+            let convo = startConversation(kind: .direct, title: peer.displayName, members: [fp], persona: .some(persona))
+            if asRequest {
+                if !hadChat, let c = index(of: convo.id) { data.conversations[c].isRequest = true }
+            } else {
+                shareStories(with: peer)
+            }
         }
     }
 
@@ -11477,6 +11528,10 @@ extension AppModel {
                 shared.keyAskedAt = nil
                 if let pending = shared.pendingSettings, pending.version <= s.version { shared.pendingSettings = nil }
                 shared.joining = !s.isMember(keys.publicKey)
+                // Brought back into a group this account had been taken out of: said in the chat, since nobody was asked.
+                if data.conversations[i].shared?.gone == true, s.kind == .group, !consented {
+                    data.conversations[i].messages.append(Message(sender: "system", text: "\(String(sender.displayName.prefix(40))) added you back", date: Date()))
+                }
                 data.conversations[i].shared = shared
             } else {
                 // The same group id as one saved in the older format here: that copy stays as it is, read-only. Nothing moves
@@ -11509,13 +11564,14 @@ extension AppModel {
             }
             // A friend puts you in a few a day at most without asking; past that, the rest wait for a yes.
             let joinKey = "\(sender.persona?.uuidString ?? "main")|\(sender.fingerprint)"
-            let recentJoins = (autoJoins[joinKey] ?? []).filter { Date().timeIntervalSince($0) < 86_400 }
+            let recentJoins = (data.autoJoins[joinKey] ?? []).filter { Date().timeIntervalSince($0) < 86_400 }
+            data.autoJoins = data.autoJoins.filter { $0.value.contains { Date().timeIntervalSince($0) < 86_400 } }
             if !consented, !followed, recentJoins.count >= Self.autoJoinsPerDay {
-                autoJoins[joinKey] = recentJoins
+                data.autoJoins[joinKey] = recentJoins
                 noteGroupOffer(invite, from: sender)
                 return
             }
-            if !consented, !followed { autoJoins[joinKey] = recentJoins + [Date()] }
+            if !consented, !followed { data.autoJoins[joinKey] = recentJoins + [Date()] }
             data.groupOffers.removeAll { $0.invite.settings.group == s.group && $0.persona == sender.persona }
             let place = newGroupPlace(s.group, persona: sender.persona)
             var convo = Conversation(id: place.id, kind: s.kind, title: String(s.title.prefix(80)), avatar: s.avatar, members: [])

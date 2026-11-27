@@ -100,6 +100,7 @@ struct RootView: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 active = phase == .active
                 captured = Self.screenCaptured
+                coverWindow()
                 if phase == .active {
                     // Opening from a notification on a locked phone could leave the shielded layer black until the
                     // app switcher redrew it. Rebuild it now and again once the unlock animation is over.
@@ -110,13 +111,24 @@ struct RootView: View {
             // iOS can't keep a recording or a mirrored screen from showing the app, so it's covered instead.
             .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
                 captured = Self.screenCaptured
+                coverWindow()
             }
+            .onChange(of: model.blurWhenInactive) { coverWindow() }
+            .onChange(of: model.blockCapture) { coverWindow() }
             .simultaneousGesture(TapGesture().onEnded { model.noteActivity() })
             // Drag down on any list or chat to slide the keyboard away; tap outside a text box to close it.
             .scrollDismissesKeyboard(.interactively)
             .onAppear { KeyboardDismisser.shared.install() }
             #endif
     }
+
+    #if os(iOS)
+    /// The curtain above only covers this view. Sheets and full-screen viewers (a photo, a note, a story) are drawn by
+    /// iOS over it, so a window of its own goes over everything, them included.
+    private func coverWindow() {
+        PrivacyCurtain.shared.set((!active && model.blurWhenInactive) || (captured && model.blockCapture), theme: model.theme)
+    }
+    #endif
 
     /// iPhone: screenshots can't be stopped, so the app is drawn where they come out blank.
     @ViewBuilder private var shielded: some View {
@@ -170,6 +182,39 @@ struct RootView: View {
 }
 
 #if os(iOS)
+/// A window over the whole app, sheets and the keyboard included, shown while Pulshade isn't the front app (so the app
+/// switcher's snapshot shows nothing) or while the screen is being recorded or mirrored. It takes no touches.
+@MainActor final class PrivacyCurtain {
+    static let shared = PrivacyCurtain()
+    private var window: UIWindow?
+
+    func set(_ on: Bool, theme: Theme) {
+        // A window whose scene has gone covers nothing: start again.
+        if window?.windowScene == nil { window = nil }
+        guard on != (window != nil) else { return }
+        guard on else {
+            window?.isHidden = true
+            window = nil
+            return
+        }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter { $0.session.role == .windowApplication }
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive })
+                ?? scenes.first else { return }
+        let cover = UIWindow(windowScene: scene)
+        cover.windowLevel = UIWindow.Level(rawValue: .greatestFiniteMagnitude)
+        cover.isUserInteractionEnabled = false
+        let host = UIHostingController(rootView: ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+            Ink.void.opacity(0.55)
+            PulseMark(size: 120)
+        }.ignoresSafeArea().environment(\.theme, theme))
+        host.view.backgroundColor = .clear
+        cover.rootViewController = host
+        cover.isHidden = false
+        window = cover
+    }
+}
+
 /// Draws its content inside the layer iOS keeps out of screenshots and recordings (the one behind a password
 /// field), so they come out blank. iOS doesn't promise that layer; where it isn't found, content draws as usual.
 private struct CaptureShield: UIViewControllerRepresentable {

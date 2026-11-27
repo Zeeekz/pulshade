@@ -118,6 +118,7 @@ extension AppModel {
 
     /// The link to share for a long code, put up on the relay now if it isn't yet: for Copy and Share.
     func linkToShare(_ target: String) async -> String {
+        noteSentOut(target)
         await prepareShortLink(target)
         return sharedLink(target) ?? WebLinks.long(target)
     }
