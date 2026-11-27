@@ -113,7 +113,7 @@ struct NoteReaderSheet: View {
 
     private var unlock: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("This note is locked. Type its password to read it. The password never leaves this device.")
+            Text("This note is locked. Type its password to read it.")
                 .font(.system(size: 13)).foregroundStyle(Ink.dim)
             SecureField("", text: $password, prompt: Text("Password").foregroundStyle(Ink.faint))
                 .textFieldStyle(.plain).font(.system(size: 15)).foregroundStyle(Ink.text)
@@ -250,6 +250,7 @@ struct NoteEditSheet: View {
                 VStack(alignment: .leading, spacing: 6) {
                     TextEditor(text: $text)
                         .scrollContentBackground(.hidden)
+                        .autocorrectionDisabled()
                         .font(.system(size: 15)).foregroundStyle(Ink.text)
                         .frame(minHeight: 180)
                         .padding(10)
@@ -359,7 +360,7 @@ struct NoteEditSheet: View {
                 Text(chosen.isEmpty ? "Pick at least one contact." : chosen.count == 1 ? "1 contact will be able to read this." : "\(chosen.count) contacts will be able to read this.")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(chosen.isEmpty ? Color.orange : Ink.dim)
             }
-            Text("Only the contacts you pick get this note, inside your encrypted chat. Removing someone hides it, but not what they already read.")
+            Text("Only the contacts you pick get this note. Removing someone can't unsend what they already read.")
                 .font(.system(size: 12)).foregroundStyle(Ink.faint)
         }
     }

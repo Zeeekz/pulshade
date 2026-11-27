@@ -88,7 +88,8 @@ rough size, and, if you connect without Tor, your IP address during the upload, 
 
 **Group join links.** An admin can make a link that lets people join a group without being anyone's contact. The
 group's name, picture, description and number of members are kept, sealed, in the sealed-backup store, at a place
-worked out from the link; anyone who has the link can find and read them, and the server can't. Asking to join sends
+worked out from the link; anyone who has the link can find and read them. The server can't without the link, which reaches it only when a
+link is opened in a browser or previewed by another app; it keeps no logs of that. Asking to join sends
 one sealed message to the group's admins, from a key you use only in that group, with your name and picture as the group
 will see them and an optional note. The admins' answer comes back the same way. Your account is never named.
 

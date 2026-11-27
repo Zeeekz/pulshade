@@ -62,13 +62,13 @@ struct ConnectionChoice: View {
 
     var body: some View {
         OnboardingPage(title: "How should PULSHADE connect?",
-                       subtitle: "Tor is the private choice and is set for you. You can change it later in Settings.", back: nil) {
+                       subtitle: "Tor is set for you. You can change it later in Settings.", back: nil) {
             VStack(spacing: 14) {
                 option(symbol: "lock.shield.fill", title: "Private, through Tor (recommended)",
-                       detail: "The server never sees your IP address, and your personas, chats and files reach it over separate routes, so they are much harder to tie together. Slower: messages can arrive late on some networks.",
+                       detail: "The server never sees your IP address. Slower: messages can arrive late on some networks.",
                        tor: true)
                 option(symbol: "bolt.fill", title: "Fast",
-                       detail: "Quicker, but the server sees your IP address on everything you do: it can tell your personas, chats, files and calls all come from one place, and roughly where you are. Your network can see you use PULSHADE. It never sees what you say.",
+                       detail: "Quicker, but the server sees your IP address and roughly where you are, and your network can see you use PULSHADE. Nobody sees what you say.",
                        tor: false)
             }
         } actions: {
@@ -1045,10 +1045,10 @@ struct PrivacyChoice: View {
                        back: back) {
             VStack(alignment: .leading, spacing: 14) {
                 preset(symbol: "checkmark.shield.fill", title: "Recommended",
-                       detail: "Like other messengers: notifications that show no message text, read receipts and typing shown to the people you chat with, locks after 5 minutes.",
+                       detail: "Like other messengers: read receipts, typing, and notifications without message text. Locks after 5 minutes.",
                        settings: SecuritySettings())
                 preset(symbol: "eye.slash.fill", title: "Maximum privacy",
-                       detail: "Shares nothing extra: no read receipts, typing or notifications, locks after 1 minute. You only see new messages when you open PULSHADE.",
+                       detail: "No read receipts, typing or notifications. Locks after 1 minute.",
                        settings: .strictest)
                 Button(customising ? "Hide the settings" : "Choose each setting myself") {
                     withAnimation(.snappy) { customising.toggle() }
@@ -1107,12 +1107,12 @@ struct PrivacyChoice: View {
                 toggle("Online status", $s.onlineStatus, "Shows accepted contacts when PULSHADE is open.")
             }
             group("Links & backup") {
-                toggle("Link previews", $s.linkPreviews, "Builds a preview of a link you paste or finish typing, before you send it, which visits the website from your connection (over Tor when Tor is on).")
-                toggle("Sealed backup", $s.keepBackup, "A sealed copy of your profile, contacts, groups and chat keys (never messages) that only your recovery code opens.")
+                toggle("Link previews", $s.linkPreviews, "Builds a preview of a link before you send it, which visits the website (over Tor when Tor is on).")
+                toggle("Sealed backup", $s.keepBackup, "A sealed copy of your profile, contacts and groups (never messages) that only your recovery code opens.")
             }
             group("Notifications") {
                 toggle("Notifications", $s.notifications,
-                       "Banners for new messages and friend requests, even while your iPhone is locked: Apple wakes it, learning when, never what for.")
+                       "Banners for new messages and friend requests. Apple wakes your iPhone, learning when, never what for.")
                 choice("On the lock screen", $s.notificationContent, NotificationContent.allCases.map { ($0, $0.label) },
                        "How much a notification shows: nothing, who it's from, or the message.")
             }

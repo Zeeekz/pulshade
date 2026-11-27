@@ -640,7 +640,7 @@ struct HandlesEditor: View {
     private var used: Int { active.count + off.count }
 
     var body: some View {
-        SettingsGroup("Username", footer: "Optional. A username that is on can be found by anyone who knows it, and takes chat requests. Up to \(AppModel.maxHandles) per persona; one you turn off stays yours for 3 months.") {
+        SettingsGroup("Username", footer: "Optional. Anyone who knows a username that's on can find you. Up to \(AppModel.maxHandles) per persona; one you turn off stays yours for 3 months.") {
             if active.isEmpty && off.isEmpty && !loading {
                 SettingRow("No username", symbol: "at") { Text("Code or link only").font(.system(size: 13)).foregroundStyle(Ink.faint) }
                 RowDivider()
@@ -867,7 +867,7 @@ private struct HoldTimeSettings: View {
                 ForEach([LeaveMode.lock, .detach, .burn], id: \.self) { mode in
                     HoldTimeControl(mode: mode).frame(maxWidth: .infinity)
                 }
-                Text("How long you hold the ring on the Burn tab before it acts. Lock can be instant; Detach and Burn always need at least 2 seconds, since they can't be undone.")
+                Text("How long you hold the ring on the Burn tab. Detach and Burn always need at least 2 seconds.")
                     .font(.system(size: 12)).foregroundStyle(Ink.faint)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -886,9 +886,9 @@ private struct LockSettings: View {
 
     private var wipeFooter: String {
         let backup = model.data.security.keepBackup
-            ? "Your recovery code brings back your profile, contacts and groups from the sealed backup, but never your chats."
-            : "Sealed backup is off, so nothing at all can be brought back, not even with your recovery code."
-        return "After this many wrong guesses in a row, this device is wiped at once, the same as Detach, and the count survives closing the app. New accounts start at 10. \(backup) A child or a friend fiddling with your phone can set it off."
+            ? "Your recovery code brings back your profile, contacts and groups, never your chats."
+            : "Sealed backup is off, so nothing can be brought back."
+        return "After this many wrong guesses in a row, this device is wiped, the same as Detach. \(backup)"
     }
 
     private var lockFooter: String {
@@ -897,8 +897,8 @@ private struct LockSettings: View {
             ? "Never auto-locks, not even when \(device) locks."
             : "Also locks when \(device) locks."
         return model.data.security.fullLock
-            ? "\(when) An automatic lock closes everything, like Lock: your keys leave memory, and nothing comes in and no delivery ticks go out until you unlock."
-            : "\(when) An automatic lock hides everything but keeps receiving, so friends still get their delivery ticks; your keys stay in memory until you press Lock or turn on Close everything."
+            ? "\(when) An automatic lock closes everything: your keys leave memory and nothing comes in until you unlock."
+            : "\(when) An automatic lock hides everything but keeps receiving. Your keys stay in memory until you press Lock or turn on Close everything."
     }
 
     var body: some View {
@@ -953,7 +953,7 @@ private struct LockSettings: View {
                 RowDivider()
                 SecurityToggle(title: "Block screenshots & recording", key: \.blockCapture)
             }
-            SettingsGroup("Saving", footer: "Photos and videos you save go to your Photos library, outside Pulshade's encryption, and Burn can't erase them. On, Pulshade says so each time before saving.") {
+            SettingsGroup("Saving", footer: "Saved photos and videos go to your Photos library, outside Pulshade's encryption. Burn can't erase them.") {
                 SecurityToggle(title: "Warn before saving photos and videos", key: \.warnBeforeSaving)
             }
         }
@@ -1096,7 +1096,7 @@ private struct MessagePrivacySettings: View {
                 SecurityToggle(title: "Typing indicators", key: \.typingIndicators)
             }
             SettingsGroup("Who can message me", footer: model.data.security.messagesFrom == .everyone
-                          ? "Anyone who finds your username can start a chat. It waits under Message requests, with no read receipts or typing, until you reply or add them to your contacts."
+                          ? "Anyone who finds your username can start a chat. It waits under Message requests until you reply."
                           : "Someone who finds your username sends a request first, and can write only once you accept it.") {
                 ChoiceRows(values: MessagesFrom.allCases, selected: model.data.security.messagesFrom, label: \.label) { option in
                     model.updateSecurity { $0.messagesFrom = option }
@@ -1105,14 +1105,14 @@ private struct MessagePrivacySettings: View {
             SettingsGroup("Presence", footer: "Off by default. Only contacts who show theirs see yours.") {
                 SecurityToggle(title: "Online status", key: \.onlineStatus)
             }
-            SettingsGroup("Forwarding", footer: "Off, people can't forward or copy what you send from now on. Forwarded messages never say who wrote them. Nothing can stop a screenshot.") {
+            SettingsGroup("Forwarding", footer: "Off, people can't forward or copy what you send from now on. Nothing can stop a screenshot.") {
                 SecurityToggle(title: "Let people forward my messages", key: \.allowForwarding)
             }
-            SettingsGroup("New devices", footer: "On, when a friend's account shows up on a new phone, nothing goes to it and none of its messages are shown until you allow it in your chat with them. Off, new devices get your messages at once and the chat says so; ones already waiting still need allowing.") {
+            SettingsGroup("New devices", footer: "On, a friend's new phone gets nothing, and nothing from it is shown, until you allow it in your chat with them.") {
                 SecurityToggle(title: "Ask before a friend's new device gets my messages", key: \.holdNewDevices)
             }
             LearnMore(title: "Link previews",
-                      text: "Fetched once a link is pasted or finished, before you send it, whether or not you then send it. Over Tor, so the site never sees your IP (with Tor off, it does).")
+                      text: "Fetched when you paste or type a link, before you send it. Over Tor, so the site never sees your IP (with Tor off, it does).")
         }
     }
 }
@@ -1158,7 +1158,7 @@ private struct BackupSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Backup", back: "Privacy") {
-            SettingsGroup("Backup", footer: "A sealed copy of your profile, contacts, groups, settings and chat keys (never messages) on the relay. Only your recovery code opens it. Off erases it.") {
+            SettingsGroup("Backup", footer: "A sealed copy of your profile, contacts, groups and settings (never messages) on the relay. Only your recovery code opens it. Off erases it.") {
                 SettingRow("Keep a sealed backup") {
                     Toggle("Keep a sealed backup", isOn: Binding(get: { model.data.security.keepBackup },
                                              set: { v in withAnimation(.snappy) { model.setKeepBackup(v) } }))
@@ -1182,7 +1182,7 @@ private struct BlockedSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Blocked", back: "Privacy") {
-            SettingsGroup(footer: "Blocked people's messages are dropped without telling them. Your old chat doesn't come back on unblock.") {
+            SettingsGroup(footer: "Blocked people's messages are dropped without telling them.") {
                 if model.data.blocked.isEmpty {
                     SettingRow("Nobody") { EmptyView() }
                 } else {
@@ -1248,15 +1248,15 @@ private struct NotificationSettings: View {
             }
             // Collecting while locked is parked (`AppModel.lockedDeliveryAvailable`), so nothing here speaks of it.
             if on, AppModel.lockedDeliveryAvailable, security.tor {
-                Text("Collecting while locked is off while Tor is on: the helper can't use Tor, so it would connect directly and the server would see this phone's address.")
+                Text("Off while Tor is on: the helper can't use Tor, so the server would see this phone's address.")
                     .font(.system(size: 12)).foregroundStyle(Ink.faint)
                     .padding(.horizontal, 14)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if on {
                 LearnMore(title: "Waking a locked iPhone",
-                          text: "While notifications are on, Apple wakes your locked iPhone for new messages and friend requests with a note that only says \"New message\", and PULSHADE keeps receiving behind the lock. Apple learns when, and the relay keeps your push token, tied to your mailboxes. Turn notifications off and you only hear about messages while PULSHADE is open."
-                              + (AppModel.lockedDeliveryAvailable ? " Collect messages when locked lets a small helper take short messages off the server into a sealed inbox on this iPhone, without opening them, so they don't wait on the server until you open PULSHADE. Photos and videos still wait there, and friends also get their second tick. It uses keys kept on this iPhone after you first unlock it." : ""))
+                          text: "Apple wakes your locked iPhone with a note that only says \"New message\". Apple learns when, and the relay keeps your push token, tied to your mailboxes."
+                              + (AppModel.lockedDeliveryAvailable ? " Collect messages when locked moves short messages off the server into a sealed inbox on this iPhone, unopened, and gives friends their second tick." : ""))
             }
             #endif
         }
@@ -1270,7 +1270,7 @@ private struct AppearanceSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Appearance") {
-            SettingsGroup("Theme", footer: "Graphite is a softer, grayer dark with a lime accent.") {
+            SettingsGroup("Theme") {
                 let columns = [GridItem(.adaptive(minimum: 96), spacing: 12)]
                 LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(Theme.all) { t in
@@ -1417,7 +1417,7 @@ private struct StorageSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Storage") {
-            SettingsGroup(footer: "Only received photos, videos, voice notes and story media are counted. Your own messages and text are never removed.") {
+            SettingsGroup(footer: "Only received photos, videos, voice notes and story media. Your own messages and text are never removed.") {
                 SettingRow("Received media") {
                     Text(size(model.receivedMediaBytes)).font(.system(size: 14)).foregroundStyle(Ink.faint)
                 }
@@ -1575,8 +1575,7 @@ private struct NetworkSettings: View {
         let since = security.torFromStart ? "Since you created your account, PULSHADE has"
             : security.torSince.map { "Since \($0.formatted(date: .long, time: .omitted)), PULSHADE has" } ?? "PULSHADE has"
         return "Faster, but less private:\n\n"
-            + "• The server sees your IP address and roughly where you are, and can tie your personas together by it. "
-            + "It's built not to keep your address, but you'd be trusting the server and its host with it.\n"
+            + "• The server sees your IP address and roughly where you are, and can tie your personas together by it.\n"
             + "• Your internet provider sees you use PULSHADE.\n"
             + "• People you talk to never see your address, either way.\n\n"
             + "A VPN hides both, but the VPN company then sees them instead.\n\n"

@@ -76,6 +76,7 @@ struct ReportSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
             TextField("", text: $details, prompt: Text("Anything that would help (optional)").foregroundStyle(Ink.faint), axis: .vertical)
                 .textFieldStyle(.plain)
+                .autocorrectionDisabled()
                 .font(.system(size: 14))
                 .foregroundStyle(Ink.text)
                 .lineLimit(3...6)
@@ -90,7 +91,7 @@ struct ReportSheet: View {
                     Toggle("Say it's from @\(mine)", isOn: $includeHandle).toggleStyle(GlowToggleStyle())
                 }
             }
-            Text(branded: "Only the PULSHADE team reads this. It's sent anonymously unless you add your username, and the person you report isn't told.")
+            Text(branded: "Only the PULSHADE team reads this. The person you report isn't told.")
                 .font(.system(size: 12)).foregroundStyle(Ink.faint)
                 .fixedSize(horizontal: false, vertical: true)
             if let problem {

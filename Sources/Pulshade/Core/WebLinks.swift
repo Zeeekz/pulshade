@@ -4,12 +4,12 @@ import CryptoKit
 // Web links, Telegram style: `https://<domain>/<name>` for a public group, channel or person, and
 // `https://<domain>/i/<code>` for a group's join link, a friend's or channel's invite or a one-time chat. A plain path,
 // because apps like WhatsApp strip a `+` or `#` part from links. The server serves the page as a file and keeps no
-// logs; the relay never sees the code. Links made before (`/+#code`, `/#code`) still open.
+// logs, but a code in the path does reach it whenever something fetches the link (a browser without the app, another
+// messenger's preview). Links made before (`/+#code`, `/#code`) still open.
 //
 // The domain is set once, in project.yml (`PULSHADE_LINK_DOMAIN`), and reaches the app through Info.plist. With none
 // set, links stay the `pulshade://` ones. On an iPhone with Pulshade the link opens the app straight away (a universal
-// link), so the web server never hears of it; without the app, the browser shows the page that says how to get it,
-// and still never sends the code.
+// link), so the web server never hears of it; without the app, the browser asks the server for the page, code and all.
 
 enum WebLinks {
     /// Set by tests in place of Info.plist.

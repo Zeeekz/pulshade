@@ -56,6 +56,10 @@ final class AppModel {
     @ObservationIgnored private var clipWaiting: [UUID: [Contact]] = [:]
     /// Clips being fetched from the relay, so a pointer sent twice is only fetched once.
     @ObservationIgnored private var clipFetching: Set<ClipKey> = []
+    /// How many of those downloads each sender has running, so one sender can't start any number of them.
+    @ObservationIgnored private var clipFetchingBy: [String: Int] = [:]
+    /// Handle checks under way, by persona and contact, so a run of profiles starts one lookup, not one each.
+    @ObservationIgnored private var handleChecks: Set<String> = []
     /// How often a stalled video has been asked for again, and when last.
     @ObservationIgnored private var clipAsks: [ClipKey: (count: Int, at: Date)] = [:]
     /// When a video was last sent again on someone's asking, as "fingerprint|id", so one asking can't make it
@@ -2763,8 +2767,9 @@ final class AppModel {
         if data.stories.contains(where: { $0.id == id && $0.author == fp && $0.persona == persona && $0.isReady }) { return }
         if let at = mediaMessage(id, persona: .some(persona)), data.conversations[at.convo].persona == persona,
            !Self.isPending(data.conversations[at.convo].messages[at.message]) { return }
-        guard let relay = blobClient() else { return }
+        guard clipFetchingBy[fp, default: 0] < Self.maxClipsPerSender, let relay = blobClient() else { return }
         clipFetching.insert(key)
+        clipFetchingBy[fp, default: 0] += 1
         clipActivity[key] = Date()
         // Not the moment the pointer arrives: a download straight after a fetch would pair this phone's mailbox with the
         // file, and with whoever uploaded it, on the relay.
@@ -2776,6 +2781,7 @@ final class AppModel {
             await MainActor.run {
                 guard let self else { return }
                 self.clipFetching.remove(key)
+                self.clipFetchingBy[fp] = self.clipFetchingBy[fp].flatMap { $0 > 1 ? $0 - 1 : nil }
                 if let clip, self.finishClip(id, clip, author: fp, persona: persona) { self.spendToken(of: a) }
             }
         }
@@ -9307,7 +9313,9 @@ final class AppModel {
                 || !Self.isPending(data.conversations[at.convo].messages[at.message])), !mediaRequested.contains(id) { break }
             guard (1...StoryClipPieces.maxPieces).contains(of), (0..<of).contains(index), bytes.count <= StoryClipPieces.framedSize,
                   data.clipParts[key.stored] != nil
-                    || (data.clipParts.count < 32 && data.clipParts.values.filter { $0.author == fp }.count < Self.maxClipsPerSender)
+                    // Half the places are kept for contacts, so strangers writing in can't use them all up.
+                    || (data.clipParts.count < (sender.hidden ? 16 : 32)
+                        && data.clipParts.values.filter { $0.author == fp }.count < Self.maxClipsPerSender)
             else { break }
             var pending = data.clipParts[key.stored] ?? ClipParts(id: id, author: fp, persona: persona, of: of)
             guard pending.author == fp, pending.persona == persona else { break }
@@ -9355,7 +9363,9 @@ final class AppModel {
                 data.stories[i].viewers = (data.stories[i].viewers ?? [:]).merging([fp: min(deposited ?? Date(), Date())]) { old, _ in old }
             }
             // Recorded or not (the story is gone, or they were taken out of the audience), answer so the viewer can
-            // stop trying.
+            // stop trying. Never to someone who isn't a contact: stories don't go to them, and an answer would tell a
+            // stranger this phone is running.
+            guard !sender.hidden, !data.blocked.contains(fp) else { break }
             enqueue(.storyViewedAck(id: id), to: sender)
         case let .storyViewedAck(id):
             // The author's app has dealt with our view: no more trying.
@@ -9801,10 +9811,13 @@ final class AppModel {
     /// else, so the relay can't tie the lookup to the profile that just arrived, or to another persona's lookups.
     private func confirmHandle(_ handle: String, of contact: Contact) {
         let (fp, persona) = (contact.fingerprint, contact.persona)
+        let check = "\(persona?.uuidString ?? "")|\(fp)"
+        guard handleChecks.insert(check).inserted else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(Double.random(in: 2...20)))
             let lane = "lookup-once|" + UUID().uuidString
             defer { RelayClient.retire(lane: lane) }
+            self?.handleChecks.remove(check)
             guard let self, let found = try? await self.findProfile(handle, lane: lane), found.fingerprint == fp,
                   var current = self.contact(fp, in: persona) else { return }
             current.handle = handle

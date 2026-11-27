@@ -27,7 +27,7 @@ struct GettingStartedCard: View {
                         action: chooseUsername)
                 } else {
                     row(symbol: "at", title: "Choose a username",
-                        detail: "Optional. With one, people can find you by @name. Without one, only people you give your code or link to can reach you.",
+                        detail: "Optional. With one, people can find you by @name.",
                         action: chooseUsername)
                 }
             }
@@ -78,7 +78,7 @@ struct UsernameSheet: View {
         SheetBody(width: 460) {
             VStack(spacing: 18) {
                 SheetHeader(symbol: "at", title: "Username")
-                Text("A username is optional. With one, anyone who knows it can find your profile and message you; it waits under Message requests until you reply. Without one, people add you with your code or link from Add a friend.")
+                Text("A username is optional. With one, anyone who knows it can find and message you. Without one, people add you with your code or link.")
                     .font(.system(size: 13)).foregroundStyle(Ink.dim)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

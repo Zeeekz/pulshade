@@ -115,7 +115,7 @@ struct GroupLinksSection: View {
                     ForEach(held) { request(model: $0) }
                 }
             }
-            Card(title: "Join links", footer: "Anyone with a link can see the group's name, picture, description and size, and ask to join. Members can see the links; only admins can read who asked.") {
+            Card(title: "Join links", footer: "Anyone with a link can see the group's name, picture, description and size, and ask to join.") {
                 ForEach(links?.links ?? []) { linkRow($0) }
                 if (links?.links.count ?? 0) < GroupLinks.maxLinks {
                     Button { making = true } label: {
@@ -399,8 +399,8 @@ struct PublicNameSection: View {
 
     private func footer(_ name: PublicName?) -> String {
         kind == .channel
-            ? "Anyone can find the channel by its name and follow it, and can see it's run from your account, as its invite link already shows. Names come from the same pool as @usernames."
-            : "Anyone can find the group by its name, see its name, picture, description and size, and ask to join. Resetting its link doesn't stop that: remove the name. Names come from the same pool as @usernames."
+            ? "Anyone can find the channel by its name and follow it, and can see it's run from your account."
+            : "Anyone can find the group by its name, see its details and ask to join. Resetting its link doesn't stop that: remove the name."
     }
 
     private func claim() {

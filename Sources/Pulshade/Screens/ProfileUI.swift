@@ -667,7 +667,7 @@ struct MyProfileView: View {
                             isMine: true, hasCollectibleList: model.collectibleList != nil, edit: edit)
                 Text(profile.handle == nil
                      ? "Friends see this. Claim a username to let others find it too."
-                     : "Friends see all of this. Anyone who finds @\(profile.handle!) sees your card, links and notes, except notes for chosen friends.")
+                     : "Friends see all of this. So does anyone who finds @\(profile.handle!), except notes for chosen friends.")
                     .font(.system(size: 12)).foregroundStyle(Ink.faint)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -875,7 +875,7 @@ struct FoundProfileView: View {
         } else if requested {
             VStack(spacing: 10) {
                 ProfileStatusPill(title: "Request sent", symbol: "checkmark.circle.fill")
-                Text("Once they accept, you're connected and your chat opens. Nothing else to do.")
+                Text("Once they accept, your chat opens.")
                     .font(.system(size: 12.5)).foregroundStyle(Ink.faint)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -898,6 +898,7 @@ struct FoundProfileView: View {
                 if addingNote {
                     TextField("", text: $note, prompt: Text("A note with your request").foregroundStyle(Ink.faint), axis: .vertical)
                         .textFieldStyle(LargeFieldStyle())
+                        .autocorrectionDisabled()
                         .lineLimit(1...3)
                         .onSubmit(add)
                         .transition(.opacity.combined(with: .move(edge: .top)))

@@ -357,7 +357,7 @@ struct NameBadgePicker: View {
         let chosen = model.nameBadge(for: model.activePersona)?.id
         ScrollView {
             VStack(spacing: 12) {
-                Text("Friends see it beside your name at the top of your chat. Tap it again to take it off.")
+                Text("Friends see it beside your name in your chat. Tap again to take it off.")
                     .font(.system(size: 13)).foregroundStyle(Ink.faint)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let list = model.collectibleList {
@@ -427,7 +427,7 @@ struct CollectionScreen: View {
                     VStack(spacing: 10) {
                         Image(systemName: "sparkles").font(.system(size: 34)).foregroundStyle(Ink.faint)
                         Text("No collectibles yet").font(.system(size: 17, weight: .semibold)).foregroundStyle(Ink.text)
-                        Text("Pulshade gives them out now and then, and friends can give you theirs. Each one is numbered, and the number is random.")
+                        Text("Pulshade gives them out now and then, and friends can give you theirs. Each is numbered at random.")
                             .font(.system(size: 14)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity).padding(.top, 60).padding(.horizontal, 24)
@@ -450,7 +450,7 @@ struct CollectionScreen: View {
                 if let code = model.collectorCode(for: model.activePersona) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Collector code").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.text)
-                        Text("Pulshade gives collectibles to this code. It's only for that: it isn't your profile, and nothing ties it to you.")
+                        Text("Pulshade gives collectibles to this code. Nothing ties it to you.")
                             .font(.system(size: 12)).foregroundStyle(Ink.faint)
                         HStack {
                             Text(code).font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.dim)

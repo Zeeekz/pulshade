@@ -267,7 +267,7 @@ struct ConversationView: View {
             // A device their account added while "ask before new devices" is on: your messages wait for it until you say.
             HStack(spacing: 10) {
                 Image(systemName: "iphone.gen3").foregroundStyle(Color.orange)
-                Text("\(model.displayName(fp))'s account added a new device. Nothing goes to it, and none of its messages are shown, until you allow it. Not sure? Ask them another way first, in person or by call.")
+                Text("\(model.displayName(fp))'s account added a new device. Nothing goes to it or is shown from it until you allow it. Not sure? Ask them another way first.")
                     .font(.system(size: 13))
                     .foregroundStyle(Ink.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -285,7 +285,7 @@ struct ConversationView: View {
                 Button("Allow") { withAnimation(.snappy) { model.allowHeldDevices(of: fp, persona: c.persona) } }
                 Button("Not yet", role: .cancel) {}
             } message: {
-                Text("What waited for it goes now, and what it sent is shown. Only allow it if they told you it's theirs.")
+                Text("Only allow it if they told you it's theirs.")
             }
         } else if c.kind == .direct, let fp = c.members.first, let peer = model.contact(fp, in: c.persona),
            !peer.verified, !peer.isSelf, !peer.hidden, Date().timeIntervalSince(peer.addedAt) < 14 * 86_400,
@@ -786,9 +786,9 @@ struct ConversationView: View {
         let name = "Its own name stays on this device unless you choose to send it."
         switch FileScrub.kind(of: fileType(url)) {
         case .image:
-            return "Pulshade takes out the picture's hidden details (where and when it was taken, the camera or phone) before it goes. " + name
+            return "Pulshade removes the picture's hidden details (place, time, device) before it goes. " + name
         case .mayCarryDetails:
-            return "Documents, videos and other files can carry hidden details of their own, such as an author, edit history or a location, which Pulshade can't take out. Remove them first if they matter. " + name
+            return "Files can carry hidden details, such as an author or a location, which Pulshade can't remove. " + name
         case .plain:
             return name
         }
@@ -1675,7 +1675,7 @@ private struct NoteCardView: View {
         .alert("You can't read this note", isPresented: $unavailable) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("It isn't shared with you, or it hasn't reached your phone yet. Ask \(message.isMine ? "yourself" : "them") to check who can read it.")
+            Text("It isn't shared with you, or it hasn't reached your phone yet.")
         }
     }
 }
@@ -2493,7 +2493,7 @@ struct ConversationInfo: View {
                 }
             }
             Text(c.kind == .channel && c.amAdmin
-                 ? "Protect posts asks followers' apps not to offer Copy, Forward or Save on what you post from now on. Anyone can still take a screenshot."
+                 ? "Followers' apps won't offer Copy, Forward or Save on new posts. Screenshots still work."
                  : c.amOwner ? "Only you can change who can post in this \(noun)." : "The owner decides who can post in this \(noun).")
                 .font(.system(size: 11)).foregroundStyle(Ink.faint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2519,7 +2519,7 @@ struct ConversationInfo: View {
                 }
             } message: {
                 Text(c.deleteWarning.detail + (model.isFollower(c) && !model.canTellInviter(c)
-                     ? " The person who added you can't be reached from here, so the staff won't be told: you leave on this device only, and may keep being sent the channel's keys until they take you out."
+                     ? " The person who added you can't be reached, so the staff won't be told: you leave on this device only."
                      : ""))
             }
         }
@@ -2539,7 +2539,7 @@ struct ConversationInfo: View {
             }
         } else if c.isOldFormat {
             Card(title: "Group") {
-                Text("This group is on an old format and can't be used any more. Its past messages stay here. Ask the owner to start it again.")
+                Text("This group is on an old format and can't be used any more. Ask the owner to start it again.")
                     .font(.system(size: 12)).foregroundStyle(Ink.dim)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -2551,9 +2551,9 @@ struct ConversationInfo: View {
     private func missedKeySection(_ c: Conversation) -> some View {
         let asked = c.shared?.keyAskedAt
         let reachable = model.canTellInviter(c)
-        return Card(title: "Key", footer: !reachable ? "The person who added you can't be reached from here (they may have left the staff, or the chat is gone). Ask the channel's staff to add you again."
+        return Card(title: "Key", footer: !reachable ? "The person who added you can't be reached. Ask the channel's staff to add you again."
                     : asked == nil ? nil
-                    : "If nothing comes, the owner's app may need to update, they may be offline, or you may no longer be a follower.") {
+                    : "If nothing comes, the owner may be offline, or you may no longer be a follower.") {
             VStack(alignment: .leading, spacing: 8) {
                 Text(asked.map { "You asked \($0.formatted(.relative(presentation: .named)))." }
                      ?? "You were away while this channel changed its key, so you can't read new posts.")
@@ -2801,7 +2801,7 @@ struct ConversationInfo: View {
                 }
             } message: {
                 Text(c.deleteWarning.detail + (model.isFollower(c) && !model.canTellInviter(c)
-                     ? " The person who added you can't be reached from here, so the staff won't be told: you leave on this device only, and may keep being sent the channel's keys until they take you out."
+                     ? " The person who added you can't be reached, so the staff won't be told: you leave on this device only."
                      : ""))
             }
         }
@@ -3025,6 +3025,7 @@ struct ForwardSheet: View {
             .padding(.horizontal, 16).frame(height: 52)
             TextField("Search", text: $query)
                 .textFieldStyle(.plain)
+                .autocorrectionDisabled()
                 .padding(10)
                 .background(Ink.surface, in: .rect(cornerRadius: 10))
                 .padding(.horizontal, 16).padding(.bottom, 8)

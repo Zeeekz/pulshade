@@ -531,7 +531,7 @@ struct BurnSheet: View {
                     ProblemText(problem)
                 }
                 BurnButton(working: working, enabled: confirm == "BURN", action: { burn() })
-                Text("Burn wipes this phone at once and keeps erasing on the server until done. Detach leaves the sealed backup on the relay, erased within 180 days.")
+                Text("Burn erases this phone and the server. Detach keeps the sealed backup on the relay for 180 days.")
                     .font(.system(size: 13)).foregroundStyle(Ink.dim)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(BurnSheet.leftBehind)
@@ -544,10 +544,10 @@ struct BurnSheet: View {
     }
 
     /// What Burn can't take with it on an iPhone: Apple's wake-up token belongs to this copy of the app, not the account.
-    static let pushTokenNote = "Apple's wake-up token for this iPhone outlives the account. The relay is told to forget it, but a new account made in this copy of Pulshade would get the same token, which the relay could match to this one. To start completely fresh, delete Pulshade and install it again: that gets a new token."
+    static let pushTokenNote = "A new account made in this copy of Pulshade gets the same Apple wake-up token, which the relay could match to this one. To start completely fresh, delete Pulshade and install it again."
 
     /// What a Burn leaves on this device until the server side is done, said plainly (see docs/burn-order.md).
-    static let leftBehind = "Until the server confirms, which can take up to 30 days if it can't be reached, this device keeps a sealed list of what's still to erase there. Someone who examines the device in that time can tell an account was burned here, and see the mailbox codes of the contacts it is still saying goodbye to, though not their names or any messages. It is deleted as soon as the server is done."
+    static let leftBehind = "Until the server confirms (up to 30 days if it can't be reached), this device keeps a sealed list of what's still to erase. Someone who examines the device in that time can tell an account was burned here, but sees no names or messages."
 
     private func burn(deviceOnly: Bool = false) {
         working = true
@@ -626,7 +626,7 @@ struct LockedLeaveSheet: View {
             VStack(alignment: .leading, spacing: 18) {
                 SheetHeader(symbol: "flame.fill", title: "Burn or detach")
                 VStack(spacing: 8) {
-                    LeaveChoice(title: "Detach", detail: "This device lets go of the account. Your profile, contacts and groups wait up to 180 days for your recovery code.",
+                    LeaveChoice(title: "Detach", detail: "This device lets go of the account. Your recovery code brings back your profile, contacts and groups for 180 days.",
                                 chosen: !burning) { burning = false }
                     LeaveChoice(title: "Burn", detail: "The account is deleted everywhere.",
                                 chosen: burning) { burning = true }

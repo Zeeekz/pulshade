@@ -15,7 +15,7 @@ struct SaveWarning: ViewModifier {
 
     static func text(_ kind: String) -> (title: String, detail: String) {
         ("Save to Photos?",
-         "In Pulshade this \(kind) is encrypted and erased when you Burn. Saving puts a copy in your Photos library, outside Pulshade: it isn't encrypted by Pulshade, Burn and Detach can't remove it, and it can sync to iCloud and be seen by anyone or any app that can open your photos.")
+         "Saving puts a copy of this \(kind) in your Photos library, outside Pulshade: it isn't encrypted, Burn can't remove it, and it can sync to iCloud.")
     }
 
     func body(content: Content) -> some View {

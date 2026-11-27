@@ -25,6 +25,11 @@ enum Push {
 }
 
 final class PushDelegate: NSObject, UIApplicationDelegate {
+    /// Only the system keyboard: an add-on keyboard can keep or send what is typed, the recovery code included.
+    func application(_ application: UIApplication, shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier) -> Bool {
+        extensionPointIdentifier != .keyboard
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // A call push that wakes a closed app finds this ready, and the tones are where the system looks for them.
         MainActor.assumeIsolated { CallRinger.shared.start() }

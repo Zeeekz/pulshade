@@ -513,6 +513,7 @@ struct StoryComposer: View {
 
                 TextField(image == nil && clip == nil && !isVideoEdit ? "Say something" : "Caption", text: $text)
                     .textFieldStyle(PulseFieldStyle())
+                    .autocorrectionDisabled()
                     .onChange(of: text) { _, new in
                         if new.count > StoryText.maxLength { text = StoryText.clipped(new) }
                     }
@@ -2127,6 +2128,7 @@ struct StoryViewer: View {
             TextField("", text: $replyText, prompt: Text("Reply to \(model.displayName(story.author))")
                 .foregroundStyle(.white.opacity(0.7)))
                 .textFieldStyle(.plain)
+                .autocorrectionDisabled()
                 .font(.system(size: 14))
                 .foregroundStyle(.white)
                 .focused($replying)

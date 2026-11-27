@@ -104,8 +104,8 @@ struct PeopleView: View {
             .frame(maxWidth: .infinity)
         } footer: {
             model.activeProfile.handle == nil
-                ? "Show this code to a friend, or send them the link in any app. Each code works for one person; tap the arrows for a new one."
-                : "Show this code, send the link, or just tell them your @username. Each code works for one person."
+                ? "Show this code or send the link. Each code works for one person; tap the arrows for a new one."
+                : "Show this code, send the link, or tell them your @username. Each code works for one person."
         }
     }
 
@@ -199,7 +199,7 @@ struct PeopleView: View {
             .animation(.snappy, value: parsed != nil)
             .animation(.snappy, value: added?.fingerprint)
         } footer: {
-            "Someone added by code appears in your contacts once their device answers. Someone found by username can be messaged straight away, and added to your contacts if you like."
+            "Someone added by code appears once their device answers. Someone found by username can be messaged straight away."
         }
     }
 
