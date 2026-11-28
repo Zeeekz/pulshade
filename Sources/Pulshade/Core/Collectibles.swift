@@ -258,11 +258,21 @@ extension AppModel {
         guard let persona = identities.first(where: { me($0)?.collectorKey.publicKey.rawRepresentation == copy.owner }),
               let me = me(persona), let client = client(nil, lane: Self.collectorLane(persona)) else { return false }
         let about = Data(copy.item.utf8) + Data([0]) + withUnsafeBytes(of: copy.serial.bigEndian) { Data($0) }
-        guard let (k, sig, ts) = collectorProof("pulshade.collect.release.v2", about: about, by: me),
-              (try? await client.releaseCollectible(key: k, sig: sig, ts: ts, item: copy.item, serial: copy.serial)) != nil else { return false }
-        dropHeld(copy, of: persona)
-        save()
-        return true
+        guard let (k, sig, ts) = collectorProof("pulshade.collect.release.v2", about: about, by: me) else { return false }
+        switch await client.releaseCollectible(key: k, sig: sig, ts: ts, item: copy.item, serial: copy.serial) {
+        case .unknown:
+            return false
+        case .released:
+            dropHeld(copy, of: persona)
+            save()
+            return true
+        case .notHeld:
+            // Already gone on the relay (taken back, gifted, let go elsewhere): this device just hadn't heard yet.
+            dropHeld(copy, of: persona)
+            save()
+            Task { await refreshCopies(of: persona) }
+            return true
+        }
     }
 
     // MARK: Pictures

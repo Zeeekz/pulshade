@@ -905,11 +905,19 @@ struct RelayClient {
         return (try JSONDecoder().decode([HeldCopy].self, from: data), bits)
     }
 
-    /// Lets one of this key's copies go for good: its number goes back into the draw.
-    func releaseCollectible(key: String, sig: String, ts: UInt64, item: String, serial: UInt32) async throws {
+    enum Released { case released, notHeld, unknown }
+
+    /// Lets one of this key's copies go for good: its number goes back into the draw. `.notHeld` when the relay says
+    /// the key doesn't hold it (already let go, gifted or taken back), `.unknown` when it couldn't be heard.
+    func releaseCollectible(key: String, sig: String, ts: UInt64, item: String, serial: UInt32) async -> Released {
         struct Release: Encodable { var key: String; var sig: String; var ts: UInt64; var item: String; var serial: UInt32 }
-        _ = try await post("v1/collectibles/release", JSONEncoder().encode(Release(key: key, sig: sig, ts: ts, item: item, serial: serial)),
-                           work: "collectibles")
+        guard let body = try? JSONEncoder().encode(Release(key: key, sig: sig, ts: ts, item: item, serial: serial)),
+              let (_, status) = try? await postForStatus("v1/collectibles/release", body, work: "collectibles") else { return .unknown }
+        switch status {
+        case 200..<300: return .released
+        case 404: return .notHeld
+        default: return .unknown
+        }
     }
 
     /// Parks one of this key's copies under `claim` (the hex SHA-256 of a gift's token, `Gift.claimID`), for whoever
