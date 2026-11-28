@@ -33,6 +33,13 @@ enum Gift {
     /// How long a settled gift's id is remembered, and how many at most.
     static let rememberFor: TimeInterval = 45 * 86_400
     static let maxRemembered = 2_000
+    /// The relay sees a gift parked by the giver's collector key and later opened by the receiver's. If the chat
+    /// message went straight after the parking, and the opening came straight after the message arrived, a relay that
+    /// logged requests could line them up with the two mailboxes. So the message waits a random 1 to 15 minutes after
+    /// the parking, and a friend's gift opens by itself a random 10 minutes to 6 hours after it arrives, as files'
+    /// spare uses are spent (`AppModel.blobSpendDelay`). A tap opens it at once.
+    static let sendDelay: ClosedRange<Double> = 60...900
+    static let autoOpenDelay: ClosedRange<Double> = 600...21_600
 
     /// What the relay files a parked copy under: SHA-256 of the label and the token.
     static func claimID(of token: Data) -> Data {
@@ -140,6 +147,7 @@ extension AppModel {
             break
         }
         data.gifts?[r].parked = true
+        data.gifts?[r].sendAt = Date().addingTimeInterval(trafficShaping ? .random(in: Gift.sendDelay) : 0)
         dropHeld(copy, of: persona)
         // Their app may have changed, or they may be gone, while the relay answered: then the gift is simply taken back.
         guard let friend = contact(fingerprint, in: persona), takesGifts(friend),
@@ -150,14 +158,33 @@ extension AppModel {
         }
         let words = Gift.note(note)
         let now = Date()
-        var message = Message(id: id, sender: "me", text: Gift.words(item.name, copy.serial), date: now,
-                              expiresAt: data.conversations[c].disappearAfter.map { now.addingTimeInterval($0) })
+        // A disappearing chat's clock starts when the message really goes (`sendParkedGift`), so it can't run out first.
+        var message = Message(id: id, sender: "me", text: Gift.words(item.name, copy.serial), date: now)
         message.gift = GiftCard(item: copy.item, serial: copy.serial, note: words)
         message.noForward = true
         data.conversations[c].messages.append(message)
-        sendDirect(.gift(id: id, item: copy.item, serial: copy.serial, token: token, note: words), to: friend, message: id)
+        // Shown as waiting to send; it goes from `settleGifts` once `sendAt` comes, so it survives the app closing.
         save()
+        if !trafficShaping { sendParkedGift(id) }
         return .sent
+    }
+
+    /// Sends the chat message of a parked gift of yours whose time has come. If they can no longer take gifts, or the
+    /// card is gone, the gift is taken back instead.
+    private func sendParkedGift(_ id: UUID) {
+        guard let r = data.gifts?.firstIndex(where: { $0.id == id }), let record = data.gifts?[r], record.mine,
+              record.parked == true, record.sendAt != nil, let token = record.token else { return }
+        data.gifts?[r].sendAt = nil
+        guard let friend = contact(record.peer, in: record.persona), takesGifts(friend), let card = card(of: record),
+              let c = directChatIndex(with: record.peer, persona: record.persona, create: false),
+              let m = data.conversations[c].messages.firstIndex(where: { $0.id == id }) else {
+            data.gifts?[r].at = .distantPast
+            save()
+            return
+        }
+        data.conversations[c].messages[m].expiresAt = data.conversations[c].disappearAfter.map { Date().addingTimeInterval($0) }
+        sendDirect(.gift(id: id, item: record.item, serial: record.serial, token: token, note: card.note), to: friend, message: id)
+        save()
     }
 
     /// Takes a gift of yours back while nobody has opened it, by showing its token yourself.
@@ -166,6 +193,12 @@ extension AppModel {
         guard phase == .unlocked, let record = gift(id), record.mine, let token = record.token,
               giftsOpening.insert(id).inserted else { return false }
         defer { giftsOpening.remove(id) }
+        // Its message hasn't gone yet: now it never will, and the take-back is tried again soon if this one fails.
+        if record.sendAt != nil, let r = data.gifts?.firstIndex(where: { $0.id == id }) {
+            data.gifts?[r].sendAt = nil
+            data.gifts?[r].at = .distantPast
+            save()
+        }
         let answer = await claim(token, persona: record.persona)
         guard phase == .unlocked, gift(id)?.token == token else { return false }
         switch answer {
@@ -192,8 +225,8 @@ extension AppModel {
     // MARK: Receiving
 
     /// A gift arrived in a chat. Dropped unless its token is the right size, its item is in the signed list, its id is
-    /// new and its sender isn't blocked or over the limit of unopened gifts. A friend's is opened by itself a little
-    /// later; anyone else's waits for a tap.
+    /// new and its sender isn't blocked or over the limit of unopened gifts. A friend's is opened by itself some time
+    /// later (`Gift.autoOpenDelay`); anyone else's waits for a tap.
     func receiveGift(id: UUID, item: String, serial: UInt32, token: Data, note: String?, from sender: Contact, sentAt: Date) {
         let fp = sender.fingerprint
         guard !sender.isSelf, !data.blocked.contains(fp), token.count == Gift.tokenBytes, CollectibleList.validID(item),
@@ -215,7 +248,7 @@ extension AppModel {
         // ask the relay over and over.
         let lately = (data.gifts ?? []).filter { !$0.mine && $0.peer == fp && $0.persona == sender.persona && Date().timeIntervalSince($0.at) < 86_400 }.count
         let friend = !sender.hidden && !sender.awaitingAcceptance && data.conversations[c].isRequest != true && lately < 5
-        let wait: TimeInterval = trafficShaping ? .random(in: 20...240) : 0
+        let wait: TimeInterval = trafficShaping ? .random(in: Gift.autoOpenDelay) : 0
         data.gifts = (data.gifts ?? []) + [GiftRecord(id: id, peer: fp, persona: sender.persona, mine: false, item: item,
                                                       serial: serial, token: token, at: Date(), auto: friend ? true : nil,
                                                       claimAt: friend ? Date().addingTimeInterval(wait) : nil)]
@@ -251,7 +284,12 @@ extension AppModel {
             }
             newCollectibles += 1
             settle(id, as: .opened, showing: copy)
-            if let sender = contact(record.peer, in: record.persona) { sendDirect(.giftOpened(id: id), to: sender) }
+            // Not straight after the opening, which the relay saw: that would pair this identity's collector key with
+            // the sender's mailbox.
+            if let r = data.gifts?.firstIndex(where: { $0.id == id }) {
+                data.gifts?[r].notifyAt = Date().addingTimeInterval(trafficShaping ? .random(in: Gift.autoOpenDelay) : 0)
+                if !trafficShaping { tellOpened(id) }
+            }
             save()
             return true
         }
@@ -259,11 +297,29 @@ extension AppModel {
 
     // MARK: Looking after open gifts
 
-    /// Called every tick: now and then, sees to gifts that are due.
+    /// Called every tick: now and then, sees to gifts that are due. After the app was closed or asleep, the first look
+    /// waits a random one to ten minutes, so whatever fell due meanwhile doesn't go out right after the mail fetched on
+    /// opening.
     func giftsTick() {
-        guard phase == .unlocked, data.gifts?.isEmpty == false, !settlingGifts, Date() >= nextGiftCheck else { return }
-        nextGiftCheck = Date().addingTimeInterval(trafficShaping ? .random(in: 20...60) : 2)
+        guard phase == .unlocked else { return }
+        let now = Date()
+        if trafficShaping, lastGiftTick.map({ now.timeIntervalSince($0) > 120 }) ?? true {
+            nextGiftCheck = now.addingTimeInterval(.random(in: 60...600))
+        }
+        lastGiftTick = now
+        guard data.gifts?.isEmpty == false, !settlingGifts, now >= nextGiftCheck else { return }
+        nextGiftCheck = now.addingTimeInterval(trafficShaping ? .random(in: 20...60) : 2)
         Task { await settleGifts() }
+    }
+
+    /// Tells the sender's app that a gift they sent was opened, once its time has come.
+    private func tellOpened(_ id: UUID) {
+        guard let r = data.gifts?.firstIndex(where: { $0.id == id }), let record = data.gifts?[r], !record.mine,
+              record.notifyAt != nil else { return }
+        data.gifts?[r].notifyAt = nil
+        if !data.blocked.contains(record.peer), let sender = contact(record.peer, in: record.persona) {
+            sendDirect(.giftOpened(id: id), to: sender)
+        }
     }
 
     /// Opens friends' gifts whose time has come, takes back your own that nobody opened in `Gift.takeBackAfter` (or
@@ -276,7 +332,9 @@ extension AppModel {
         var changed = false
         for record in data.gifts ?? [] where record.isOpen && !giftsOpening.contains(record.id) {
             guard phase == .unlocked else { return }
-            if record.mine {
+            if record.mine, record.parked == true, let due = record.sendAt {
+                if now >= due { sendParkedGift(record.id) }
+            } else if record.mine {
                 // Not confirmed: asked about once the call that made it has surely ended.
                 let unsure = record.parked != true && now.timeIntervalSince(record.at) > 120
                 if unsure || now.timeIntervalSince(record.at) > Gift.takeBackAfter { await takeBackGift(record.id) }
@@ -287,6 +345,12 @@ extension AppModel {
                 await openGift(record.id)
             }
         }
+        for record in data.gifts ?? [] where !record.mine {
+            if let due = record.notifyAt, now >= due {
+                tellOpened(record.id)
+                changed = true
+            }
+        }
         guard phase == .unlocked, var gifts = data.gifts else { return }
         let count = gifts.count
         gifts.removeAll { !$0.isOpen && now.timeIntervalSince($0.at) > Gift.rememberFor }
@@ -294,7 +358,7 @@ extension AppModel {
         if settled > Gift.maxRemembered {
             var extra = settled - Gift.maxRemembered
             gifts.removeAll { record in
-                guard extra > 0, !record.isOpen else { return false }
+                guard extra > 0, !record.isOpen, record.notifyAt == nil else { return false }
                 extra -= 1
                 return true
             }
@@ -334,6 +398,7 @@ extension AppModel {
         guard let r = data.gifts?.firstIndex(where: { $0.id == id }), let record = data.gifts?[r] else { return }
         data.gifts?[r].token = nil
         data.gifts?[r].claimAt = nil
+        data.gifts?[r].sendAt = nil
         guard let c = directChatIndex(with: record.peer, persona: record.persona, create: false),
               let m = data.conversations[c].messages.firstIndex(where: { $0.id == id }),
               var card = data.conversations[c].messages[m].gift else { return }
@@ -357,7 +422,7 @@ extension AppModel {
         guard let me = me(persona), let list = collectibleList, list.item(copy.item) != nil else { return false }
         let key = me.collectorKey.publicKey.rawRepresentation
         guard copy.isGenuine(for: key, issuer: list.issuerKey),
-              !dated || copy.isFresh(issuer: list.issuerKey, now: RelayClock.now) else { return false }
+              !dated || (copy.isDated && copy.isFresh(issuer: list.issuerKey, now: RelayClock.now)) else { return false }
         var held = (data.collectibles ?? []).filter { !($0.id == copy.id && $0.owner == key) }
         guard held.filter({ $0.owner == key }).count < Self.maxHeld else { return false }
         held.append(copy)

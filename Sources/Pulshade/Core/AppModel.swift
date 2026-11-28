@@ -5304,6 +5304,8 @@ final class AppModel {
     /// One pass over the open gifts at a time, and when the next is due.
     @ObservationIgnored var settlingGifts = false
     @ObservationIgnored var nextGiftCheck = Date.distantPast
+    /// The last tick that looked at gifts: a long gap means the app was closed or asleep (`giftsTick`).
+    @ObservationIgnored var lastGiftTick: Date?
     /// Stands in for the relay's gift calls in tests.
     @ObservationIgnored var giftRelayForTests: GiftRelay?
     /// Pictures being fetched now, by SHA-256, so two views asking for one fetch it once.

@@ -43,8 +43,12 @@ public struct Collectible: Codable, Equatable, Hashable, Identifiable, Sendable 
     // MARK: Dated copies
 
     /// Until then a copy with no week and no dated signature still counts on `sig` alone, because builds before 24
-    /// send none: 2027-01-15 00:00 UTC.
-    public static let undatedUntil = Date(timeIntervalSince1970: 1_799_971_200)
+    /// send none: 2027-01-01 00:00 UTC, a month after build 24 reaches people. Only from a showcase with no dated copy
+    /// at all (`Showcase.genuine`): a build that dates copies dates every one it shows.
+    public static let undatedUntil = Date(timeIntervalSince1970: 1_798_761_600)
+
+    /// Carries a week and a dated signature, checked or not.
+    public var isDated: Bool { stamp != nil || fresh != nil }
 
     /// The week a moment falls in: whole weeks since 1970.
     public static func week(of date: Date) -> UInt32 { UInt32(max(0, date.timeIntervalSince1970) / 604_800) }
@@ -185,14 +189,18 @@ public struct Showcase: Codable, Equatable, Sendable {
 
     /// The copies that can be shown for the account with `signingKey`: the certificate is theirs, the collector key
     /// signed their signing key back, and each copy was signed by `issuer` for that collector key and is still dated
-    /// as theirs (`Collectible.isFresh`).
+    /// as theirs (`Collectible.isFresh`). Undated copies count only in a showcase with none dated: an app that dates
+    /// copies (build 24 on) dates all it shows, so an undated one beside a dated one is an old copy, maybe let go of
+    /// since, and is left out rather than counted until `Collectible.undatedUntil`.
     public func genuine(for signingKey: Data, issuer: Data?, now: Date = Date()) -> [Collectible] {
         guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: signingKey),
               key.isValidSignature(cert, for: Self.certPart(collector)),
               let bind, let collectorKey = try? Curve25519.Signing.PublicKey(rawRepresentation: collector),
               collectorKey.isValidSignature(bind, for: Self.bindPart(signingKey)) else { return [] }
-        return Collectible.unique(copies.filter { $0.isGenuine(for: collector, issuer: issuer) && $0.isFresh(issuer: issuer, now: now) },
-                                  limit: Self.limit + 1)
+        let dated = copies.contains { $0.isDated }
+        return Collectible.unique(copies.filter {
+            (!dated || $0.isDated) && $0.isGenuine(for: collector, issuer: issuer) && $0.isFresh(issuer: issuer, now: now)
+        }, limit: Self.limit + 1)
     }
 }
 

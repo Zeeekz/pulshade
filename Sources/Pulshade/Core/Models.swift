@@ -803,6 +803,11 @@ struct GiftRecord: Codable, Equatable, Identifiable {
     /// On a gift to you: opened without a tap, at `claimAt`, because a friend sent it.
     var auto: Bool?
     var claimAt: Date?
+    /// On a gift of yours that is parked but whose message hasn't gone yet: when it goes (`Gift.sendDelay`).
+    var sendAt: Date?
+    /// On a gift to you that you opened: when the sender's app is told (`Gift.autoOpenDelay`), so the word doesn't
+    /// leave straight after the opening.
+    var notifyAt: Date?
 
     var isOpen: Bool { token != nil }
 }

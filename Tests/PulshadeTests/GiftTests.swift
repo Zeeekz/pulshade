@@ -24,7 +24,7 @@ struct DatedCopyTests {
     @Test func theWeekIsWholeWeeksSince1970() {
         #expect(Collectible.week(of: Date(timeIntervalSince1970: 604_799)) == 0)
         #expect(Collectible.week(of: Date(timeIntervalSince1970: 604_800)) == 1)
-        #expect(Collectible.undatedUntil == Date(timeIntervalSince1970: 1_799_971_200), "2027-01-15 00:00 UTC")
+        #expect(Collectible.undatedUntil == Date(timeIntervalSince1970: 1_798_761_600), "2027-01-01 00:00 UTC")
     }
 
     @Test func aCopyDatedThisWeekOrNextToItCounts() throws {
@@ -87,6 +87,23 @@ struct DatedCopyTests {
         var odd = dated
         odd.fresh = Data([1, 2, 3])
         #expect(Showcase.received(Showcase(collector: key, cert: showcase.cert, bind: showcase.bind, copies: [odd])) == nil)
+    }
+
+    @Test func anUndatedCopyBesideADatedOneIsLeftOut() throws {
+        let signing = Curve25519.Signing.PrivateKey(), collector = Curve25519.Signing.PrivateKey()
+        let key = collector.publicKey.rawRepresentation, me = signing.publicKey.rawRepresentation
+        let dated = try copy(owner: key, week: Collectible.week(of: now))
+        let old = Collectible(item: "cactus", serial: 2, owner: key,
+                              sig: try issuer.signature(for: Collectible.signedPart(item: "cactus", serial: 2, owner: key)))
+        #expect(!old.isDated && dated.isDated)
+        // From an older app, which dates nothing: still shown until the changeover day.
+        let older = try #require(Showcase.received(try Showcase.make(signing: signing, collector: collector, copies: [old], nameBadge: nil)))
+        #expect(older.shown(for: me, issuer: issuerKey, now: now) == [old])
+        #expect(older.shown(for: me, issuer: issuerKey, now: later).isEmpty)
+        // From an app that dates copies: an undated one is an old copy, maybe let go of since.
+        let mixed = try #require(Showcase.received(try Showcase.make(signing: signing, collector: collector, copies: [old, dated], nameBadge: old)))
+        #expect(mixed.shown(for: me, issuer: issuerKey, now: now) == [dated])
+        #expect(mixed.badge(for: me, issuer: issuerKey, now: now) == nil)
     }
 
     /// The date travels as two extra keys: a build before 24 skips them, and a copy from one opens here without them.
@@ -311,6 +328,96 @@ struct DatedCopyTests {
             // And the gift is on its way to their device, tied to the message.
             let waiting = model.data.contacts.first { $0.fingerprint == friend.fingerprint }?.devices[0].pending ?? []
             #expect(waiting.contains { if case .gift = $0.payload { $0.message == record.id } else { false } })
+        }
+    }
+
+    @Test func theMessageWaitsAfterTheParkingAndAFriendsGiftWaitsBeforeOpening() async throws {
+        try await withModel { model, relay in
+            model.trafficShaping = true
+            defer { model.trafficShaping = false }
+            let friend = person(model)
+            let pending = { model.data.contacts.first { $0.fingerprint == friend.fingerprint }?.devices[0].pending ?? [] }
+            let isGift = { (p: PendingPayload) in if case .gift = p.payload { true } else { false } }
+            #expect(await model.give(try hold(model), to: friend.fingerprint) == .sent)
+            let record = try #require(model.data.gifts?.first)
+            let due = try #require(record.sendAt)
+            let wait = due.timeIntervalSince(record.at)
+            #expect(wait >= Gift.sendDelay.lowerBound - 2 && wait <= Gift.sendDelay.upperBound + 2)
+            #expect(!pending().contains(where: isGift), "not straight after the parking")
+            #expect(chat(model, with: friend)?.messages.last?.gift != nil, "but already shown in the chat")
+            await model.settleGifts()
+            #expect(!pending().contains(where: isGift) && relay.claims == 0, "not before its time, and not taken back")
+            model.data.gifts?[0].sendAt = Date().addingTimeInterval(-1)
+            await model.settleGifts()
+            #expect(pending().contains(where: isGift) && model.data.gifts?[0].sendAt == nil && model.data.gifts?[0].isOpen == true)
+
+            // Receiving: a friend's gift opens by itself only after a while.
+            let token = Data.random(32)
+            relay.parked[Gift.claimID(of: token)] = ("snowglobe", 9)
+            let id = arrive(model, from: friend, token: token)
+            let opens = try #require(model.gift(id)?.claimAt).timeIntervalSinceNow
+            #expect(opens > Gift.autoOpenDelay.lowerBound - 5 && opens <= Gift.autoOpenDelay.upperBound)
+            await model.settleGifts()
+            #expect(relay.claims == 0, "not straight after it arrived")
+            #expect(await model.openGift(id), "a tap opens it at once")
+            let told = { pending().contains { $0.payload == .giftOpened(id: id) } }
+            #expect(!told() && model.gift(id)?.notifyAt != nil, "the sender is told later, not straight after the opening")
+            let r = try #require(model.data.gifts?.firstIndex { $0.id == id })
+            model.data.gifts?[r].notifyAt = Date().addingTimeInterval(-1)
+            await model.settleGifts()
+            #expect(told() && model.gift(id)?.notifyAt == nil)
+        }
+    }
+
+    @Test func inADisappearingChatTheClockStartsWhenTheGiftReallyGoes() async throws {
+        try await withModel { model, relay in
+            model.trafficShaping = true
+            defer { model.trafficShaping = false }
+            let friend = person(model)
+            #expect(await model.give(try hold(model), to: friend.fingerprint) == .sent)
+            let c = try #require(model.data.conversations.firstIndex { $0.kind == .direct && $0.members == [friend.fingerprint] })
+            model.data.conversations[c].disappearAfter = 300
+            #expect(model.data.conversations[c].messages.last?.expiresAt == nil, "nothing to run out while it waits")
+            model.data.gifts?[0].sendAt = Date().addingTimeInterval(-1)
+            await model.settleGifts()
+            let expires = try #require(model.data.conversations[c].messages.last?.expiresAt)
+            #expect(expires.timeIntervalSinceNow > 290 && model.data.gifts?[0].isOpen == true)
+        }
+    }
+
+    @Test func takingAGiftBackBeforeItsMessageGoesMeansItNeverGoes() async throws {
+        try await withModel { model, relay in
+            model.trafficShaping = true
+            defer { model.trafficShaping = false }
+            let copy = try hold(model)
+            let friend = person(model)
+            #expect(await model.give(copy, to: friend.fingerprint) == .sent)
+            let id = try #require(model.data.gifts?.first?.id)
+            relay.claimAnswer = .unknown
+            #expect(await !model.takeBackGift(id), "the relay couldn't be reached")
+            #expect(model.gift(id)?.sendAt == nil && model.gift(id)?.isOpen == true)
+            relay.claimAnswer = nil
+            await model.settleGifts()
+            #expect(model.collection(for: nil).map(\.id) == [copy.id], "tried again soon, not after 25 days")
+            let pending = model.data.contacts.first { $0.fingerprint == friend.fingerprint }?.devices[0].pending ?? []
+            #expect(!pending.contains { if case .gift = $0.payload { true } else { false } })
+        }
+    }
+
+    @Test func aParkedGiftWhoseFriendCanNoLongerTakeItIsTakenBackInsteadOfSent() async throws {
+        try await withModel { model, relay in
+            model.trafficShaping = true
+            defer { model.trafficShaping = false }
+            let copy = try hold(model)
+            let friend = person(model)
+            #expect(await model.give(copy, to: friend.fingerprint) == .sent)
+            if let i = model.data.contacts.firstIndex(where: { $0.fingerprint == friend.fingerprint }) { model.data.contacts[i].devices[0].readsGifts = nil }
+            model.data.gifts?[0].sendAt = Date().addingTimeInterval(-1)
+            await model.settleGifts()
+            await model.settleGifts()
+            #expect(model.collection(for: nil).map(\.id) == [copy.id] && relay.parked.isEmpty)
+            let pending = model.data.contacts.first { $0.fingerprint == friend.fingerprint }?.devices[0].pending ?? []
+            #expect(!pending.contains { if case .gift = $0.payload { true } else { false } })
         }
     }
 

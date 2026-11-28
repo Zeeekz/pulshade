@@ -13,8 +13,9 @@ struct GiftBubble: View {
     private var card: GiftCard { message.gift! }
     private var record: GiftRecord? { model.gift(message.id) }
     private var busy: Bool { model.giftsOpening.contains(message.id) }
-    /// Waiting for a tap: from someone not in your contacts, and still there to open.
-    private var opensOnTap: Bool { !mine && card.state == .waiting && record?.isOpen == true && record?.auto != true && !busy }
+    /// Still there to open. A friend's also opens by itself, hours later at most (`Gift.autoOpenDelay`), so it can be
+    /// tapped meanwhile.
+    private var opensOnTap: Bool { !mine && card.state == .waiting && record?.isOpen == true && !busy }
     private var canTakeBack: Bool { mine && card.state == .waiting && record?.isOpen == true && !busy }
 
     private var status: String {
@@ -23,8 +24,8 @@ struct GiftBubble: View {
         case .gone: return "No longer available"
         case .takenBack: return "Taken back"
         case .waiting:
-            if mine { return busy ? "Taking back…" : "Not opened yet" }
-            if busy || record?.auto == true { return "Opening…" }
+            if mine { return busy ? "Taking back…" : record?.sendAt != nil ? "Sending soon" : "Not opened yet" }
+            if busy { return "Opening…" }
             return record?.isOpen == true ? "Tap to open" : "No longer available"
         }
     }
@@ -105,7 +106,7 @@ struct GiftSheet: View {
                         .font(.system(size: 14)).foregroundStyle(Ink.dim)
                         .frame(maxWidth: .infinity).padding(.top, 40)
                 } else {
-                    Text("It's theirs once they open it. Until then you can take it back.")
+                    Text("It reaches them within a few minutes and is theirs once they open it. Until then you can take it back.")
                         .font(.system(size: 13)).foregroundStyle(Ink.faint)
                     VStack(spacing: 0) {
                         ForEach(friends) { friend in
