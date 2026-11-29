@@ -40,4 +40,34 @@ struct VoiceTests {
         #expect(abs(player.duration - 2) < 0.05, "duration \(player.duration), bytes \(audio.count)")
         #expect(player.prepareToPlay())
     }
+
+    /// The raw copy kept for an anonymous note holds the same samples, not a buffer the microphone reuses.
+    @Test func rawAudioKeepsItsOwnCopies() throws {
+        let buffers = try tone(seconds: 0.2, rate: 48_000, channels: 1)
+        let raw = RawAudio()
+        for b in buffers { raw.append(b) }
+        let kept = raw.take()
+        #expect(kept.count == buffers.count)
+        for (a, b) in zip(buffers, kept) {
+            #expect(a !== b)
+            #expect(a.frameLength == b.frameLength)
+            #expect(a.floatChannelData![0][100] == b.floatChannelData![0][100])
+        }
+        #expect(raw.take().isEmpty, "taking empties it")
+    }
+
+    /// An anonymous note is the computer voice reading the text, as a voice note that plays.
+    @Test func anonymousTextBecomesAPlayableNote() async throws {
+        let note = try await AnonymousVoice.speak("Meet me by the station at six.", language: "en_GB")
+        #expect(note.duration > 0.5 && note.duration < 15, "duration \(note.duration)")
+        #expect(note.levels.count == 48)
+        let player = try AVAudioPlayer(data: note.audio)
+        #expect(abs(player.duration - note.duration) < 0.2)
+    }
+
+    @Test func emptyTextIsNotSpoken() async {
+        await #expect(throws: AnonymousVoice.Failure.nothingHeard) {
+            _ = try await AnonymousVoice.speak("   ", language: "en_GB")
+        }
+    }
 }

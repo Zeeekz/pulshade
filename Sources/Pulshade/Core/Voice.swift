@@ -14,6 +14,9 @@ final class VoiceRecorder {
 
     private var engine: AVAudioEngine?
     private var stream: AACStream?
+    /// The raw microphone audio, in memory only, kept while recording so a note can still be made anonymous
+    /// after it has started. Dropped as soon as the recording ends.
+    private var raw: RawAudio?
     private var timer: Timer?
 
     static func requestPermission() async -> Bool {
@@ -29,13 +32,18 @@ final class VoiceRecorder {
         let engine = AVAudioEngine()
         let input = engine.inputNode.outputFormat(forBus: 0)
         guard input.sampleRate > 0, let stream = AACStream(input: input) else { return false }
-        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: input) { buffer, _ in stream.append(buffer) }
+        let raw = RawAudio()
+        engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: input) { buffer, _ in
+            stream.append(buffer)
+            raw.append(buffer)
+        }
         do { try engine.start() } catch {
             engine.inputNode.removeTap(onBus: 0)
             return false
         }
         self.engine = engine
         self.stream = stream
+        self.raw = raw
         levels = []
         elapsed = 0
         isRecording = true
@@ -66,6 +74,17 @@ final class VoiceRecorder {
         return VoiceNote(audio: audio, duration: duration, levels: Self.downsample(levels, to: 48))
     }
 
+    /// Stops and hands back the raw microphone audio instead of a note, for turning into text. Nil if it was too
+    /// short. The encoded note is thrown away: nothing of the real voice is kept to be sent.
+    func finishRaw() -> [AVAudioPCMBuffer]? {
+        stopEngine()
+        let measured = stream?.progress().0 ?? elapsed
+        let buffers = raw?.take() ?? []
+        cleanUp()
+        guard !buffers.isEmpty, max(measured, elapsed) >= 0.5 else { return nil }
+        return buffers
+    }
+
     func cancel() {
         stopEngine()
         cleanUp()
@@ -82,15 +101,42 @@ final class VoiceRecorder {
 
     private func cleanUp() {
         stream = nil
+        _ = raw?.take()
+        raw = nil
         isRecording = false
     }
 
-    static func downsample(_ levels: [UInt8], to count: Int) -> [UInt8] {
+    nonisolated static func downsample(_ levels: [UInt8], to count: Int) -> [UInt8] {
         guard levels.count > count else { return levels + Array(repeating: 0, count: max(0, count - levels.count)) }
         let size = Double(levels.count) / Double(count)
         return (0..<count).map { i in
             let slice = levels[Int(Double(i) * size)..<min(levels.count, Int(Double(i + 1) * size))]
             return slice.max() ?? 0
+        }
+    }
+}
+
+/// Copies of the microphone's buffers, appended on the audio thread and taken once on the main one.
+final class RawAudio: @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffers: [AVAudioPCMBuffer] = []
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        guard let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return }
+        copy.frameLength = buffer.frameLength
+        let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        for (from, to) in zip(source, target) {
+            guard let src = from.mData, let dst = to.mData else { continue }
+            memcpy(dst, src, Int(min(from.mDataByteSize, to.mDataByteSize)))
+        }
+        lock.withLock { buffers.append(copy) }
+    }
+
+    func take() -> [AVAudioPCMBuffer] {
+        lock.withLock {
+            defer { buffers = [] }
+            return buffers
         }
     }
 }
@@ -212,10 +258,20 @@ final class AACStream: @unchecked Sendable {
         return Data(groups)
     }
 
-    private static func level(of buffer: AVAudioPCMBuffer) -> Float {
-        guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
+    /// Loudness as roughly 0...1, for float or 16-bit audio.
+    static func level(of buffer: AVAudioPCMBuffer) -> Float {
+        guard buffer.frameLength > 0 else { return 0 }
         var sum: Float = 0
-        for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
+        if let samples = buffer.floatChannelData?[0] {
+            for i in 0..<Int(buffer.frameLength) { sum += samples[i] * samples[i] }
+        } else if let samples = buffer.int16ChannelData?[0] {
+            for i in 0..<Int(buffer.frameLength) {
+                let v = Float(samples[i]) / 32_768
+                sum += v * v
+            }
+        } else {
+            return 0
+        }
         let rms = (sum / Float(buffer.frameLength)).squareRoot()
         let db = 20 * log10(max(rms, 1e-7))
         return (db + 50) / 50

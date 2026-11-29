@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import AVFoundation
 #if canImport(PulshadeShared)
 import PulshadeShared
 #endif
@@ -31,6 +32,12 @@ struct ConversationView: View {
     /// Their picture at full size, opened from the header on the phone.
     @State private var headerPicture: Data?
     @State private var recorder = VoiceRecorder()
+    /// The note being recorded is to go out in a computer voice instead of yours.
+    @State private var anonymise = false
+    /// An anonymous note being turned into text and read out by the computer voice.
+    @State private var anonymousWorking = false
+    /// Why the last anonymous note couldn't be sent.
+    @State private var anonymousProblem: String?
     @State private var replyingTo: Message?
     @State private var draftPreview: LinkPreview?
     /// People picked from the "@" list for the message being written.
@@ -112,6 +119,12 @@ struct ConversationView: View {
             }
             .onChange(of: c.messages.count) { model.markRead(id) }
             .sheet(isPresented: $showInfo) { ConversationInfo(id: id) }
+            .alert("Anonymous voice note not sent", isPresented: Binding(get: { anonymousProblem != nil },
+                                                                          set: { if !$0 { anonymousProblem = nil } })) {
+                Button("OK", role: .cancel) { anonymousProblem = nil }
+            } message: {
+                Text(anonymousProblem ?? "")
+            }
             .sheet(item: $profileOf) { MemberProfileSheet(fingerprint: $0.fingerprint, conversation: id) }
             .sheet(item: $forwarding) { m in
                 ForwardSheet(message: m, from: id).presentationDetents([.medium, .large])
@@ -682,9 +695,23 @@ struct ConversationView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .transition(.scale(scale: 0.8, anchor: .bottomLeading).combined(with: .opacity))
             }
+            if anonymousWorking {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Sending in a computer voice…").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.dim)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Ink.raised.opacity(0.95), in: .capsule)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .transition(.scale(scale: 0.8, anchor: .bottomLeading).combined(with: .opacity))
+            }
             if recorder.isRecording {
-                RecordingBar(recorder: recorder, cancel: { withAnimation(.snappy) { recorder.cancel() } }, send: sendVoice)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                VStack(alignment: .leading, spacing: 8) {
+                    AnonymiseChip(on: $anonymise)
+                        .transition(.scale(scale: 0.6, anchor: .bottomLeading).combined(with: .opacity))
+                    RecordingBar(recorder: recorder, cancel: { withAnimation(.snappy) { recorder.cancel() } }, send: sendVoice)
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
                 HStack(alignment: .bottom, spacing: 8) {
                     // Camera, files and pinned items behind one pulse button, so the text box gets the room.
@@ -724,7 +751,10 @@ struct ConversationView: View {
                         }
 
                     if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && videoDraft == nil {
-                        Button { Task { _ = await recorder.start() } } label: { Image(systemName: "mic") }
+                        Button {
+                            anonymise = false
+                            Task { _ = await recorder.start() }
+                        } label: { Image(systemName: "mic") }
                             .buttonStyle(BarButtonStyle(size: Self.barHeight))
                             .help("Record a voice message")
                             .accessibilityLabel("Record voice note")
@@ -899,6 +929,26 @@ struct ConversationView: View {
     }
 
     private func sendVoice() {
+        if anonymise {
+            anonymise = false
+            // Your own recording is never sent: it's turned into text first, and a computer voice reads that out.
+            guard let raw = recorder.finishRaw() else { return }
+            let reply = replyingTo
+            replyingTo = nil
+            withAnimation(.snappy) { anonymousWorking = true }
+            Task {
+                do {
+                    let heard = try await AnonymousVoice.transcribe(raw)
+                    let note = try await AnonymousVoice.speak(heard.text, language: heard.language)
+                    model.send("", voice: note, replyTo: reply, in: id)
+                    model.playSendSound()
+                } catch {
+                    anonymousProblem = (error as? LocalizedError)?.errorDescription ?? "Something went wrong, so nothing was sent."
+                }
+                withAnimation(.snappy) { anonymousWorking = false }
+            }
+            return
+        }
         guard let note = recorder.finish() else { return }
         model.send("", voice: note, replyTo: replyingTo, in: id)
         model.playSendSound()
@@ -1838,6 +1888,31 @@ struct Waveform: View {
             }
             .frame(maxHeight: .infinity)
         }
+    }
+}
+
+/// The small popup over a recording that sends it in a computer voice instead of yours.
+private struct AnonymiseChip: View {
+    @Environment(\.theme) private var theme
+    @Binding var on: Bool
+
+    var body: some View {
+        Button { withAnimation(.snappy(duration: 0.2)) { on.toggle() } } label: {
+            HStack(spacing: 6) {
+                Image(systemName: on ? "checkmark.circle.fill" : "person.crop.circle.badge.questionmark")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(on ? "Anonymous voice" : "Anonymise voice")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(on ? Ink.onAccent : theme.accent)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(on ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.raised.opacity(0.95)), in: .capsule)
+            .overlay(Capsule().strokeBorder(on ? Color.clear : Ink.line))
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(on ? "Anonymous voice on" : "Anonymise voice")
+        .accessibilityHint("Sends what you say in a computer voice instead of your own")
     }
 }
 

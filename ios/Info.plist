@@ -65,6 +65,8 @@
 	<string>Record voice notes, videos and make calls. Audio is encrypted before it leaves your phone.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save pictures from your chats to Photos. Pulshade only adds to your library and never reads it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turn what you say into text for an anonymous voice note. This happens only on your iPhone; your voice is never sent to Apple.</string>
 	<key>PulshadeAdminKey</key>
 	<string>$(PULSHADE_ADMIN_KEY)</string>
 	<key>PulshadeKeychainGroup</key>

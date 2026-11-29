@@ -113,6 +113,7 @@ targets:
             CFBundleURLSchemes: [pulshade]
         NSPhotoLibraryAddUsageDescription: Save pictures from your chats to Photos. Pulshade only adds to your library and never reads it.
         NSMicrophoneUsageDescription: Record voice notes, videos and make calls. Audio is encrypted before it leaves your phone.
+        NSSpeechRecognitionUsageDescription: Turn what you say into text for an anonymous voice note. This happens only on your iPhone; your voice is never sent to Apple.
         # fetch: iOS wakes the app now and then to check for announcements (AnnouncementWatch).
         UIBackgroundModes: [audio, fetch, voip, remote-notification]
         BGTaskSchedulerPermittedIdentifiers: [app.pulshade.ios.announcements, app.pulshade.ios.upload]
