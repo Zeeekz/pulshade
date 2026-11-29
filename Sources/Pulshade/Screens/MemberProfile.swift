@@ -112,41 +112,48 @@ struct GroupFriendInvitesSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("FROM YOUR GROUPS")
-                .font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundStyle(Ink.faint).padding(.leading, 4)
-            ForEach(model.groupFriendInvites) { invite in
-                HStack(alignment: .top, spacing: 14) {
-                    Avatar(image: invite.avatar, seed: invite.from, size: 48)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(invite.name).font(.system(size: 14, weight: .bold)).foregroundStyle(Ink.text)
-                            Spacer()
-                            Text(invite.at.chatStamp).font(.system(size: 11)).foregroundStyle(Ink.faint)
-                        }
-                        Text("Wants to be friends · from \(invite.groupTitle)").font(.system(size: 12)).foregroundStyle(Ink.dim)
-                        if let note = invite.note, !note.isEmpty {
-                            Text(note)
-                                .font(.system(size: 13)).foregroundStyle(Ink.dim)
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(Ink.raised.opacity(0.7), in: .rect(cornerRadius: 12))
-                        }
-                        HStack(spacing: 8) {
-                            Button { model.acceptFriendInvite(invite.id) } label: {
-                                Label("Accept", systemImage: "checkmark")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(Ink.onAccent.opacity(0.85))
-                                    .padding(.horizontal, 14).frame(height: 30)
-                                    .background(theme.gradient, in: .capsule)
+                .font(.system(size: 11, weight: .medium)).tracking(0.4).foregroundStyle(Ink.faint).padding(.leading, 14)
+            VStack(spacing: 0) {
+                ForEach(Array(model.groupFriendInvites.enumerated()), id: \.element.id) { i, invite in
+                    if i > 0 { RowDivider(inset: 74) }
+                    HStack(alignment: .top, spacing: 14) {
+                        Avatar(image: invite.avatar, seed: invite.from, size: 44)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(invite.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
+                                Spacer()
+                                Text(invite.at.chatStamp).font(.system(size: 11)).foregroundStyle(Ink.faint)
                             }
-                            .buttonStyle(.plain)
-                            Button { model.declineFriendInvite(invite.id) } label: { Image(systemName: "xmark") }
-                                .buttonStyle(IconButtonStyle(size: 30))
-                                .accessibilityLabel("Decline")
+                            Text("Wants to be friends · from \(invite.groupTitle)")
+                                .font(.system(size: 12)).foregroundStyle(Ink.dim).lineLimit(2)
+                            if let note = invite.note, !note.isEmpty {
+                                Text(note)
+                                    .font(.system(size: 12)).foregroundStyle(Ink.dim)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .background(Ink.raised.opacity(0.7), in: .rect(cornerRadius: 12))
+                            }
+                            HStack(spacing: 8) {
+                                Button { model.acceptFriendInvite(invite.id) } label: {
+                                    Label("Accept", systemImage: "checkmark")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(Ink.onAccent.opacity(0.85))
+                                        .padding(.horizontal, 14).frame(height: 30)
+                                        .background(theme.gradient, in: .capsule)
+                                }
+                                .buttonStyle(.plain)
+                                Button { model.declineFriendInvite(invite.id) } label: { Image(systemName: "xmark") }
+                                    .buttonStyle(IconButtonStyle(size: 30))
+                                    .accessibilityLabel("Decline")
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.top, 2)
                         }
                     }
+                    .padding(12)
                 }
-                .padding(12)
-                .background(Ink.surface, in: .rect(cornerRadius: 12))
             }
+            .background(Ink.surface, in: .rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
         }
     }
 }
@@ -161,35 +168,47 @@ struct GroupOffersSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("GROUP INVITES")
-                .font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundStyle(Ink.faint).padding(.leading, 4)
-            ForEach(model.groupOffers) { offer in
-                HStack(alignment: .top, spacing: 14) {
-                    Avatar(image: offer.avatar, seed: offer.from, size: 48)
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(offer.name).font(.system(size: 14, weight: .bold)).foregroundStyle(Ink.text)
-                            Spacer()
-                            Text(offer.at.chatStamp).font(.system(size: 11)).foregroundStyle(Ink.faint)
-                        }
-                        Text("Invites you to \(offer.invite.settings.kind == .channel ? "follow" : "join") \(offer.title)").font(.system(size: 12)).foregroundStyle(Ink.dim)
-                        HStack(spacing: 8) {
-                            Button { model.acceptGroupOffer(offer.id) } label: {
-                                Label(offer.invite.settings.kind == .channel ? "Follow" : "Join", systemImage: "checkmark")
-                                    .font(.system(size: 12, weight: .bold))
-                                    .foregroundStyle(Ink.onAccent.opacity(0.85))
-                                    .padding(.horizontal, 14).frame(height: 30)
-                                    .background(theme.gradient, in: .capsule)
-                            }
-                            .buttonStyle(.plain)
-                            Button { model.declineGroupOffer(offer.id) } label: { Image(systemName: "xmark") }
-                                .buttonStyle(IconButtonStyle(size: 30))
-                                .accessibilityLabel("Decline")
-                        }
-                    }
+                .font(.system(size: 11, weight: .medium)).tracking(0.4).foregroundStyle(Ink.faint).padding(.leading, 14)
+            VStack(spacing: 0) {
+                ForEach(Array(model.groupOffers.enumerated()), id: \.element.id) { i, offer in
+                    if i > 0 { RowDivider(inset: 74) }
+                    row(offer)
                 }
-                .padding(12)
-                .background(Ink.surface, in: .rect(cornerRadius: 12))
+            }
+            .background(Ink.surface, in: .rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
+        }
+    }
+
+    private func row(_ offer: GroupOffer) -> some View {
+        let kind = offer.invite.settings.kind
+        return HStack(alignment: .top, spacing: 14) {
+            Avatar(image: offer.invite.settings.avatar, seed: offer.invite.settings.group.uuidString, size: 44)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(offer.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(offer.at.chatStamp).font(.system(size: 11)).foregroundStyle(Ink.faint)
+                }
+                Text("\(offer.name) invites you to \(kind == .channel ? "follow" : "join")")
+                    .font(.system(size: 12)).foregroundStyle(Ink.dim).lineLimit(2)
+                HStack(spacing: 8) {
+                    Button { model.acceptGroupOffer(offer.id) } label: {
+                        Label(kind == .channel ? "Follow" : "Join", systemImage: "checkmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Ink.onAccent.opacity(0.85))
+                            .padding(.horizontal, 14).frame(height: 30)
+                            .background(theme.gradient, in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    Button { model.declineGroupOffer(offer.id) } label: { Image(systemName: "xmark") }
+                        .buttonStyle(IconButtonStyle(size: 30))
+                        .accessibilityLabel("Decline")
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
             }
         }
+        .padding(12)
     }
 }
