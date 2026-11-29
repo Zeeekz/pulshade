@@ -2800,7 +2800,8 @@ final class AppModel {
             let mine = message.isMine && contact(author, in: persona)?.isSelf == true
             // In a channel, the staff member this follower follows it through hands over the media of earlier posts.
             let shared = data.conversations[at.convo].shared
-            let inviter = !message.isMine && shared?.settings.kind == .channel && shared?.ownerAccount == author
+            let inviter = !message.isMine && (shared?.settings.kind == .channel || shared?.settings.kind == .group)
+                && shared?.ownerAccount == author
                 && shared?.historyWindow.map { w in
                     w.ids.contains(id) && Date().timeIntervalSince(w.opened) < ChannelHistory.mediaWindow
                         && shared?.settings.isAdmin(w.inviter) == true
@@ -10111,6 +10112,28 @@ final class AppModel {
         return invite(fingerprints.filter { !data.conversations[i].members.contains($0) && !already.contains($0) }, at: i)
     }
 
+    /// Adds people, sending again to any whose add is still waiting (their app may have missed it), in one go: one new
+    /// epoch at most, and nobody announced twice. An add that couldn't be sent again keeps its record, so it still runs
+    /// out and is taken back (`cancelInvite`) as before.
+    @discardableResult
+    func addOrResend(_ id: Conversation.ID, _ fingerprints: [String]) -> [String] {
+        guard let i = index(of: id), let shared = data.conversations[i].shared, data.conversations[i].amAdmin else { return [] }
+        let already = contactsIn(data.conversations[i])
+        let waiting = fingerprints.filter { shared.invited[$0] != nil }
+        let fresh = fingerprints.filter { !data.conversations[i].members.contains($0) && !already.contains($0) }
+        for fp in waiting {
+            data.conversations[i].shared?.invited[fp] = nil
+            data.conversations[i].shared?.invitedEpoch[fp] = nil
+        }
+        let tooOld = invite(fresh + waiting, at: i, announced: Set(waiting))
+        for fp in waiting where data.conversations[i].shared?.invited[fp] == nil {
+            data.conversations[i].shared?.invited[fp] = shared.invited[fp]
+            data.conversations[i].shared?.invitedEpoch[fp] = shared.invitedEpoch[fp]
+        }
+        save()
+        return tooOld
+    }
+
     /// Owners can remove anyone; admins can remove people who aren't admins; mods only ordinary members.
     func removeMember(_ id: Conversation.ID, _ fingerprint: String) {
         guard let i = index(of: id), data.conversations[i].shared != nil else { return }
@@ -11408,11 +11431,12 @@ extension AppModel {
     }
 
     /// Sends each of `fingerprints` (contacts of the group's persona whose apps take part) what they need to join.
-    /// Whoever adds someone to a group starts a new epoch first, so a newcomer reads from when they joined and nothing
-    /// before (a channel, only when something was said in this one). Gives back the ones whose app is too old to take part: they are not invited, and
+    /// Whoever adds someone to a group starts a new epoch first, so a newcomer can't read the group's mailbox from before
+    /// they joined (a channel, only when something was said in this one); the admin who added them hands over recent
+    /// messages instead, once they're in (`sendChannelHistory`). Gives back the ones whose app is too old to take part: they are not invited, and
     /// nothing is kept to invite them later.
     @discardableResult
-    private func invite(_ fingerprints: [String], at i: Int) -> [String] {
+    private func invite(_ fingerprints: [String], at i: Int, announced: Set<String> = []) -> [String] {
         guard var shared = data.conversations[i].shared, !shared.gone, let keys = memberKeys(data.conversations[i].persona, group: data.conversations[i].wireID),
               shared.settings.isAdmin(keys.publicKey) else { return [] }
         let persona = data.conversations[i].persona
@@ -11451,9 +11475,9 @@ extension AppModel {
         if kind == .channel { for person in added { noteAdmitted(person.fingerprint, at: i) } }
         // Everyone sees who was added straight away, as in other apps, not only when each one's app answers. Not in a
         // channel: its followers are hidden from each other.
-        let names = added.map { String($0.displayName.prefix(40)) }
+        let names = added.filter { !announced.contains($0.fingerprint) }.map { String($0.displayName.prefix(40)) }
         // Not when the group is being made: only people added to one that already has others in it.
-        if kind == .group, shared.settings.members.count > 1 {
+        if kind == .group, shared.settings.members.count > 1, !names.isEmpty {
             post(.membersAdded(names: names), at: i)
             withAnimation(.snappy) {
                 data.conversations[i].messages.append(Message(sender: "system", text: "You added \(Self.list(names))", date: Date()))
@@ -11480,7 +11504,8 @@ extension AppModel {
 
     /// A channel's invite with this staff member's word that the account sending it is theirs (`StaffVouch`).
     private func vouched(_ invite: GroupInvite, at i: Int) -> GroupInvite {
-        guard invite.settings.kind == .channel, let keys = memberKeys(data.conversations[i].persona, group: data.conversations[i].wireID),
+        guard invite.settings.kind == .channel || invite.settings.kind == .group,
+              let keys = memberKeys(data.conversations[i].persona, group: data.conversations[i].wireID),
               invite.settings.isAdmin(keys.publicKey), let me = me(data.conversations[i].persona) else { return invite }
         var out = invite
         out.vouch = StaffVouch.make(keys, group: invite.settings.group, account: me.card.signing)
@@ -11587,6 +11612,11 @@ extension AppModel {
             }
             if s.kind == .channel, !s.isMember(keys.publicKey), let key = invite.vouch?.key {
                 convo.shared?.historyWindow = ChannelHistoryWindow(opened: Date(), inviter: key)
+            }
+            // A group's earlier messages come the same way, from the admin who added this account, by their word that the
+            // admin key is theirs (checked here: a group invite isn't checked for it above).
+            if s.kind == .group, !s.isMember(keys.publicKey), let vouch = invite.vouch, vouch.checks(s, account: sender.signingKey) {
+                convo.shared?.historyWindow = ChannelHistoryWindow(opened: Date(), inviter: vouch.key)
             }
             withAnimation(.snappy) { data.conversations.insert(convo, at: 0) }
             if let i = groupIndex(s.group, persona: sender.persona) { applySharedSettings(at: i) }
@@ -11701,13 +11731,21 @@ extension AppModel {
         guard !shared.settings.isMember(card.signingKey), shared.settings.members.count < GroupSettings.maxMembers else { save(); return }
         var next = shared.settings
         next.members.append(card.withoutAvatar)
-        if publishSettings(next, at: i), let avatar = card.avatar { noteAvatar(avatar, of: card, at: i) }
+        if publishSettings(next, at: i) {
+            if let avatar = card.avatar { noteAvatar(avatar, of: card, at: i) }
+            // Newly in, not coming back: what was said before, so they aren't looking at an empty group. Someone who was
+            // in it before (their key has posted here, or was taken out from this phone) gets nothing, so being added back
+            // never hands them what was said while they were out.
+            let returning = data.conversations[i].messages.contains { $0.sender == card.fingerprint }
+                || shared.wantRemoved[card.signingKey.hex] != nil
+            if previousKnown == nil, !returning { sendChannelHistory(to: sender, at: i) }
+        }
     }
 
-    // MARK: A channel's earlier posts, for a newcomer
+    // MARK: A channel's or group's earlier posts, for a newcomer
 
-    /// Hands a follower this device just let in the channel's newest posts (`ChannelHistory.maxPosts`), over their 1:1
-    /// chat, each naming the staff member who posted it. Big photos and voice notes, and videos, follow from the relay.
+    /// Hands someone this device just let in the newest posts (`ChannelHistory.maxPosts`) of a channel (the staff's) or a
+    /// group (any member's who is still in it), over their 1:1 chat, each naming who posted it by their group key. Big photos and voice notes, and videos, follow from the relay.
     /// Done a post at a time, letting the screen draw in between: a busy channel's media is read and sealed a piece at once.
     private func sendChannelHistory(to follower: Contact, at i: Int) {
         let id = data.conversations[i].id
@@ -11717,12 +11755,17 @@ extension AppModel {
     private func sendChannelHistory(to follower: Contact, id: Conversation.ID) async {
         guard let i = index(of: id) else { return }
         let convo = data.conversations[i]
-        guard let shared = convo.shared, shared.settings.kind == .channel, !shared.gone, !follower.isSelf,
+        let kind = convo.shared?.settings.kind
+        guard let shared = convo.shared, kind == .channel || kind == .group, !shared.gone, !follower.isSelf,
               let keys = memberKeys(convo.persona, group: convo.wireID), shared.settings.isAdmin(keys.publicKey) else { return }
         let now = Date()
+        // In a channel only the staff's. Never a disappearing message (it was said for the people there at the time) or
+        // one its author marked not to be passed on.
         let earlier = convo.messages.filter { m in
-            !m.isSystem && m.mediaDropped != true && (m.expiresAt.map { $0 > now } ?? true)
-                && (m.isMine || shared.settings.members.contains { $0.fingerprint == m.sender && shared.settings.isAdmin($0.signingKey) })
+            !m.isSystem && m.mediaDropped != true && m.expiresAt == nil && m.noForward != true
+                && (m.isMine || shared.settings.members.contains { member in
+                    member.fingerprint == m.sender && (kind == .group || shared.settings.isAdmin(member.signingKey))
+                })
         }.suffix(ChannelHistory.maxPosts)
         guard !earlier.isEmpty else { return }
         let hour = (historyWithMedia[convo.id] ?? []).filter { now.timeIntervalSince($0) < 3600 }
@@ -11735,8 +11778,13 @@ extension AppModel {
             let author = m.isMine ? keys.publicKey : shared.settings.members.first { $0.fingerprint == m.sender }?.signingKey
             guard let author else { continue }
             var wire = wireForResend(m, in: convo)
-            // The time it disappears stays the one it had, counted from when it was posted.
-            wire.expiresIn = m.expiresAt.map { $0.timeIntervalSince(m.date) }
+            wire.expiresIn = nil
+            // A quote carries the quoted words and picture only when the quoted message is handed over too: otherwise it
+            // could pass on words of someone no longer here, or of a message that's gone.
+            if let quoted = wire.reply, !earlier.contains(where: { $0.id == quoted.id }) {
+                wire.reply?.snippet = ""
+                wire.reply?.picture = nil
+            }
             if !withMedia {
                 // Words and a small preview only.
                 wire.image = imageData(for: m).flatMap { Self.thumbnail($0, side: 48) }
@@ -11786,14 +11834,17 @@ extension AppModel {
         // Only once, just after joining, from an inviter who is still staff, and only posts from before this account came in
         // (so a copy of a post made since can't get in ahead of the real one).
         guard let i = groupIndex(group, persona: sender.persona), let shared = data.conversations[i].shared,
-              shared.settings.kind == .channel, !shared.gone, shared.ownerAccount == sender.fingerprint,
+              shared.settings.kind == .channel || shared.settings.kind == .group, !shared.gone, shared.ownerAccount == sender.fingerprint,
               var window = shared.historyWindow, Date().timeIntervalSince(window.opened) < ChannelHistory.window,
               shared.settings.isAdmin(window.inviter), window.taken < ChannelHistory.maxPosts else { return }
         let gid = data.conversations[i].wireID
         let persona = data.conversations[i].persona
-        for post in posts.prefix(ChannelHistory.perMessage) where post.wire.conversation == gid && post.wire.kind == .channel {
+        let kind = shared.settings.kind
+        for post in posts.prefix(ChannelHistory.perMessage) where post.wire.conversation == gid && post.wire.kind == kind {
+            // In a channel only the staff post; in a group, anyone still in it.
+            let mayPost = kind == .group ? shared.settings.isMember(post.author) : shared.settings.isAdmin(post.author)
             guard window.taken < ChannelHistory.maxPosts, RelayClock.local(post.wire.date) < window.opened,
-                  shared.settings.isAdmin(post.author), let author = contact(Identity.fingerprint(of: post.author), in: persona),
+                  mayPost, let author = contact(Identity.fingerprint(of: post.author), in: persona),
                   data.conversations[i].messages.contains(where: { $0.id == post.wire.id }) == false else { continue }
             deliver(post.wire, from: author, history: true)
             guard data.conversations[i].messages.contains(where: { $0.id == post.wire.id }) else { continue }

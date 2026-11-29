@@ -364,12 +364,42 @@ struct SharedGroupFlowTests {
         bob.send("before cara", in: group.id)
         await until([alice, bob]) { alice.conversation(group.id)?.messages.count == 1 }
 
+        alice.send("from alice", in: group.id)
+        await until([alice, bob]) { bob.conversation(group.id)?.messages.contains { $0.text == "from alice" } == true }
+        // A disappearing message was said for the people there at the time: never handed over.
+        let at = try #require(alice.data.conversations.firstIndex { $0.id == group.id })
+        alice.data.conversations[at].disappearAfter = 3600
+        alice.send("vanishing", in: group.id)
+        alice.data.conversations[at].disappearAfter = nil
+        await until([alice, bob]) { bob.conversation(group.id)?.messages.contains { $0.text == "vanishing" } == true }
+
         alice.addMembers(group.id, [caraFP])
         await until([alice, bob, cara]) { cara.conversation(group.id)?.shared?.joining == false && bob.conversation(group.id)?.members.count == 2 }
-        #expect(cara.conversation(group.id)?.messages.allSatisfy(\.isSystem) == true, "nothing from before she joined")
+        // What was said before she came in is handed over by Alice, who added her: Bob's words and Alice's, in order,
+        // under each one's name, with nothing counted as unread.
+        await until([alice, cara], seconds: 30) { cara.conversation(group.id)?.messages.filter { !$0.isSystem }.count == 2 }
+        let earlier = try #require(cara.conversation(group.id)).messages.filter { !$0.isSystem }
+        #expect(earlier.map(\.text) == ["before cara", "from alice"])
+        #expect(earlier.map { cara.displayName($0.sender) } == ["Bob", "Alice"])
+        #expect(cara.conversation(group.id)?.unread == 0)
+
+        // "History" from someone who isn't in the group, or dated after she came in, isn't taken.
+        let caraOnAlice = try #require(alice.contact(caraFP, in: nil))
+        let aliceKey = try #require(alice.memberKeys(nil, group: group.id)).publicKey
+        let stranger = GroupMemberKeys(seed: Data.random(32), group: group.id).publicKey
+        func post(_ text: String, _ date: Date, by author: Data) -> ChannelHistoryPost {
+            ChannelHistoryPost(author: author, wire: WireMessage(id: UUID(), conversation: group.id, kind: .group, text: text, image: nil,
+                                                                 voice: nil, date: RelayClock.relay(date), expiresIn: nil, reply: nil, preview: nil))
+        }
+        alice.sendForTests(.channelHistory(group: group.id, posts: [post("planted later", Date(), by: aliceKey),
+                                                                     post("not a member", Date().addingTimeInterval(-3600), by: stranger)]),
+                           to: caraOnAlice)
+        await settle(alice, cara)
+        #expect(cara.conversation(group.id)?.messages.contains { $0.text == "planted later" || $0.text == "not a member" } == false)
+
         bob.send("welcome", in: group.id)
         await until([alice, bob, cara]) { cara.conversation(group.id)?.messages.contains { $0.text == "welcome" } == true }
-        #expect(cara.conversation(group.id)?.messages.filter { !$0.isSystem }.map(\.text) == ["welcome"])
+        #expect(cara.conversation(group.id)?.messages.filter { !$0.isSystem }.map(\.text) == ["before cara", "from alice", "welcome"])
 
         // Leaving: the owner's device takes her out with a new epoch.
         let epoch = try #require(alice.conversation(group.id)?.shared?.current?.number)

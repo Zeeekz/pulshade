@@ -67,7 +67,13 @@ struct ConversationView: View {
                 strangerBar(c)
                 verifyPrompt(c)
                 messages(c)
-                if model.canPost(in: c) { composer(c) } else { ReadOnlyBar(kind: c.kind, announcements: c.isAnnouncements, oldFormat: c.isOldFormat, needsUpdate: model.peerNeedingUpdate(in: c), reason: model.cantPostReason(in: c)) }
+                if model.canPost(in: c) {
+                    composer(c)
+                } else if c.isOldFormat || c.shared?.gone == true || model.peerNeedingUpdate(in: c) != nil {
+                    // Only when something is wrong. Someone who just can't post here (a follower, a member while only
+                    // admins post, or someone still being added) sees the chat with no bar, as in other apps.
+                    ReadOnlyBar(kind: c.kind, announcements: c.isAnnouncements, oldFormat: c.isOldFormat, needsUpdate: model.peerNeedingUpdate(in: c), reason: model.cantPostReason(in: c))
+                }
             }
             .overlay { if let lifted { focus(lifted, in: c) } }
             .saveWarning(isPresented: Binding(get: { videoToSave != nil }, set: { if !$0 { videoToSave = nil } }), kind: "video") {
@@ -2533,9 +2539,9 @@ struct ConversationInfo: View {
     @ViewBuilder
     private func mailboxSection(_ c: Conversation) -> some View {
         if let shared = c.shared {
-            if shared.joining || shared.gone {
+            if shared.gone {
                 Card(title: "Group") {
-                    Text(shared.gone ? "You're no longer in this group." : "Joining. You can post once an admin's phone has added you.")
+                    Text("You're no longer in this group.")
                         .font(.system(size: 12)).foregroundStyle(Ink.dim)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -2633,14 +2639,15 @@ struct ConversationInfo: View {
                     if i > 0 || c.kind == .group { Divider().overlay(Ink.line).padding(.leading, 60) }
                     personRow(name: model.displayName(fp), fp: fp, c: c, avatar: model.contact(fp, in: c.persona)?.avatar, seed: fp)
                 }
-                // Added, but their app hasn't answered yet: in the group already as far as you're concerned.
+                // Added, and their app hasn't picked it up yet (it does by itself, the next time it's open): shown with
+                // everyone else.
                 ForEach(invited, id: \.self) { fp in
                     Divider().overlay(Ink.line).padding(.leading, 60)
                     HStack(spacing: 12) {
                         Avatar(image: model.contact(fp, in: c.persona)?.avatar, seed: fp, size: 34)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(model.displayName(fp)).font(.system(size: 15)).foregroundStyle(Ink.text).lineLimit(1)
-                            Text("Invited · joins when they open Pulshade").font(.system(size: 11)).foregroundStyle(Ink.faint)
+                            Text("Being added").font(.system(size: 11)).foregroundStyle(Ink.faint)
                         }
                         Spacer()
                     }
@@ -2853,10 +2860,10 @@ struct Field<Trailing: View>: View {
     }
 }
 
-/// Pick contacts to add to a group or channel.
+/// Pick contacts to add to a group or channel. Every contact of the chat's identity is listed, so nobody seems to be
+/// missing: those already in are greyed, and those invited whose app hasn't answered yet can be sent it again.
 private struct AddPeopleSheet: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     let id: Conversation.ID
     @State private var picked: Set<String> = []
@@ -2864,61 +2871,37 @@ private struct AddPeopleSheet: View {
     var body: some View {
         if let c = model.conversation(id) {
             let already = model.contactsIn(c)
-            let candidates = model.data.contacts.filter {
-                !$0.hidden && !$0.awaitingAcceptance && $0.persona == c.persona && !already.contains($0.fingerprint)
-            }
-            SheetBody(width: 440) {
-                VStack(spacing: 16) {
-                    SheetHeader(symbol: "person.badge.plus", title: c.kind == .channel ? "Add followers" : "Add members")
-                    if candidates.isEmpty {
-                        Constellation(symbol: "person.2", text: "Everyone you know is already here")
-                            .padding(.vertical, 20)
-                    } else {
-                        ScrollView {
-                            VStack(spacing: 2) {
-                                ForEach(candidates) { person in
-                                    let on = picked.contains(person.fingerprint)
-                                    // A group that shares one mailbox can only take people whose app can.
-                                    let able = c.shared == nil || model.takesSharedGroups(person)
-                                    Button {
-                                        if on { picked.remove(person.fingerprint) } else { picked.insert(person.fingerprint) }
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            Avatar(image: person.avatar, seed: person.fingerprint, size: 30)
-                                            VStack(alignment: .leading, spacing: 1) {
-                                                Text(person.displayName).font(.system(size: 13)).foregroundStyle(able ? Ink.text : Ink.faint)
-                                                if !able {
-                                                    Text("Needs a newer Pulshade").font(.system(size: 11)).foregroundStyle(Ink.faint)
-                                                }
-                                            }
-                                            Spacer()
-                                            Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                                                .foregroundStyle(on ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.faint))
-                                        }
-                                        .padding(.horizontal, 10).padding(.vertical, 6)
-                                        .background(on ? Ink.raised : .clear, in: .rect(cornerRadius: 8))
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(!able)
-                                }
-                            }
-                        }
-                        .frame(maxHeight: 300)
-                        Button {
-                            model.addMembers(id, Array(picked))
-                            dismiss()
-                        } label: {
-                            Text(picked.isEmpty ? "Add" : "Add \(picked.count)")
-                                .font(.system(size: 13, weight: .semibold))
-                                .padding(.horizontal, 14)
-                        }
-                        .buttonStyle(GlowButtonStyle(size: 34))
-                        .disabled(picked.isEmpty)
-                    }
+            let known = model.data.contacts.filter { !$0.hidden && !$0.awaitingAcceptance && $0.persona == c.persona }
+            PickerScreen(title: c.kind == .channel ? "Add followers" : "Add members",
+                         action: picked.isEmpty ? "Add" : "Add \(picked.count)", actionEnabled: !picked.isEmpty, onAction: { add(c) }) {
+                // Only the contacts of the identity the chat belongs to can be added, and the contacts list shows the
+                // identity in use now.
+                if c.persona != model.activePersona {
+                    Text("This \(c.kind == .channel ? "channel" : "group") belongs to your identity \(model.profile(for: c.persona).displayName), so its contacts are the ones listed.")
+                        .font(.system(size: 13)).foregroundStyle(Ink.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
                 }
+                ContactPickList(people: known, picked: $picked, state: { state(of: $0, in: c, already: already) })
             }
         }
+    }
+
+    private func state(of person: Contact, in c: Conversation, already: Set<String>) -> PickState {
+        let fp = person.fingerprint
+        let invited = c.shared?.invited[fp] != nil
+        if already.contains(fp) && !invited {
+            return PickState(note: c.kind == .channel ? "Already in this channel" : "Already in this group", pickable: false)
+        }
+        // A group that shares one mailbox can only take people whose app can.
+        if c.shared != nil, !model.takesSharedGroups(person) { return PickState(note: "Needs a newer Pulshade", pickable: false) }
+        if invited { return PickState(note: picked.contains(fp) ? "Will be sent again" : "Being added · tap to send again") }
+        return PickState()
+    }
+
+    private func add(_ c: Conversation) {
+        model.addOrResend(id, Array(picked))
+        dismiss()
     }
 }
 
