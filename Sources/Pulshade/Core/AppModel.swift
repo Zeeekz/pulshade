@@ -14356,10 +14356,12 @@ extension AppModel {
                self.admitAll(admitting.map { ($0.0, $0.1) }, at: i) {
                 done += admitting.map(\.2)
             }
-            // Held requests no longer on the relay were decided by another admin (or ran out): they go here too. Only for a
-            // mailbox the relay returned in full (it gives at most 64 at a time).
+            // Held requests no longer on the relay were decided by another admin (or ran out, or this phone let them in
+            // after they waited): they go here too. Open links as well as ones that need approval, since an open link's
+            // phone holds requests too once it has let in its hourly share. Only for a mailbox the relay returned in full
+            // (it gives at most 64 at a time).
             if let i = self.index(of: group) {
-                for (link, secrets) in served where link.approval && (perMailbox[secrets.mailbox] ?? 0) < 64 {
+                for (link, secrets) in served where (perMailbox[secrets.mailbox] ?? 0) < 64 {
                     self.data.conversations[i].shared?.held?.removeAll { $0.request.link == link.id && !(seen[link.id] ?? []).contains($0.id) }
                 }
             }
@@ -14510,6 +14512,11 @@ extension AppModel {
             if let avatar = request.card.avatar { noteAvatar(avatar, of: request.card, at: i) }
             answer(.admitted(GroupInvite(settings: settings, epoch: epoch)), to: request, at: i)
             joinAdmits[link, default: []].append(Date())
+        }
+        // Anyone left over because the group filled while they waited is told no, so their app isn't left waiting for
+        // an answer that can't come (the caller lets go of their requests once they're answered).
+        for (request, _) in fresh.dropFirst(taken.count) {
+            answer(.declined(group: data.conversations[i].wireID), to: request, at: i)
         }
         let counts = Dictionary(grouping: taken, by: \.1).mapValues(\.count)
         _ = publishLinks(at: i) { links in
