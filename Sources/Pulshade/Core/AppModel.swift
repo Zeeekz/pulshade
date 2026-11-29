@@ -15816,9 +15816,12 @@ extension AppModel {
     /// copy has run out, is let go.
     func tendInviteFetches() {
         let now = Date()
-        let before = data.inviteFetches.count
-        data.inviteFetches.removeAll { $0.invite.settings.expires < RelayClock.now || now.timeIntervalSince($0.at) > 3 * 86_400 }
-        if data.inviteFetches.count != before { save() }
+        // Written only when something is let go: any write to `data`, even one that changes nothing, redraws every screen.
+        let stale: (InviteFetch) -> Bool = { $0.invite.settings.expires < RelayClock.now || now.timeIntervalSince($0.at) > 3 * 86_400 }
+        if data.inviteFetches.contains(where: stale) {
+            data.inviteFetches.removeAll(where: stale)
+            save()
+        }
         for f in data.inviteFetches where !inviteFetching.contains(f.invite.settings.id) && (f.next ?? .distantPast) <= now {
             guard inviteFetching.count < 2, let relay = blobClient() else { return }
             let ref = f.invite.settings
