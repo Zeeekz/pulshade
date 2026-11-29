@@ -43,11 +43,14 @@ import CArgon2
         #expect(throws: VaultError.self) { try Vault.argon2id("password", Vault.Stretch(salt: Data([1]), memory: 64, passes: 1)) }
     }
 
-    /// Shipped settings: 64 MiB and 3 passes, and an editable lock file can't ask for less or for unbounded work.
+    /// Shipped settings: 128 MiB and 8 passes (format 5), under 256 MiB for iOS, and an editable lock file can't ask for less
+    /// than format 4's 64 MiB and 3 passes (which older files still use until raised) or for unbounded work.
     @Test func theCostCanNeitherBeLoweredNorMadeEndless() {
         Vault.fullStretchForTests = true
         defer { Vault.fullStretchForTests = false }
-        #expect(Vault.standardMemory == 65_536 && Vault.standardPasses == 3)
+        #expect(Vault.standardMemory == 131_072 && Vault.standardPasses == 8)
+        #expect(Vault.standardMemory <= 262_144, "well inside what iOS lets an app use")
+        #expect(Vault.format4Memory == 65_536 && Vault.format4Passes == 3)
         let low = Vault.safeStretch(Vault.Stretch(salt: Data(count: 16), memory: 8, passes: 1))
         #expect(low.memory == 65_536 && low.passes == 3)
         let high = Vault.safeStretch(Vault.Stretch(salt: Data(count: 16), memory: .max, passes: .max))
@@ -182,6 +185,91 @@ import CArgon2
         #expect(panic - real < .milliseconds(250), "panic \(panic) against real \(real)")
     }
 
+    private func format4Vault(_ prefix: String) throws -> (Vault, real: Identity, decoy: Identity, landing: Identity) {
+        Vault.format4CostForTests = true
+        defer { Vault.format4CostForTests = false }
+        let vault = Vault(directory: testDirectory(prefix))
+        let real = Identity.generate(), decoy = Identity.generate(), landing = Identity.generate()
+        try vault.create(real, passcode: "real-pass")
+        try vault.setSlot(1, identity: decoy, passcode: "decoy-pass")
+        try vault.setSlot(2, identity: landing, passcode: "panic-pass", panic: true)
+        var data = AppData()
+        data.profile.name = "Real"
+        data.decoySeed = decoy.seed
+        data.panicSeed = landing.seed
+        try vault.save(data, with: real)
+        var inDecoy = AppData()
+        inDecoy.profile.name = "Decoy"
+        try vault.save(inDecoy, with: decoy)
+        return (vault, real, decoy, landing)
+    }
+
+    /// A format 4 file (the lighter Argon2id cost) is raised to the current cost with the real passcode, keeping its old
+    /// stretch for the decoy and panic slots, which keep opening; a decoy is raised once it's used, and only while its slot
+    /// is as it was when it opened.
+    @Test func aFormat4FileIsRaisedAndNothingStopsOpening() throws {
+        let (vault, real, decoy, landing) = try format4Vault("pulshade-kdf-raise")
+        #expect(vault.needsUpgrade)
+        let before = try #require(vault.stretchCostForTests)
+        #expect(!before.earlier)
+        try vault.create(real, passcode: "real-pass", replacing: true)
+        let after = try #require(vault.stretchCostForTests)
+        #expect(after.earlier && (after.memory > before.memory || after.passes > before.passes))
+        #expect(vault.formatForTests == 5)
+        #expect(!vault.needsUpgrade || !Vault.enclaveMakesKeysNow, "raised once, not again")
+        #expect(vault.slotIsCurrentForm(0, passcode: "real-pass"))
+        #expect(!vault.slotIsCurrentForm(1, passcode: "decoy-pass"))
+
+        let r = try vault.unlockKeepingStretch(passcode: "real-pass")
+        guard case let .identity(who, 0) = r.opened else { Issue.record("real lost"); return }
+        #expect(who.fingerprint == real.fingerprint && r.lighter == nil)
+        #expect(try vault.load(with: real)?.profile.name == "Real")
+        let p = try vault.unlockKeepingStretch(passcode: "panic-pass")
+        guard case let .panic(l, 2) = p.opened else { Issue.record("panic lost"); return }
+        #expect(l.fingerprint == landing.fingerprint && p.lighter?.index == 2)
+
+        let d = try vault.unlockKeepingStretch(passcode: "decoy-pass")
+        guard case let .identity(dw, 1) = d.opened, let lighter = d.lighter else { Issue.record("decoy lost"); return }
+        #expect(dw.fingerprint == decoy.fingerprint && lighter.index == 1)
+        // A slot changed since it opened is left alone: a passcode set meanwhile is never put back.
+        let stale = Vault.LighterSlot(index: 1, sealed: Data(repeating: 7, count: lighter.sealed.count))
+        try vault.raiseSlot(stale, identity: decoy, stretched: try #require(d.stretched))
+        #expect(!vault.slotIsCurrentForm(1, passcode: "decoy-pass"))
+        try vault.raiseSlot(lighter, identity: decoy, stretched: try #require(d.stretched))
+        #expect(vault.slotIsCurrentForm(1, passcode: "decoy-pass"), "the decoy is at the current cost now")
+        guard case let .identity(again, 1) = try vault.unlock(passcode: "decoy-pass") else { Issue.record("decoy lost"); return }
+        #expect(again.fingerprint == decoy.fingerprint)
+        #expect(try vault.load(with: decoy)?.profile.name == "Decoy", "and keeps what was in it")
+        vault.rotate()
+        guard case .panic = try vault.unlock(passcode: "panic-pass") else { Issue.record("panic lost after rotate"); return }
+        #expect(throws: VaultError.self) { try vault.unlock(passcode: "wrong-pass") }
+    }
+
+    /// Through the app: the real account's unlock raises the file, the decoy's raises its own slot, and the panic passcode
+    /// still works, landing in a file at the current cost with no earlier stretch left.
+    @MainActor @Test func unlockingRaisesAFormat4FileForEveryPasscode() async throws {
+        let (vault, _, decoy, landing) = try format4Vault("pulshade-kdf-raise-model")
+        let model = AppModel(vault: vault, watchSystem: false)
+        model.unlockSettle = .zero
+        defer { model.lock() }
+        #expect(await model.unlock(passcode: "real-pass"))
+        #expect(model.isPrimary && model.data.profile.name == "Real")
+        #expect(vault.formatForTests == 5 && vault.stretchCostForTests?.earlier == true)
+        model.lock()
+        #expect(await model.unlock(passcode: "decoy-pass") && !model.isPrimary)
+        #expect(model.identity?.fingerprint == decoy.fingerprint)
+        #expect(vault.slotIsCurrentForm(1, passcode: "decoy-pass"), "the decoy moved up when it was used")
+        model.lock()
+        #expect(await model.unlock(passcode: "decoy-pass") && !model.isPrimary, "and still opens")
+        model.lock()
+        #expect(await model.unlock(passcode: "panic-pass"))
+        #expect(model.isPrimary && model.identity?.fingerprint == landing.fingerprint)
+        #expect(vault.stretchCostForTests?.earlier == false && vault.formatForTests == 5)
+        model.lock()
+        #expect(await model.unlock(passcode: "real-pass") == false, "the real account is gone")
+        #expect(await model.unlock(passcode: "panic-pass"), "the landing account opens with the panic passcode")
+    }
+
     /// An account from before PINs had to be 6 digits, with 4-digit decoy and panic PINs in a PBKDF2 lock file. The real
     /// account's forced change takes new decoy and panic passcodes too: both then open what they opened before (the decoy's
     /// data kept), sealed the current way, and the 4-digit ones open nothing.
@@ -254,5 +342,72 @@ import CArgon2
         #expect(sizes.count == 1)
         // Not in the clear anywhere in the file.
         #expect(try Data(contentsOf: lock).range(of: Data("pin6".utf8)) == nil)
+    }
+}
+
+/// Detach and Burn wipe the phone's files before they talk to the relay, keeping in memory only what that needs.
+@Suite(.serialized) struct LeaveOrderTests {
+    /// The first half of a leaving wipe: the vault and its files are gone at once, the account stays in memory for the relay
+    /// work, nothing it does writes a file again, and the rest of the wipe ends it.
+    @MainActor @Test func theFilesGoBeforeTheRelayWorkAndNothingComesBack() async throws {
+        let model = testModel("pulshade-leave-order")
+        let directory = model.vault.directory
+        try await model.create(identity: .generate(), profile: Profile(name: "Ada"), passcode: "test-passcode")
+        model.save()
+        model.settleSaves()
+        #expect(model.vault.exists)
+        model.wipeDiskFirst(leavingNoTrace: true)
+        #expect(!model.vault.exists, "the lock file is gone before anything is sent")
+        #expect(model.identity != nil && model.diskWiped, "the keys the relay work needs are still in memory")
+        #expect(FileManager.default.fileExists(atPath: AppModel.wipeDueFile(model.burnStore).path), "killed now, the next launch wipes")
+        // Whatever the relay work changes, nothing lands on the disk.
+        model.data.profile.name = "Changed"
+        model.save()
+        model.settleSaves()
+        #expect(await model.stateIsOnDiskBeforeSending())
+        let left = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { $0.hasSuffix(".vault") || $0.hasSuffix(".lock") }
+        #expect(left.isEmpty, "no vault file comes back: \(left)")
+        model.destroyEverything(leavingNoTrace: true)
+        #expect(model.identity == nil && !model.diskWiped && model.phase == .welcome)
+        #expect(!FileManager.default.fileExists(atPath: AppModel.wipeDueFile(model.burnStore).path))
+        // A new account on the same phone saves as usual.
+        let fresh = AppModel(vault: Vault(directory: directory), watchSystem: false)
+        try await fresh.create(identity: .generate(), profile: Profile(name: "Bea"), passcode: "test-passcode-2")
+        fresh.save()
+        fresh.settleSaves()
+        #expect(fresh.vault.exists && fresh.vault.passcodeInUse("test-passcode-2"))
+        fresh.lock()
+    }
+
+    /// Killed between the files going and the relay work ending, the next launch finishes the wipe and nothing opens.
+    @MainActor @Test func aLeavingWipeCutShortIsFinishedAtLaunch() async throws {
+        let model = testModel("pulshade-leave-cutshort")
+        let directory = model.vault.directory
+        try await model.create(identity: .generate(), profile: Profile(name: "Ada"), passcode: "test-passcode")
+        model.wipeDiskFirst(leavingNoTrace: true)
+        let relaunched = AppModel(vault: Vault(directory: directory), watchSystem: false)
+        #expect(!relaunched.vault.exists && relaunched.phase == .welcome)
+        #expect(!FileManager.default.fileExists(atPath: AppModel.wipeDueFile(relaunched.burnStore).path))
+        #expect(await relaunched.unlock(passcode: "test-passcode") == false)
+    }
+
+    /// Detach from the lock screen holds the lock file's keys out of the Keychain while its backup goes: nothing opens
+    /// meanwhile, and putting them back opens everything as before.
+    @Test func heldFileKeysCloseTheVaultUntilPutBack() throws {
+        let vault = Vault(directory: testDirectory("pulshade-leave-hold"))
+        let me = Identity.generate()
+        try vault.create(me, passcode: "real-pass")
+        var data = AppData()
+        data.profile.name = "Kept"
+        try vault.save(data, with: me)
+        let held = vault.holdFileKeys()
+        #expect(throws: (any Error).self) { try vault.unlock(passcode: "real-pass") }
+        #expect(!vault.passcodeInUse("real-pass"))
+        vault.rotate()
+        try vault.putBackFileKeys(held)
+        guard case let .identity(opened, 0) = try vault.unlock(passcode: "real-pass") else { Issue.record("not back"); return }
+        #expect(opened.fingerprint == me.fingerprint)
+        #expect(try vault.load(with: me)?.profile.name == "Kept")
     }
 }

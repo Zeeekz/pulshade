@@ -5,7 +5,7 @@ The design in full, for anyone checking Pulshade's claims. The short version is 
 ## Your account
 
 **Identity.** 32 random bytes made on your device; every key is derived from them. Your passcode seals them in
-`identity.lock` (AES-GCM). The passcode is first stretched with Argon2id (64 MiB of memory, 3 passes, one run per
+`identity.lock` (AES-GCM). The passcode is first stretched with Argon2id (128 MiB of memory, 8 passes, one run per
 try), then each slot's key also mixes in the answer this device's Secure Enclave gives for that passcode: the chip
 multiplies a point on the curve made from the stretched passcode by a key that never leaves it. An answer for one
 passcode says nothing about another, so every single guess needs this device's chip: a copied lock file can't be

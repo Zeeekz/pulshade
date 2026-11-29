@@ -16,8 +16,8 @@ enum VaultError: Error {
 /// Everything Pulshade keeps lives in encrypted files in Application Support:
 ///  - `identity.lock`: three passcode slots. Each holds either a sealed identity, a panic marker,
 ///    or random filler, and all three look the same, so nobody can tell how many are real. A passcode is stretched
-///    with Argon2id (64 MiB, memory-hard), then each slot's key mixes that with an answer this device's Secure Enclave
-///    gives for that passcode and no other, so every single guess needs this device's chip: a copied file can't be
+///    with Argon2id (128 MiB and 8 passes since format 5, memory-hard), then each slot's key mixes that with an answer
+///    this device's Secure Enclave gives for that passcode and no other, so every single guess needs this device's chip: a copied file can't be
 ///    guessed at anywhere else, and neither can answers taken from the chip once. The whole file is sealed again with a
 ///    key from the Keychain, replaced on every rewrite (and every lock), so an old copy recovered from the disk opens
 ///    nowhere, not even here. It also keeps the lock screen's own settings (`LockSettings`). `identity.bio` is sealed
@@ -170,7 +170,8 @@ struct Vault {
     }
 
     private struct LockFile: Codable {
-        /// 4 from the first format 4 slot on; 3 or less for a file not yet upgraded.
+        /// 5 once the stretch is at the current cost (format 5), 4 from the first format 4 slot on; 3 or less for a file
+        /// not yet upgraded.
         var version = 3
         var slots: [Slot]
         /// Before format 4 only (see `DeviceBinding`).
@@ -179,6 +180,11 @@ struct Vault {
         var unbound: [Int]?
         /// Format 4: how the passcode is stretched. Nil in a file not yet upgraded.
         var stretch: Stretch?
+        /// Format 5: the lighter stretch `stretch` replaced when its cost was raised. Slots not sealed again since (a decoy
+        /// or panic passcode this device can't seal without knowing it) still open with it. Every slot is tried with it on
+        /// every unlock while it's here, so nothing about the timing says which slots have moved; it goes when the whole file
+        /// is replaced (a new account, a panic).
+        var earlier: Stretch?
         /// Format 4: this device's Secure Enclave key (a handle only its chip can use). Every slot's key needs the chip to
         /// work out an answer that depends on the passcode (`enclaveSecret`), so each guess needs this device. Nil where
         /// there's no Secure Enclave.
@@ -245,10 +251,17 @@ struct Vault {
     }
 
     /// Whether the lock file is older than this build's form (`upgrade` brings it up to date with the first slot's
-    /// passcode): stretched with PBKDF2, or not bound to a Secure Enclave this device now has.
+    /// passcode): stretched with PBKDF2 or at format 4's lighter cost, or not bound to a Secure Enclave this device now has.
     var needsUpgrade: Bool {
         guard let file = try? readLock() else { return false }
-        return file.stretch == nil || (file.enclave == nil && Self.canBindToDevice)
+        return file.stretch == nil || Self.costCanRise(file) || (file.enclave == nil && Self.canBindToDevice)
+    }
+
+    /// Whether the file's stretch is lighter than the current cost and can be raised. Only once: a file that already keeps
+    /// an earlier stretch would lose it (and the slots still sealed with it) if raised again.
+    private static func costCanRise(_ file: LockFile) -> Bool {
+        guard let stretch = file.stretch, file.earlier == nil else { return false }
+        return belowCurrentCost(stretch)
     }
 
     /// Seals the first slot again in the newest form, keeping every other slot opening (see `create`).
@@ -257,11 +270,14 @@ struct Vault {
         guard exists else { throw VaultError.missing }
         // Nothing safe to keep in a file that won't open: refuse rather than write over it.
         let before = try readLock()
-        let stretch = before.stretch ?? Self.freshStretch()
+        // A format 4 file's cost is raised to the current one: the first slot moves to a new stretch, and the old one is
+        // kept (`earlier`) for the other slots.
+        let raise = Self.costCanRise(before)
+        let stretch = raise ? Self.freshStretch() : before.stretch ?? Self.freshStretch()
         // Already bound: keep that key, or the other slots, sealed with its answers, would stop opening.
         let enclave = before.enclave ?? Self.makeEnclaveKey()
         // Already in this form, and the Secure Enclave won't make a key now: nothing would change.
-        if before.stretch != nil, before.enclave == nil, enclave == nil { return }
+        if before.stretch != nil, !raise, before.enclave == nil, enclave == nil { return }
         let stretched = try Self.argon2id(passcode, stretch)
         let first = try Self.seal(.identity, identity.seed, stretched: stretched, enclave: enclave)
         try Self.mutation.withLock {
@@ -269,8 +285,11 @@ struct Vault {
             var file = try readLock()
             // Changed meanwhile (a panic, another upgrade): this is no longer the file to change.
             guard file.generation == before.generation, file.stretch == before.stretch, file.enclave == before.enclave,
-                  file.device == before.device else { throw VaultError.corrupt }
+                  file.device == before.device, file.earlier == before.earlier,
+                  // A passcode set for the slot meanwhile (a change right after unlocking) is never put back.
+                  file.slots[0].sealed == before.slots[0].sealed else { throw VaultError.corrupt }
             file.slots[0] = first
+            if raise { file.earlier = file.stretch }
             if file.stretch == nil {
                 // Slots 1 and 2 keep opening the old way (PBKDF2, with the old device secret where there was one) until
                 // they're next set. `device` and `unbound` stay for them.
@@ -309,6 +328,15 @@ struct Vault {
     /// Tests only: the real stretching cost even where tests keep keys in memory (`FileKeys.inMemory`), which otherwise
     /// use a light one so hundreds of test accounts don't take minutes.
     nonisolated(unsafe) static var fullStretchForTests = false
+    /// Tests only: new lock files are stretched at format 4's cost, as builds before format 5 made them, to test raising it.
+    nonisolated(unsafe) static var format4CostForTests = false
+    /// Tests only: the cost the lock file's stretch is at now, and whether it keeps an earlier one.
+    var stretchCostForTests: (memory: UInt32, passes: UInt32, earlier: Bool)? {
+        guard let file = try? readLock(), let stretch = file.stretch else { return nil }
+        return (stretch.memory, stretch.passes, file.earlier != nil)
+    }
+    /// Tests only: the lock file's format number as it was last written.
+    var formatForTests: Int? { (try? readLock())?.version }
     /// Tests only: whether slot `index` opens with `passcode` the current way (Argon2id, with this file's Secure Enclave
     /// answer where it has one), not only an older way.
     func slotIsCurrentForm(_ index: Int, passcode: String) -> Bool {
@@ -325,15 +353,26 @@ struct Vault {
         try unlockKeepingStretch(passcode: passcode).opened
     }
 
-    /// `unlock`, also giving back the stretched passcode, so a panic can seal the landing account without stretching it
-    /// again (which made a panic unlock slower than any other).
-    func unlockKeepingStretch(passcode: String) throws -> (opened: Opened, stretched: SymmetricKey?) {
+    /// What a slot that opened only with the earlier, lighter stretch looked like when it opened, so it can be sealed again
+    /// at the current cost (`raiseSlot`) only if nothing has changed it since.
+    struct LighterSlot: Equatable {
+        var index: Int
+        var sealed: Data
+    }
+
+    /// `unlock`, also giving back the stretched passcode (at the current cost), so a panic can seal the landing account
+    /// without stretching it again (which made a panic unlock slower than any other), and the slot that opened, if it
+    /// opened only with the earlier stretch.
+    func unlockKeepingStretch(passcode: String) throws -> (opened: Opened, stretched: SymmetricKey?, lighter: LighterSlot?) {
         let file = try readLock()
         let stretched = try file.stretch.map { try Self.argon2id(passcode, $0) }
+        // Run on every unlock while the file keeps it, whatever the passcode, so the time taken is the same for every slot.
+        let earlier = try file.earlier.map { try Self.argon2id(passcode, $0) }
         let legacySecret = try file.device.map(Self.legacyDeviceSecret)
         let older = Set(file.older ?? [])
         let unbound = Set(file.unbound ?? [])
         var opened: Opened?
+        var lighter: LighterSlot?
         for (index, slot) in file.slots.enumerated() {
             // A malformed salt (only possible in an editable, Keychain-less lock file) would make the KDF
             // trap; treat such a slot as unusable instead.
@@ -341,13 +380,18 @@ struct Vault {
             // Derive and decrypt every slot even after one matches: stopping early would let the timing (and
             // the number of decryptions) say which slot a passcode opened, defeating decoy/panic deniability.
             var keys: [SymmetricKey] = []
-            if let stretched {
-                keys.append(try Self.slotKey(stretched: stretched, salt: slot.salt, enclave: file.enclave))
+            // How many of `keys`, from the start, come from the current stretch.
+            var current = 0
+            for (n, candidate) in [stretched, earlier].enumerated() {
+                guard let candidate else { continue }
+                keys.append(try Self.slotKey(stretched: candidate, salt: slot.salt, enclave: file.enclave))
                 // Sealed before the file was bound to the Secure Enclave.
                 if older.contains(index), file.enclave != nil {
-                    keys.append(try Self.slotKey(stretched: stretched, salt: slot.salt, enclave: nil))
+                    keys.append(try Self.slotKey(stretched: candidate, salt: slot.salt, enclave: nil))
                 }
+                if n == 0 { current = keys.count }
             }
+            let fromEarlier = earlier != nil ? current..<keys.count : keys.count..<keys.count
             if file.stretch == nil || (older.contains(index) && file.beforeFormat4 == true) {
                 let old = Self.stretch(passcode, salt: slot.salt, iterations: Self.safeIterations(slot.iterations))
                 keys.append(Self.legacySlotKey(stretched: old, salt: slot.salt, device: legacySecret))
@@ -356,11 +400,13 @@ struct Vault {
             }
             let box = try? AES.GCM.SealedBox(combined: slot.sealed)
             var plain: Data?
+            var openedBy = 0
             // Every key is tried, even after one opens, so a listed slot always does the same work whatever it holds.
-            for key in keys {
-                if let box, let opened = try? AES.GCM.open(box, using: key), plain == nil { plain = opened }
+            for (k, key) in keys.enumerated() {
+                if let box, let opened = try? AES.GCM.open(box, using: key), plain == nil { plain = opened; openedBy = k }
             }
             guard opened == nil, let plain else { continue }
+            if fromEarlier.contains(openedBy) { lighter = LighterSlot(index: index, sealed: slot.sealed) }
             if plain.count == 32 {
                 // Written by version 1: a bare seed.
                 opened = .identity(try Identity(seed: plain), slot: index)
@@ -370,7 +416,7 @@ struct Vault {
             }
         }
         guard let opened else { throw VaultError.wrongPasscode }
-        return (opened, stretched)
+        return (opened, stretched, lighter)
     }
 
     /// The stretch count an old slot asks for, clamped so an editable (Keychain-less) lock file can neither
@@ -382,6 +428,22 @@ struct Vault {
     /// Whether any slot already opens with this passcode.
     func passcodeInUse(_ passcode: String) -> Bool {
         (try? unlock(passcode: passcode)) != nil
+    }
+
+    /// A slot that still opens only with the earlier, lighter stretch (`LockFile.earlier`) is sealed again at the current
+    /// cost, with the passcode that just opened it: how a decoy passcode, which this device can't seal without, moves up
+    /// once it's used. `stretched` is the passcode as the unlock stretched it at the current cost, so no extra stretch is
+    /// run. Nothing changes for a slot already at the current cost, or in a file with no earlier stretch.
+    /// Only while the slot is still exactly as it was when it opened (`lighter`): a passcode set meanwhile is never put back.
+    func raiseSlot(_ lighter: LighterSlot, identity: Identity, stretched: SymmetricKey) throws {
+        try Self.mutation.withLock {
+            var file = try readLock()
+            guard file.earlier != nil, file.stretch != nil, file.slots.indices.contains(lighter.index),
+                  file.slots[lighter.index].sealed == lighter.sealed else { return }
+            // Only the account this passcode opened, sealed the way the current stretch seals a slot.
+            file.slots[lighter.index] = try Self.seal(.identity, identity.seed, stretched: stretched, enclave: file.enclave)
+            try writeLock(file)
+        }
     }
 
     /// Whether the lock file is bound to this device's Secure Enclave in the current form.
@@ -403,7 +465,7 @@ struct Vault {
                 || file.generation != before.generation {
                 // Upgraded in the meantime: sealed again in the new form. Any other change is a panic having replaced the
                 // whole file: a passcode set for the file before it must not land in it.
-                let upgraded = (before.stretch == nil || before.stretch == file.stretch)
+                let upgraded = (before.stretch == nil || before.stretch == file.stretch || before.stretch == file.earlier)
                     && (before.enclave == nil || before.enclave == file.enclave)
                     && (before.generation == nil || before.generation == file.generation)
                     && file.device == before.device
@@ -468,6 +530,36 @@ struct Vault {
         }
     }
 
+    /// The Keychain keys of the lock file and the Face ID file while they're held out of the Keychain (`holdFileKeys`).
+    /// Memory only.
+    struct HeldFileKeys {
+        fileprivate var lock: [SymmetricKey]
+        fileprivate var biometric: [SymmetricKey]
+    }
+
+    /// Makes the vault unopenable at once without destroying anything: the lock file's and the Face ID file's Keychain
+    /// keys leave the Keychain and are kept only in memory, so neither file opens, with any passcode or face, and without
+    /// them nothing gives the account's keys, so its data files stay shut too. For a wipe that must wait on the relay
+    /// first and may still be called off (Detach from the lock screen leaving its backup): put back with `putBackFileKeys`
+    /// if it is, otherwise followed by `destroy`. If the app dies in between, the wipe-due mark finishes the wipe at the next
+    /// launch, and the keys are already gone.
+    func holdFileKeys() -> HeldFileKeys {
+        Self.mutation.withLock {
+            let held = HeldFileKeys(lock: lockKeys.load(), biometric: biometricKeys.load())
+            lockKeys.forget()
+            biometricKeys.forget()
+            return held
+        }
+    }
+
+    /// Puts back keys `holdFileKeys` took out, so the vault opens again as it did.
+    func putBackFileKeys(_ held: HeldFileKeys) throws {
+        try Self.mutation.withLock {
+            if !held.lock.isEmpty { try lockKeys.store(held.lock) }
+            if !held.biometric.isEmpty { try biometricKeys.store(held.biometric) }
+        }
+    }
+
     /// Rewrites the lock file under a new Keychain key, so every earlier copy stops opening.
     func rotate() {
         Self.mutation.withLock {
@@ -520,6 +612,9 @@ struct Vault {
             file.unbound = file.unbound?.filter { valid.contains($0) }
             file.older = file.older?.filter { valid.contains($0) }
             if let stretch = file.stretch { file.stretch = Self.safeStretch(stretch) }
+            if let earlier = file.earlier { file.earlier = Self.safeStretch(earlier) }
+            // Kept only beside a stretch.
+            if file.stretch == nil { file.earlier = nil }
             return file
         }
         guard let old = try? JSONDecoder().decode(LegacyLockFile.self, from: raw) else { throw VaultError.corrupt }
@@ -535,7 +630,8 @@ struct Vault {
         // The old binding goes once no slot can need it.
         if file.stretch != nil, file.beforeFormat4 != true { file.device = nil; file.unbound = nil }
         file.unbound = file.unbound.map { Array(Set($0)).sorted() }
-        file.version = file.stretch == nil ? 3 : 4
+        if file.stretch == nil { file.earlier = nil }
+        file.version = file.stretch.map { Self.belowCurrentCost($0) ? 4 : 5 } ?? 3
         // Padded with spaces (which JSON ignores) to a whole kilobyte, so the file's size doesn't say which keypad or how
         // many wrong guesses were chosen.
         var plain = try Self.encoder.encode(file)
@@ -600,24 +696,47 @@ struct Vault {
 
     // MARK: Passcode to key (format 4)
 
-    /// Argon2id's cost. 64 MiB and 3 passes (RFC 9106's second recommended setting, on one lane): about 0.1 s on an Apple
-    /// silicon computer and a few tenths of a second on the oldest iPhone this build runs on.
-    static let standardMemory: UInt32 = 65_536
-    static let standardPasses: UInt32 = 3
+    /// Argon2id's cost since format 5: 128 MiB and 8 passes on one lane, about five times format 4's work. Measured on an
+    /// Apple M3 with the vendored reference code built as the app builds it: about 1.1 s of processor time per run, against
+    /// 0.19 s for format 4's cost, on a heavily loaded machine (an idle one is quicker). A recent iPhone should land near a
+    /// second a guess and older ones slower; that is an estimate, not a measurement on a phone. 128 MiB stays well inside
+    /// what iOS lets an app use.
+    static let standardMemory: UInt32 = 131_072
+    static let standardPasses: UInt32 = 8
+    /// Format 4's cost (64 MiB and 3 passes, RFC 9106's second recommended setting). A file still at it is raised on the
+    /// real account's next unlock (`upgrade`).
+    static let format4Memory: UInt32 = 65_536
+    static let format4Passes: UInt32 = 3
     /// The least a lock file may ask for, so an editable (Keychain-less) copy can't lower the work. It never rises with
-    /// `standardMemory`: files made with today's cost must keep opening if a later build asks for more.
+    /// `standardMemory`: files made with an earlier cost must keep opening until they are raised.
     private static let floorMemory: UInt32 = 65_536
     private static let floorPasses: UInt32 = 3
     /// And the most, so a file can't make unlocking take forever or more memory than a phone has.
     private static let ceilingMemory: UInt32 = 1_048_576
     private static let ceilingPasses: UInt32 = 16
 
+    /// The cost a new stretch gets.
+    private static var currentCost: (memory: UInt32, passes: UInt32) {
+        #if DEBUG
+        if lightStretch { return format4CostForTests ? (64, 1) : (64, 2) }
+        if format4CostForTests { return (format4Memory, format4Passes) }
+        #endif
+        return (standardMemory, standardPasses)
+    }
+
     /// A new file's settings.
     private static func freshStretch() -> Stretch {
-        #if DEBUG
-        if lightStretch { return Stretch(salt: .random(16), memory: 64, passes: 1) }
-        #endif
-        return Stretch(salt: .random(16), memory: standardMemory, passes: standardPasses)
+        let cost = currentCost
+        return Stretch(salt: .random(16), memory: cost.memory, passes: cost.passes)
+    }
+
+    /// A stretch at the current cost with a throwaway salt: for work done only so one unlock takes as long as another.
+    static func matchingStretch() -> Stretch { freshStretch() }
+
+    /// Whether a stretch is lighter than the one a new file gets.
+    private static func belowCurrentCost(_ stretch: Stretch) -> Bool {
+        let cost = currentCost
+        return stretch.memory < cost.memory || stretch.passes < cost.passes
     }
 
     static func safeStretch(_ stretch: Stretch) -> Stretch {

@@ -1530,6 +1530,9 @@ struct SecuritySettings: Codable, Equatable {
     /// The hold times have been chosen: the Burn tab stops showing the picker, so someone holding your phone can't
     /// shorten them there. They're changed from Privacy & Security after that.
     var holdTimesChosen = false
+    /// The note in Privacy & Security suggesting a longer passcode than a short, digits-only one was put away. It is
+    /// shown once, not every visit.
+    var shortPasscodeNoteSeen = false
     static let lockHoldRange: ClosedRange<Double> = 0...2
     static let leaveHoldRange: ClosedRange<Double> = 2...5
     static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
@@ -1589,6 +1592,7 @@ struct SecuritySettings: Codable, Equatable {
         detachHold = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .detachHold) ?? d.detachHold, to: Self.leaveHoldRange)
         burnHold = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .burnHold) ?? d.burnHold, to: Self.leaveHoldRange)
         holdTimesChosen = try c.decodeIfPresent(Bool.self, forKey: .holdTimesChosen) ?? false
+        shortPasscodeNoteSeen = try c.decodeIfPresent(Bool.self, forKey: .shortPasscodeNoteSeen) ?? false
     }
 }
 

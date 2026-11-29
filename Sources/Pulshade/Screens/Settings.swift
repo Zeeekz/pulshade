@@ -829,9 +829,20 @@ struct HandlesEditor: View {
 
 private struct PrivacySettings: View {
     @Environment(AppModel.self) private var model
+    @State private var changing = false
 
     var body: some View {
         SettingsScreen(title: "Privacy & Security") {
+            // Shown once, while the passcode is digits only and shorter than 8 (a 4-digit PIN has its own, firmer prompt).
+            if model.showsShortPasscodeNote, !model.hasShortPIN {
+                SettingsGroup("Passcode", footer: LockStyle.shortDigitsNote) {
+                    ActionRow(title: "Choose a longer passcode") { changing = true }
+                    RowDivider()
+                    ActionRow(title: "Not now") {
+                        withAnimation(.snappy) { model.updateSecurity { $0.shortPasscodeNoteSeen = true } }
+                    }
+                }
+            }
             SettingsGroup("Security") {
                 MenuRow(page: .privacyLock, symbol: "lock.fill", color: .hex(0x8E8E93), title: "Lock & screen",
                         value: model.hasShortPIN ? "Change your 4-digit PIN"
@@ -855,6 +866,10 @@ private struct PrivacySettings: View {
                         value: model.data.security.keepBackup ? "On" : "Off")
             }
         }
+        .sheet(isPresented: $changing, onDismiss: {
+            // Changed to something longer, or looked at and left: either way, said once.
+            model.updateSecurity { $0.shortPasscodeNoteSeen = true }
+        }) { ChangePasscodeSheet(style: model.lockStyle.forChoosing) }
     }
 }
 

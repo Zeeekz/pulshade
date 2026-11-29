@@ -83,11 +83,20 @@ enum LockStyle: String, CaseIterable, Identifiable {
         return steps == [0] || steps == [1] || steps == [-1]
     }
 
+    /// Whether a secret is only digits and shorter than 8. Still accepted, but someone who can run code on the unlocked
+    /// phone could work through every one in a matter of days (docs/protocol.md), so the screens suggest something longer.
+    static func isShortDigits(_ secret: String) -> Bool {
+        !secret.isEmpty && secret.count < 8 && secret.allSatisfy(\.isASCIIDigit)
+    }
+
+    /// What the screens say about a short, digits-only secret: plainly, without alarm.
+    static let shortDigitsNote = "A PIN of fewer than 8 digits works, but it is quicker to guess than a longer passcode. For stronger protection, use 8 or more characters, ideally with letters."
+
     /// Advice on a secret being chosen, nil when there's nothing to say.
     static func guidance(for secret: String, style: LockStyle) -> String? {
         guard !secret.isEmpty else { return nil }
         if isPattern(secret) { return "Easy to guess: pick digits that aren't a pattern." }
-        if style.isPIN { return "6 digits is the least. A passcode with letters and 10 or more characters is far harder to guess." }
+        if style.isPIN || isShortDigits(secret) { return shortDigitsNote }
         return secret.count < 10 ? "Longer is stronger: 10 or more characters is best." : nil
     }
 }

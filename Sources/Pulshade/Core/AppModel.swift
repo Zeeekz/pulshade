@@ -484,6 +484,7 @@ final class AppModel {
         let settings = newLockSettings
         try await Task.detached { try vault.create(identity, passcode: passcode, settings: settings) }.value
         pendingLockStyle = nil
+        openedWithShortDigits = LockStyle.isShortDigits(passcode)
         self.identity = identity
         slot = 0
         data = AppData()
@@ -504,6 +505,7 @@ final class AppModel {
         let settings = newLockSettings
         try await Task.detached { try vault.create(identity, passcode: passcode, settings: settings) }.value
         pendingLockStyle = nil
+        openedWithShortDigits = LockStyle.isShortDigits(passcode)
         self.identity = identity
         slot = 0
         if var backup {
@@ -992,17 +994,22 @@ final class AppModel {
     /// The passcode as the last `openVault` stretched it, for a panic to seal the landing account with (see
     /// `Vault.panic`). Taken, and dropped, straight after.
     @ObservationIgnored private var lastStretch: SymmetricKey?
+    /// The slot the last `openVault` opened, if it opened only with the lock file's earlier, lighter stretch: sealed again
+    /// at the current cost after the unlock (`bindToDevice`). Taken, and dropped, straight after.
+    @ObservationIgnored private var lastLighterSlot: Vault.LighterSlot?
 
     /// Opens the vault with a passcode off the main thread. Only a thrown `VaultError.wrongPasscode` means the guess was
     /// wrong; any other error (Keychain trouble, a damaged or missing file) says nothing about the guess.
     private func openVault(_ passcode: String) async throws -> Vault.Opened {
         let vault = vault
         lastStretch = nil
+        lastLighterSlot = nil
         #if DEBUG
         if let hook = unlockHook { return try await Task.detached { try hook(passcode) }.value }
         #endif
-        let (opened, stretched) = try await Task.detached { try vault.unlockKeepingStretch(passcode: passcode) }.value
+        let (opened, stretched, lighter) = try await Task.detached { try vault.unlockKeepingStretch(passcode: passcode) }.value
         lastStretch = stretched
+        lastLighterSlot = lighter
         return opened
     }
 
@@ -1096,6 +1103,16 @@ final class AppModel {
     /// changes it once all of it is done (`ChangePasscodeSheet`), so the sheet stays up until then.
     var openedWithShortSecret = false
 
+    /// The account open was unlocked (or last given its passcode) with digits only, fewer than 8. Memory only.
+    var openedWithShortDigits = false
+
+    /// Whether Privacy & Security shows its one-time note suggesting a longer passcode: the keypad is a PIN, or the
+    /// passcode is digits only and shorter than 8, and the note hasn't been put away. The same in a decoy, which shares
+    /// the keypad and keeps its own settings.
+    var showsShortPasscodeNote: Bool {
+        (lockStyle.isPIN || openedWithShortDigits) && !data.security.shortPasscodeNoteSeen
+    }
+
     /// Puts the real account behind a new passcode. The current one is checked first, and opens the same account in the
     /// same slot; nothing else about the lock file changes, so a decoy or panic passcode keeps working.
     func changePasscode(current: String, to new: String) async throws {
@@ -1118,6 +1135,7 @@ final class AppModel {
         guard current != new, !(await Task.detached { vault.passcodeInUse(new) }.value) else { throw PasscodeSetupError.inUse }
         try await Task.detached { try vault.setSlot(slot, identity: identity, passcode: new) }.value
         failedAttempts = 0
+        openedWithShortDigits = LockStyle.isShortDigits(new)
     }
 
     /// How long after the passcode is checked an unlock may answer, at the soonest, whatever the passcode opened. What
@@ -1145,7 +1163,9 @@ final class AppModel {
         }
         let settled = ContinuousClock.now + unlockSettle
         let stretched = lastStretch
+        let lighter = lastLighterSlot
         lastStretch = nil
+        lastLighterSlot = nil
         if covered {
             if case let .identity(who, at) = opened, at == slot, who.fingerprint == identity?.fingerprint {
                 try? await Task.sleep(until: settled)
@@ -1198,12 +1218,15 @@ final class AppModel {
             }
             failedAttempts = 0
             openedWithShortSecret = passcode.count < LockStyle.minimumLength
+            openedWithShortDigits = LockStyle.isShortDigits(passcode)
             didUnlock()
             if data.pendingBackupForget != nil { Task { await forgetPendingBackup() } }
             // A decoy is an empty account: the real one's wake-ups stop until the real one is unlocked again.
             if !isPrimary { withdrawPush() }
             moveLockSettingsIntoVault()
-            await bindToDevice(passcode: passcode)
+            var raise = lighter
+            if case .panic = opened { raise = nil }
+            await bindToDevice(passcode: passcode, stretched: stretched, lighter: raise)
             return true
         } catch {
             // Only a passcode that opened nothing is a wrong guess. Unreadable data, Keychain errors and the like aren't.
@@ -1224,15 +1247,28 @@ final class AppModel {
         }
     }
 
-    /// Lock files older than this build's form (PBKDF2, or not yet bound to the Secure Enclave) are brought up to date on
-    /// the real account's next unlock: its slot is sealed again with Argon2id and the chip's answer for the passcode. The
-    /// other slots stay as they are (a decoy or panic passcode may be in one, whatever this account's saved data says)
-    /// and keep opening the old way until they are next set. Only when there's something to change: otherwise this would
-    /// rewrite the file on every unlock for nothing.
-    private func bindToDevice(passcode: String) async {
-        guard isPrimary, let identity, vault.needsUpgrade else { return }
-        let vault = vault
-        try? await Task.detached { try vault.create(identity, passcode: passcode, replacing: true) }.value
+    /// Lock files older than this build's form (PBKDF2, format 4's lighter Argon2id cost, or not yet bound to the Secure
+    /// Enclave) are brought up to date on the real account's next unlock: its slot is sealed again with Argon2id at the
+    /// current cost and the chip's answer for the passcode. The other slots stay as they are (a decoy or panic passcode may
+    /// be in one, whatever this account's saved data says) and keep opening the old way until they are next set, or, for a
+    /// lighter stretch, until their passcode is next used (`lighter`, sealed again here with the stretch the unlock already
+    /// did). Only when there's something to change: otherwise this would rewrite the file on every unlock for nothing.
+    ///
+    /// The real account's upgrade stretches the passcode once more. Any other passcode opening a file that wants upgrading
+    /// (a decoy) does the same amount of stretching for nothing, so the time an unlock takes stays the same whichever kind
+    /// of passcode it was.
+    private func bindToDevice(passcode: String, stretched: SymmetricKey?, lighter: Vault.LighterSlot?) async {
+        guard let identity else { return }
+        let vault = vault, primary = isPrimary
+        await Task.detached {
+            if let lighter, let stretched { try? vault.raiseSlot(lighter, identity: identity, stretched: stretched) }
+            guard vault.needsUpgrade else { return }
+            if primary {
+                try? vault.create(identity, passcode: passcode, replacing: true)
+            } else {
+                _ = try? Vault.argon2id(passcode, Vault.matchingStretch())
+            }
+        }.value
     }
 
     #if DEBUG
@@ -1555,9 +1591,64 @@ final class AppModel {
         identity = nil
         data = AppData()
         forgetSession()
+        diskWiped = false
         // Last of all: until here, a wipe cut short is finished at the next launch.
         try? FileManager.default.removeItem(at: Self.wipeDueFile(burnStore))
         withAnimation(.smooth(duration: 0.6)) { phase = .welcome }
+    }
+
+    /// Set while a device that is leaving (Detach, Burn) has already wiped its files and finishes its relay work from
+    /// memory (`wipeDiskFirst`), until `destroyEverything` ends it. Nothing is written to the disk meanwhile: a save would
+    /// make a new vault file. Envelopes don't wait on a save either (`stateIsOnDiskBeforeSending`): there is no state on
+    /// the disk any more that could be rolled back and reused.
+    @ObservationIgnored private(set) var diskWiped = false
+
+    /// The first half of a wipe that still has relay work to do (telling contacts on Detach, a Burn's erase order): the
+    /// vault, the media pool, the notification helper's Keychain items and every file key go now, before anything is
+    /// sent, so a phone taken in the seconds the network takes holds nothing that opens. What the relay work needs (the
+    /// keys, sessions and outbox) stays in memory only, and the rest of what's there (messages, stories, requests, images)
+    /// is dropped from memory too. The wipe-due mark is set first, so a launch after the app dies here finishes the wipe;
+    /// `destroyEverything` does the rest (memory, settings, Tor's state) once the relay work is done or has given up.
+    func wipeDiskFirst(leavingNoTrace: Bool) {
+        Self.markWipeDue(burnStore, keepingSettings: !leavingNoTrace)
+        // Nothing more comes in (a fetch would write media to the disk again) and no backup goes out.
+        syncTask?.cancel()
+        tickTask?.cancel()
+        backupTask?.cancel()
+        backupTask = nil
+        for task in clipUploads.values { task.cancel() }
+        clipUploads = [:]
+        discardSaves()
+        diskWiped = true
+        Notifier.shared.clearAll()
+        HelperStore.clear()
+        helperWritten = nil
+        helperKnown = false
+        vault.destroy(leavingNoTrace: leavingNoTrace)
+        keepOnlyWhatLeavingNeeds()
+    }
+
+    /// Drops from memory what a leaving device's relay work doesn't need. The files of yours on the relay are noted first
+    /// (`blobWipes`), so `destroyEverything` can still ask for them to be erased once their messages are gone.
+    private func keepOnlyWhatLeavingNeeds() {
+        var known = Set(data.blobWipes.map(\.id))
+        func note(_ a: BlobWipe) { if known.insert(a.id).inserted { data.blobWipes.append(a) } }
+        for convo in data.conversations {
+            for m in convo.messages where m.isMine { if let a = m.attachment { note(BlobWipe(id: a.id, secret: a.secret, expires: a.expires)) } }
+        }
+        for story in data.stories where story.author == "me" {
+            if let a = story.clipBlob { note(BlobWipe(id: a.id, secret: a.secret, expires: a.expires)) }
+        }
+        for i in data.conversations.indices { data.conversations[i].messages = [] }
+        data.stories = []
+        data.requests = []
+        data.setAside = nil
+        data.setAsideUnseen = nil
+        openConversation = nil
+        DecodedImages.forget()
+        LinkPreviews.forgetLinked()
+        StoryImages.forget()
+        Self.mediaCache.removeAllObjects()
     }
 
     /// What's held in memory only, for the account that was open: persona keys and the like. Whoever unlocks
@@ -1626,6 +1717,9 @@ final class AppModel {
     /// of it; then the device is wiped as `wipeNow` does. It waits a few seconds at most: with no connection, or if
     /// the messages can't go in time, it wipes anyway, and the chats are cleared when the account is next recovered
     /// (see `restore`). With other devices on the account nothing is sent: they still have the chats.
+    ///
+    /// The phone's files go before anything is sent (`wipeDiskFirst`): the messages to contacts are sealed first, then the
+    /// vault is destroyed, and they go from memory. A phone taken while they're on their way holds nothing that opens.
     func detachNow() async {
         guard !detaching else { return }
         guard identity != nil, phase == .unlocked, link == .online else { wipeNow(); return }
@@ -1634,6 +1728,7 @@ final class AppModel {
         guard Self.markWipeDue(burnStore) else { wipeNow(); return }
         detaching = true
         clearChatsForContacts()
+        wipeDiskFirst(leavingNoTrace: true)
         var done = false
         await withCheckedContinuation { (waiting: CheckedContinuation<Void, Never>) in
             func finish() { if !done { done = true; waiting.resume() } }
@@ -1707,7 +1802,8 @@ final class AppModel {
     /// Saves are gathered for a moment and written off the main thread: sending a few messages in a row would
     /// otherwise encrypt and rewrite the whole vault several times each, and freeze the chat while it did.
     func save() {
-        guard let identity else { return }
+        // A leaving device's files are already gone (`wipeDiskFirst`): nothing is written again.
+        guard !diskWiped, let identity else { return }
         releaseDroppedMedia(account: identity.fingerprint)
         if let pending = unsaved, pending.identity.storageKey.bytes != identity.storageKey.bytes { flushSave() }
         unsaved = (data, identity)
@@ -1757,6 +1853,7 @@ final class AppModel {
     private func flushSave() {
         saveTimer?.cancel()
         saveTimer = nil
+        guard !diskWiped else { unsaved = nil; return }
         guard let (data, identity) = unsaved else { return }
         unsaved = nil
         saveGeneration += 1
@@ -6102,7 +6199,7 @@ final class AppModel {
     /// file changes at the same moment and none stands out.
     private func refreshDisguises() {
         settleSaves()
-        guard isPrimary, let identity, phase == .unlocked else { return }
+        guard !diskWiped, isPrimary, let identity, phase == .unlocked else { return }
         var real = [identity]
         for seed in [data.decoySeed, data.panicSeed].compactMap({ $0 }) {
             guard let other = try? Identity(seed: seed) else { continue }
@@ -8292,6 +8389,8 @@ final class AppModel {
     /// everything as it stands, and if it still isn't on the disk it says no: the envelopes stay queued and go on a later
     /// pass, once a write has landed. The write itself happens off the main thread; this only waits for it.
     func stateIsOnDiskBeforeSending() async -> Bool {
+        // Leaving: nothing of the account is on the disk any more, so nothing can be rolled back and sealed again.
+        if diskWiped { return true }
         let waiting = !data.outbox.isEmpty || !data.partingPosts.isEmpty
             || data.conversations.contains { !($0.shared?.outbox.isEmpty ?? true) }
         guard waiting else { return true }
@@ -10240,16 +10339,19 @@ extension AppModel {
     /// this device is gone, then it wipes, leaving the files on the relay, which the account still shows elsewhere. It
     /// wipes even if the goodbyes can't go: the account is already in the other device's hands.
     private func leaveForAnotherDevice() {
-        guard !burning, !burnPending, !detaching, !leavingForAnotherDevice, let identity else { return }
+        guard !burning, !burnPending, !detaching, !leavingForAnotherDevice, identity != nil else { return }
         for c in data.contacts where !c.isSelf && !c.awaitingAcceptance { enqueue(.deviceRemoved, to: c) }
         // Marked first, as Burn does: killed while it waits, the next launch wipes this device before anything opens it.
         guard Self.markWipeDue(burnStore, keepingSettings: true) else { return }
         leavingForAnotherDevice = true
+        // The files go before the goodbyes do; they are sent from memory.
+        wipeDiskFirst(leavingNoTrace: false)
         Task {
             _ = try? await sendEverything()
             defer { leavingForAnotherDevice = false }
-            // A Burn started meanwhile does the wipe itself, with its own order.
-            guard !burning, !burnPending, self.identity?.seed == identity.seed else { return }
+            // A Burn started meanwhile does the wipe itself, with its own order. Anything else (a lock meanwhile) doesn't
+            // stop it: the files are gone already, and the rest has to follow.
+            guard !burning, !burnPending else { return }
             destroyEverything()
             Vault.scrubLeftovers()
             burnNotice = "Pulshade now works on one iPhone per account. Your account stays on your other device, so this iPhone was signed out."
@@ -10322,11 +10424,16 @@ extension AppModel {
             throw LeaveError.wrongRecoveryCode
         }
         guard Self.markWipeDue(burnStore) else { throw LeaveError.wipeNotMarked }
+        // The vault stops opening before anything goes to the relay: its file keys leave the Keychain and wait in memory.
+        // It isn't destroyed yet, because the backup is what the person keeps and has to land first: if it can't, the keys
+        // go back and nothing is lost. Killed meanwhile, the next launch finishes the wipe (the keys are gone already).
+        let held = vault.holdFileKeys()
         do {
             try await leaveBackup(of: identity)
         } catch {
-            // Nothing was wiped, and the person is told it didn't work: the mark goes, or the next launch would wipe.
-            Self.clearWipeDue(burnStore)
+            // Nothing was wiped, and the person is told it didn't work: the keys go back, and the mark goes, or the next
+            // launch would wipe. Keys that can't be put back leave the mark: the vault no longer opens, so it's wiped.
+            if (try? vault.putBackFileKeys(held)) != nil { Self.clearWipeDue(burnStore) }
             throw error
         }
         destroyEverything(leavingNoTrace: true)
@@ -10367,30 +10474,41 @@ extension AppModel {
             if c.awaitingAcceptance { seal(.erased, to: c.fingerprint, persona: c.persona) } else { enqueue(.erased, to: c) }
         }
         for id in data.stories.filter({ $0.author == "me" }).map(\.id) { deleteStory(id) }
-        // Groups' and channels' public names are let go of while their keys are still here: once wiped, nobody could.
-        // A release has to be signed at the moment it's sent, so it can't wait in the burn order; a few seconds at most.
+        // Groups' and channels' public names are let go of while their keys are still in memory: once they're gone, nobody
+        // could. A release has to be signed at the moment it's sent, so it can't wait in the burn order.
         for name in data.publicNames { dropPublicName(of: name.conversation) }
-        let names = Task { await self.releasePendingNames(); await self.revokeAllShortLinks() }
-        let namesTimer = Task { try? await Task.sleep(for: .seconds(15)); names.cancel() }
-        await names.value
-        namesTimer.cancel()
         let order = makeBurnOrder(identity: identity, outboxBefore: outboxBefore)
-        burning = false
         // Marked first, so a wipe cut short (the app killed, the battery gone) is finished at the next launch.
         // The device is marked as due a wipe and the order is kept before anything is sent: if the app is killed from
         // here on, the next launch wipes the phone before anything can open it, and the relay side still finishes.
         // If either can't be written, nothing goes further: a Burn that would silently skip the server is refused.
-        guard Self.markWipeDue(burnStore) else { throw LeaveError.burnNotSaved }
+        guard Self.markWipeDue(burnStore) else { burning = false; throw LeaveError.burnNotSaved }
         guard burnStore.save(order) else {
             try? FileManager.default.removeItem(at: Self.wipeDueFile(burnStore))
+            burning = false
             throw LeaveError.burnNotSaved
         }
-        // One go, briefly, while the sync is still running (groups you own are deleted through it).
-        let attempt = Task { await self.attemptBurnCleanup() }
+        // The phone's files go before anything is sent: everything the relay side needs is in the sealed order or in
+        // memory, so a phone taken while it's under way holds nothing that opens.
+        wipeDiskFirst(leavingNoTrace: true)
+        // The names, a few seconds at most.
+        let names = Task { await self.releasePendingNames(); await self.revokeAllShortLinks() }
+        let namesTimer = Task { try? await Task.sleep(for: .seconds(15)); names.cancel() }
+        await names.value
+        namesTimer.cancel()
+        burning = false
+        // One go at the order, briefly, while what deleting your groups still has to post goes out from memory (the sync
+        // sent it before; it no longer runs once the files are gone).
+        let attempt = Task { () -> Bool in
+            async let posted: Void = self.flush()
+            let done = await self.attemptBurnCleanup()
+            await posted
+            return done
+        }
         let timer = Task { try? await Task.sleep(for: .seconds(20)); attempt.cancel() }
         let finished = await attempt.value
         timer.cancel()
-        // Whatever the relay said, the phone is wiped now. The order outlives the wipe so the rest can still finish.
+        // Whatever the relay said, memory and the rest are cleared now. The order outlives the wipe so the rest can finish.
         destroyEverything(leavingNoTrace: true, keepingBurnOrder: true)
         Vault.scrubLeftovers()
         if finished { return .complete }

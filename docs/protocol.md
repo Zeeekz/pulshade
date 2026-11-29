@@ -996,15 +996,39 @@ which Pulshade cannot control. By default notification text is only
 
 | What the attacker faces | |
 | --- | --- |
-| The vault | Sealed with the passcode (Argon2id, 64 MiB, then AES-GCM), **mixed with the answer that phone's Secure Enclave gives for that passcode**, so every guess needs the phone's chip. A copy taken off the phone cannot be guessed at elsewhere, and answers once taken from the chip don't help with other passcodes. On iPhone the files are also unreadable while locked. Ten wrong guesses in a row wipe a new account's device (a setting, sealed in the lock file). |
+| The vault | Sealed with the passcode (Argon2id, 128 MiB and 8 passes, then AES-GCM), **mixed with the answer that phone's Secure Enclave gives for that passcode**, so every guess needs the phone's chip. A copy taken off the phone cannot be guessed at elsewhere, and answers once taken from the chip don't help with other passcodes. On iPhone the files are also unreadable while locked. Ten wrong guesses in a row wipe a new account's device (a setting, sealed in the lock file). |
 | The Keychain | Only if notifications and **Collect messages when locked** are both on. Collecting is **off by default**; it is a choice made by hand, with a warning. Then the notification helper keeps in the Keychain ("after first unlock": readable once the phone has been unlocked since it started) this account's raw **signing and agreement keys**, this device's id, and each friend's agreement key and mailbox key, plus short sealed envelopes waiting in its inbox. An attacker who can extract Keychain items from such a phone can **impersonate the account** (sign as you, and open new sessions with your friends), open the envelope wrappers sent to you, and so **read what is sent to you from then on**. They cannot read **past** messages: the chat keys (ratchet state) are in the vault, behind your passcode and the Secure Enclave. Turning the setting off removes the bundle. |
 | Decoy / panic passcodes | A decoy opens an empty identity; the panic passcode shreds the real one. The lock file always has three equal slots and four data files, so the disk does not show which are real. |
 | Old copies | The whole lock file is sealed again with a Keychain key that changes every time Pulshade locks, so an old copy recovered from flash storage no longer opens (unless the attacker also recovers that key's old Keychain entry and knows the old passcode). |
 
 A **short passcode can be guessed** only on the device itself (because of the Secure Enclave mix), one Argon2id run
 and one Secure Enclave answer per guess, by someone who can run code on the unlocked device (the app's own wait and
-wipe count don't bind them). A 6-digit PIN would likely fall to that within hours to days (an estimate, not measured); a long passcode doesn't. A long passcode is
-the strongest protection you control.
+wipe count don't bind them).
+
+How long that takes is an **estimate, not measured on a phone**. Since format 5 of the lock file, one Argon2id run
+(128 MiB, 8 passes, one lane) took about 1.1 s of processor time on an Apple M3 under load, against about 0.19 s for
+format 4's 64 MiB and 3 passes; a recent iPhone should be near a second a guess, older ones slower. At a second a
+guess, the million 6-digit PINs take about 11 days on one core, so about 6 days on average to hit the right one, and
+an attacker running several runs side by side on the phone's other cores might bring that down to a few days or less.
+Eight digits take a hundred times as long (years); a passcode of 8 or more characters with letters is far beyond
+that. The app keeps 6-digit PINs, but suggests a longer passcode where one is set or changed, and once in Privacy &
+Security. A long passcode is the strongest protection you control.
+
+A lock file from an earlier build (format 4) is raised to this cost the next time the real account opens it: its slot
+is sealed again under a new stretch, and the old stretch is kept for the other slots, so a decoy or panic passcode
+this device can't seal without knowing it keeps working, and moves up itself when it is next used (a decoy) or set.
+Until the file is replaced (a new account, a panic), every unlock runs both stretches, whatever the passcode, so the
+time taken says nothing about which slot opened.
+
+### Detach and Burn: the phone first
+
+Detach and Burn wipe the phone **before** they talk to the relay. Detach seals the messages that clear your chats on
+your contacts' side, then destroys the vault, the media and the file keys, then sends those messages from memory, for
+a few seconds at most. Burn writes its signed, sealed erase order (the one file it keeps), destroys everything else,
+then works through the order from memory. Detach from the lock screen first takes the lock file's Keychain key out of
+the Keychain (so nothing opens), leaves the sealed backup on the relay, then wipes; if the backup can't be left, the key
+goes back and nothing is lost. If the app is killed at any point, the next launch finishes the wipe before anything can
+open the account. Memory is cleared last.
 
 ### A seized phone, unlocked (or malware as you)
 
