@@ -40,6 +40,14 @@ struct Attachment: Codable, Equatable {
     /// open the file: the sealed part comes first, and they only ask for that.
     var padded: Int?
 
+    /// The same pointer with random bytes for `secret`, for a group's mailbox: only the uploader ever erases the file, so
+    /// the members (and newcomers later handed the signed pointer with earlier posts) get no way to erase it.
+    var withoutEraseSecret: Attachment {
+        var copy = self
+        copy.secret = .random(32)
+        return copy
+    }
+
     /// Whether a received attachment is well-formed, so nothing odd gets as far as the network.
     var isValid: Bool {
         id.count == 32 && id.allSatisfy { $0.isHexDigit && !$0.isUppercase } && key.count == 32 && secret.count == 32 && sha256.count == 32

@@ -254,6 +254,10 @@ struct GroupSettings: Codable, Equatable {
     var members: [MemberCard]
     /// The check of the current epoch's key (`GroupEpoch.check`).
     var epochCheck: Data?
+    /// "Show earlier messages to new members": false when an admin turned it off, and then nobody hands a newcomer the
+    /// newest posts from before they joined (`Payload.groupHistory`). Nil is on, and leaves the signed bytes of settings
+    /// made before it as they were. Apps before build 24 can't check a version that says false (they don't know the field).
+    var history: Bool?
     /// Who signed this version, and the signature.
     var signer = Data()
     var signature = Data()
@@ -276,6 +280,9 @@ struct GroupSettings: Codable, Equatable {
         guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: signer) else { return false }
         return key.isValidSignature(signature, for: signable())
     }
+
+    /// Whether newcomers are handed earlier posts (`history`).
+    var showsHistory: Bool { history != false }
 
     func card(_ key: Data) -> MemberCard? { members.first { $0.signingKey == key } }
     func isMember(_ key: Data) -> Bool { card(key) != nil }
@@ -694,28 +701,58 @@ enum GroupSeal {
         Data("pulshade.group.msg.v3".utf8) + bytes(group) + be32(UInt32(truncatingIfNeeded: epoch)) + device + be32(index) + Data(SHA256.hash(data: inner))
     }
 
-    private static func wrap(_ inner: Data, index: UInt32, group: UUID, epoch: GroupEpoch, keys: GroupMemberKeys, device: Data) throws -> Data {
+    private static func wrap(_ inner: Data, index: UInt32, group: UUID, epoch: GroupEpoch, keys: GroupMemberKeys,
+                             device: Data) throws -> (blob: Data, signature: Data) {
         let signature = try keys.signing.signature(for: signed(group: group, epoch: epoch.number, device: device, index: index, inner: inner))
         let body = keys.publicKey + device + be32(index) + signature + inner
-        return try ChaChaPoly.seal(EnvelopeCore.padded(body), using: epoch.outerKey).combined
+        return (try ChaChaPoly.seal(EnvelopeCore.padded(body), using: epoch.outerKey).combined, signature)
     }
 
     /// Seals `payload` as message `chain.index` of `keys`' chain, and moves the chain on.
     static func seal(_ payload: Data, group: UUID, epoch: GroupEpoch, keys: GroupMemberKeys, device: Data,
                      chain: inout SenderChain) throws -> Data {
+        try sealSigned(payload, group: group, epoch: epoch, keys: keys, device: device, chain: &chain).blob
+    }
+
+    /// `seal`, also giving back the post as it was signed (`SignedGroupPost`), to keep for handing to a newcomer.
+    static func sealSigned(_ payload: Data, group: UUID, epoch: GroupEpoch, keys: GroupMemberKeys, device: Data,
+                           chain: inout SenderChain) throws -> (blob: Data, post: SignedGroupPost) {
         guard chain.index < directIndex else { throw Failure.malformed }
         let device = deviceTag(device)
         let (messageKey, next) = chain.step()
         let inner = try ChaChaPoly.seal(payload, using: SymmetricKey(data: messageKey)).combined
-        let blob = try wrap(inner, index: chain.index, group: group, epoch: epoch, keys: keys, device: device)
+        let (blob, signature) = try wrap(inner, index: chain.index, group: group, epoch: epoch, keys: keys, device: device)
+        let post = SignedGroupPost(epoch: epoch.number, sender: keys.publicKey, device: device, index: chain.index,
+                                   signature: signature, inner: inner, messageKey: messageKey)
         chain = next
-        return blob
+        return (blob, post)
+    }
+
+    /// A chain post read from the mailbox, as its sender signed it, with the key that opened it.
+    static func signedPost(_ outer: Outer, epoch: Int, messageKey: Data) -> SignedGroupPost? {
+        guard !outer.isDirect else { return nil }
+        return SignedGroupPost(epoch: epoch, sender: outer.sender, device: outer.device, index: outer.index,
+                               signature: outer.signature, inner: outer.inner, messageKey: messageKey)
+    }
+
+    /// Checks a post handed on by someone else against the key it names as its sender, for this group, and opens it.
+    /// Nil if anything about it doesn't hold: the sender's signature covers the group, the epoch, the device, the
+    /// message number and the sealed post, and the sealed post opens only with the key it was sealed with.
+    static func open(_ post: SignedGroupPost, group: UUID) -> Data? {
+        guard groupNumberRange.contains(post.epoch), post.sender.count == 32, post.device.count == deviceLength,
+              post.index != directIndex, post.signature.count == 64, post.messageKey.count == 32,
+              post.inner.count <= SignedGroupPost.maxInner,
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: post.sender),
+              key.isValidSignature(post.signature, for: signed(group: group, epoch: post.epoch, device: post.device, index: post.index,
+                                                               inner: post.inner)),
+              let box = try? ChaChaPoly.SealedBox(combined: post.inner) else { return nil }
+        return try? ChaChaPoly.open(box, using: SymmetricKey(data: post.messageKey))
     }
 
     /// Seals a direct post (`Payload.groupDirect`, whose items are already sealed one by one): signed, under the outer
     /// layer only.
     static func sealDirect(_ payload: Data, group: UUID, epoch: GroupEpoch, keys: GroupMemberKeys, device: Data) throws -> Data {
-        try wrap(payload, index: directIndex, group: group, epoch: epoch, keys: keys, device: deviceTag(device))
+        try wrap(payload, index: directIndex, group: group, epoch: epoch, keys: keys, device: deviceTag(device)).blob
     }
 
     /// Opens the outer layer and checks the sender's signature. Whether the sender is a member, and opening the inner
@@ -740,6 +777,25 @@ enum GroupSeal {
         guard let box = try? ChaChaPoly.SealedBox(combined: outer.inner) else { return nil }
         return try? ChaChaPoly.open(box, using: SymmetricKey(data: messageKey))
     }
+}
+
+/// One chain post of a group exactly as its sender signed it (`GroupSeal`): the signed fields, the sealed post, and the
+/// key for that one post (`SenderChain.step`), which opens it and nothing else on the chain. A member keeps one with
+/// each post it read or made from build 24 on (`Message.signedPost`), in the vault like the rest, so it can hand the post
+/// to a newcomer as it was said (`Payload.groupHistory`): the newcomer checks it against the sender's key in the group's
+/// settings, so whoever hands it over can leave posts out, but not change or make one up.
+struct SignedGroupPost: Codable, Equatable {
+    var epoch: Int
+    var sender: Data
+    var device: Data
+    var index: UInt32
+    var signature: Data
+    var inner: Data
+    var messageKey: Data
+
+    /// The biggest sealed post kept, or taken from someone handing it on: a few lines with a small picture fit, a post
+    /// with a big photo inside (only when its upload failed) is not kept, and isn't handed on.
+    static let maxInner = 64 * 1024
 }
 
 /// What a member keeps to read others in one group: each sender device's chain where it has got to, and keys for

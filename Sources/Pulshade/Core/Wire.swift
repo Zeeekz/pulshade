@@ -73,11 +73,22 @@ struct WireMessage: Codable, Equatable {
     var mediaFollows: Attachment.Kind? = nil
 }
 
-/// One earlier post of a channel, handed to a newcomer by the staff member who let them in (`Payload.channelHistory`).
+/// One earlier post of a channel, as apps before build 24 handed it to a newcomer (`Payload.channelHistory`), on the
+/// word of the staff member who let them in. No longer taken: it could be made up.
 struct ChannelHistoryPost: Codable, Equatable {
     /// The staff member who posted it, by their group key in the channel.
     var author: Data
     var wire: WireMessage
+}
+
+/// One earlier post of a group or channel, handed to a newcomer by the admin who let them in (`Payload.groupHistory`):
+/// the post as its author signed it in the group's mailbox, so the newcomer checks it against the author's key.
+struct SignedHistoryPost: Codable, Equatable {
+    /// A `Payload.message`, sealed and signed by its author.
+    var post: SignedGroupPost
+    /// When its photo, voice note or video followed on its own: the author's signed `Payload.clipBlob` for it. The
+    /// newcomer takes the media the admin sends afterwards only if its hash is the one in here.
+    var media: SignedGroupPost?
 }
 
 enum ChannelHistory {
@@ -93,6 +104,8 @@ enum ChannelHistory {
     /// and small previews only, so throwaway accounts on a channel code can't make a staff phone upload the same media
     /// over and over.
     static let withMediaPerHour = 10
+    /// Past that: the posts whose sealed form is no bigger than this (words, a tiny preview), and no media after.
+    static let wordsOnlyBytes = 16 * 1024
 }
 
 /// As a follower just let into a channel: what the staff member who let them in may still hand over.
@@ -103,6 +116,9 @@ struct ChannelHistoryWindow: Codable, Equatable {
     var taken: Int = 0
     /// The posts that came this way: the only ones whose media the inviter may fill in.
     var ids: [UUID] = []
+    /// The SHA-256 each of those posts' photo, voice note or video must have (by post id), from its author's signed
+    /// `clipBlob`: media that doesn't match isn't taken, from the inviter or anyone else. Nil from before build 24.
+    var media: [String: Data]?
 }
 
 /// What a message says about the video that follows it.
@@ -297,6 +313,11 @@ enum Payload: Codable, Equatable {
     /// only from the staff member it follows the channel through, and only posts that name a staff author. Big photos,
     /// voice notes and videos follow as `clipBlob`. Apps from before ignore it.
     case channelHistory(group: UUID, posts: [ChannelHistoryPost])
+    /// The same from build 24 on, for a group or a channel: each earlier post as its author signed it in the mailbox
+    /// (`SignedHistoryPost`), checked by the newcomer against the author's key; anything that doesn't check is dropped.
+    /// The old `channelHistory`, which rested on the inviter's word alone, is no longer taken. Only sent to apps that say
+    /// they read it (`Envelope.readsMore` bit 1), and only while the group's settings allow it (`GroupSettings.history`).
+    case groupHistory(group: UUID, posts: [SignedHistoryPost])
     /// The sender logged out of the device this came from: stop sending to it.
     case deviceRemoved
     /// The sender unlinked these devices of theirs (ids as this account knows them), said by one of their devices still

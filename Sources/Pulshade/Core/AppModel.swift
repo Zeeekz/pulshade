@@ -2567,6 +2567,9 @@ final class AppModel {
             return
         }
         for c in data.conversations.indices {
+            // In a group that shares one mailbox the message keeps the group's own copy, which everyone else reads: one
+            // sent again to one person (a newcomer's earlier posts, say) neither replaces it nor erases it.
+            if data.conversations[c].shared != nil { continue }
             if let m = data.conversations[c].messages.lastIndex(where: { $0.id == id && $0.isMine }) {
                 // An earlier upload of this video (sent again because someone asked) is erased now, so no copy is left
                 // that a later delete wouldn't know about.
@@ -2897,15 +2900,10 @@ final class AppModel {
             let message = data.conversations[at.convo].messages[at.message]
             let theirs = message.sender == author
             let mine = message.isMine && contact(author, in: persona)?.isSelf == true
-            // In a channel, the staff member this follower follows it through hands over the media of earlier posts.
-            let shared = data.conversations[at.convo].shared
-            let inviter = !message.isMine && (shared?.settings.kind == .channel || shared?.settings.kind == .group)
-                && shared?.ownerAccount == author
-                && shared?.historyWindow.map { w in
-                    w.ids.contains(id) && Date().timeIntervalSince(w.opened) < ChannelHistory.mediaWindow
-                        && shared?.settings.isAdmin(w.inviter) == true
-                } == true
-            guard theirs || mine || inviter, data.conversations[at.convo].persona == persona, fillMessage(at, with: clip) else { return false }
+            // An earlier post handed to this newcomer: the admin who let them in fills in its media, but only with what its
+            // author's signed pointer names (`historyMedia`).
+            guard historyMedia(at, clip, from: author) ?? (theirs || mine), data.conversations[at.convo].persona == persona,
+                  fillMessage(at, with: clip) else { return false }
             data.clipParts[key.stored] = nil
             clipActivity[key] = nil
             clipAsks[key] = nil
@@ -4450,8 +4448,9 @@ final class AppModel {
             let message = data.conversations[at.convo].messages[at.message]
             let theirs = message.sender == pending.author
             let mine = message.isMine && contact(pending.author, in: pending.persona)?.isSelf == true
-            guard Self.isPending(message), theirs || mine, data.conversations[at.convo].persona == pending.persona else { return }
+            guard Self.isPending(message), data.conversations[at.convo].persona == pending.persona else { return }
             let joined = (0..<pending.of).reduce(into: Data()) { $0.append(pending.parts[$1] ?? Data()) }
+            guard historyMedia(at, joined, from: pending.author) ?? (theirs || mine) else { return }
             data.clipParts[key.stored] = nil
             clipActivity[key] = nil
             clipAsks[key] = nil
@@ -9162,6 +9161,9 @@ final class AppModel {
         if (data.contacts[i].devices[d].readsGifts == true) != opened.readsGifts {
             data.contacts[i].devices[d].readsGifts = opened.readsGifts ? true : nil
         }
+        if (data.contacts[i].devices[d].readsSignedHistory == true) != opened.readsSignedHistory {
+            data.contacts[i].devices[d].readsSignedHistory = opened.readsSignedHistory ? true : nil
+        }
         // Said on everything it sends, so a device that updates is let in again by its next envelope. A ratchet message in an
         // older header form is behind whatever its envelope says, so it never lets the device back in.
         var behind = !opened.readsPostQuantumRatchet
@@ -9250,9 +9252,13 @@ final class AppModel {
             acceptGroupInvite(invite, from: sender)
         case let .groupJoin(group, card):
             acceptGroupJoin(group, card: card, from: sender)
-        case let .channelHistory(group, posts):
+        case .channelHistory:
+            // Earlier posts on the inviter's word alone, from apps before build 24: no longer taken, since they could be
+            // made up. Only posts their authors signed are (`groupHistory`).
+            break
+        case let .groupHistory(group, posts):
             guard !sender.isSelf else { break }
-            takeChannelHistory(group, posts: posts, from: sender)
+            takeGroupHistory(group, posts: posts, from: sender)
         case let .channelLeave(group):
             // From a follower, over the chat they were invited in; who they are comes from this chat's session.
             guard !sender.isSelf else { break }
@@ -11966,9 +11972,67 @@ extension AppModel {
 
     // MARK: A channel's or group's earlier posts, for a newcomer
 
+    /// Keeps a group post as its author signed it with the message it became (`Message.signedPost`), or the author's signed
+    /// pointer to its photo, voice note or video with the message it is for (`signedMedia`), so it can be handed to a
+    /// newcomer as it was said. Only posts that may be handed on (not disappearing, not marked not to be forwarded), small
+    /// enough, by the message's own sender, and only on the newest posts (`ChannelHistory.maxPosts`): older ones let theirs go.
+    private func keepSigned(_ signed: SignedGroupPost, of payload: Payload, from author: String, at i: Int) {
+        guard data.conversations.indices.contains(i), data.conversations[i].shared != nil,
+              signed.inner.count <= SignedGroupPost.maxInner else { return }
+        let id: UUID
+        let isMedia: Bool
+        switch payload {
+        case let .message(wire):
+            guard wire.expiresIn == nil, wire.noForward != true else { return }
+            (id, isMedia) = (wire.id, false)
+        case let .clipBlob(clipID, _):
+            (id, isMedia) = (clipID, true)
+        default:
+            return
+        }
+        // Nothing kept while the group doesn't hand earlier posts on: turning it on again hands on only what was said after.
+        guard data.conversations[i].shared?.settings.showsHistory == true,
+              let m = data.conversations[i].messages.lastIndex(where: { $0.id == id }) else { return }
+        let message = data.conversations[i].messages[m]
+        guard message.sender == author, !message.isSystem, message.expiresAt == nil, message.noForward != true else { return }
+        // Only the first copy: the one the message here was made from. A later post under the same id (a copy posted
+        // again, or other words its author slipped in under it) doesn't replace what newcomers would be shown.
+        if isMedia {
+            // Only with the post it is for, and only from the same key.
+            guard message.signedMedia == nil, let post = message.signedPost, post.sender == signed.sender else { return }
+            data.conversations[i].messages[m].signedMedia = signed
+        } else {
+            guard message.signedPost == nil else { return }
+            data.conversations[i].messages[m].signedPost = signed
+        }
+        let messages = data.conversations[i].messages
+        let holding = messages.indices.filter { messages[$0].signedPost != nil || messages[$0].signedMedia != nil }
+        for j in holding.dropLast(ChannelHistory.maxPosts) {
+            data.conversations[i].messages[j].signedPost = nil
+            data.conversations[i].messages[j].signedMedia = nil
+        }
+    }
+
+    /// Whether every device of a contact takes earlier posts as their authors signed them.
+    private func readsSignedHistory(_ contact: Contact) -> Bool {
+        !contact.devices.isEmpty && contact.devices.allSatisfy { $0.readsSignedHistory == true }
+    }
+
+    /// An admin turning "Show earlier messages to new members" on or off, in the group's signed settings.
+    func setShowsHistory(_ id: Conversation.ID, _ on: Bool) {
+        guard let i = index(of: id), let shared = data.conversations[i].shared, !shared.gone, !data.conversations[i].isOldFormat,
+              data.conversations[i].amAdmin else { return }
+        var next = shared.settings
+        next.history = on ? nil : false
+        guard next != shared.settings else { return }
+        if !publishSettings(next, at: i) { applySharedSettings(at: i) }
+    }
+
     /// Hands someone this device just let in the newest posts (`ChannelHistory.maxPosts`) of a channel (the staff's) or a
-    /// group (any member's who is still in it), over their 1:1 chat, each naming who posted it by their group key. Big photos and voice notes, and videos, follow from the relay.
-    /// Done a post at a time, letting the screen draw in between: a busy channel's media is read and sealed a piece at once.
+    /// group (any member's who is still in it), over their 1:1 chat, each as its author signed it in the mailbox
+    /// (`SignedHistoryPost`). Only posts kept that way go (none from before build 24), only to an app that checks them, and
+    /// only while the settings allow it. Big photos and voice notes, and videos, follow from the relay, named by their
+    /// author's signed pointer. Done a post at a time, letting the screen draw in between.
     private func sendChannelHistory(to follower: Contact, at i: Int) {
         let id = data.conversations[i].id
         Task { @MainActor [weak self] in await self?.sendChannelHistory(to: follower, id: id) }
@@ -11979,102 +12043,144 @@ extension AppModel {
         let convo = data.conversations[i]
         let kind = convo.shared?.settings.kind
         guard let shared = convo.shared, kind == .channel || kind == .group, !shared.gone, !follower.isSelf,
+              shared.settings.showsHistory, readsSignedHistory(follower),
               let keys = memberKeys(convo.persona, group: convo.wireID), shared.settings.isAdmin(keys.publicKey) else { return }
+        let gid = convo.wireID
         let now = Date()
-        // In a channel only the staff's. Never a disappearing message (it was said for the people there at the time) or
-        // one its author marked not to be passed on.
+        // Only posts kept as their authors signed them, by someone still in it under that key (in a channel, the staff).
+        // Never a disappearing message (it was said for the people there at the time) or one its author marked not to be
+        // passed on.
         let earlier = convo.messages.filter { m in
-            !m.isSystem && m.mediaDropped != true && m.expiresAt == nil && m.noForward != true
-                && (m.isMine || shared.settings.members.contains { member in
-                    member.fingerprint == m.sender && (kind == .group || shared.settings.isAdmin(member.signingKey))
-                })
+            guard !m.isSystem, m.mediaDropped != true, m.expiresAt == nil, m.noForward != true, let signed = m.signedPost else { return false }
+            let author = m.isMine ? keys.publicKey : shared.settings.members.first { $0.fingerprint == m.sender }?.signingKey
+            return author == signed.sender && (kind == .group ? shared.settings.isMember(signed.sender) : shared.settings.isAdmin(signed.sender))
         }.suffix(ChannelHistory.maxPosts)
         guard !earlier.isEmpty else { return }
         let hour = (historyWithMedia[convo.id] ?? []).filter { now.timeIntervalSince($0) < 3600 }
         let withMedia = hour.count < ChannelHistory.withMediaPerHour
         historyWithMedia[convo.id] = withMedia ? hour + [now] : hour
-        var posts: [ChannelHistoryPost] = []
+        var posts: [(id: UUID, item: SignedHistoryPost)] = []
         var media: [(bytes: Data, id: UUID, kind: Attachment.Kind)] = []
         for m in earlier {
             await Task.yield()
-            let author = m.isMine ? keys.publicKey : shared.settings.members.first { $0.fingerprint == m.sender }?.signingKey
-            guard let author else { continue }
-            var wire = wireForResend(m, in: convo)
-            wire.expiresIn = nil
-            // A quote carries the quoted words and picture only when the quoted message is handed over too: otherwise it
-            // could pass on words of someone no longer here, or of a message that's gone.
-            if let quoted = wire.reply, !earlier.contains(where: { $0.id == quoted.id }) {
-                wire.reply?.snippet = ""
-                wire.reply?.picture = nil
+            guard let signed = m.signedPost else { continue }
+            guard withMedia else {
+                // Words and small previews only.
+                if signed.inner.count <= ChannelHistory.wordsOnlyBytes { posts.append((m.id, SignedHistoryPost(post: signed))) }
+                continue
             }
-            if !withMedia {
-                // Words and a small preview only.
-                wire.image = imageData(for: m).flatMap { Self.thumbnail($0, side: 48) }
-                wire.voice = nil
-                guard !wire.text.isEmpty || wire.image != nil || wire.attachment != nil else { continue }
-            } else if m.isVideo {
-                guard let clip = videoData(for: m), !clip.isEmpty else { continue }
-                wire.image = imageData(for: m)
-                wire.clip = ClipInfo(seconds: m.clipSeconds ?? 0)
-                media.append((clip, m.id, .video))
-            } else {
-                wire.image = imageData(for: m)
-                if let audio = voiceAudio(for: m), wire.voice != nil { wire.voice?.audio = audio }
-                if let light = lightened(wire), readsMediaBlobs(follower) {
-                    wire = light.wire
-                    media.append((light.bytes, m.id, light.kind))
+            var item = SignedHistoryPost(post: signed)
+            // The media that followed on its own goes again only if it is still what the author's pointer names.
+            if let pointer = m.signedMedia, pointer.sender == signed.sender, let plain = GroupSeal.open(pointer, group: gid),
+               case let .clipBlob(clipID, a)? = try? Payload.fromWire(plain), clipID == m.id {
+                let bytes: Data? = switch a.kind {
+                case .video: videoData(for: m)
+                case .photo: imageData(for: m)
+                case .voice: voiceAudio(for: m)
+                case .file: nil
+                }
+                if let bytes, !bytes.isEmpty, Data(SHA256.hash(data: bytes)) == a.sha256 {
+                    item.media = pointer
+                    media.append((bytes, m.id, a.kind))
                 }
             }
-            posts.append(ChannelHistoryPost(author: author, wire: wire))
+            posts.append((m.id, item))
         }
-        let gid = convo.wireID
-        var batch: [ChannelHistoryPost] = []
+        var batch: [SignedHistoryPost] = []
+        var sent: Set<UUID> = []
         var bytes = 0
         func flush() {
             guard !batch.isEmpty else { return }
-            enqueue(.channelHistory(group: gid, posts: batch), to: follower)
+            enqueue(.groupHistory(group: gid, posts: batch), to: follower)
             batch = []
             bytes = 0
         }
-        for post in posts {
+        for (postID, post) in posts {
             await Task.yield()
             let size = (try? JSONEncoder.pulshade.encode(post).count) ?? Int.max
             guard size <= ChannelHistory.bytesPerMessage else { continue }
             if batch.count >= ChannelHistory.perMessage || bytes + size > ChannelHistory.bytesPerMessage { flush() }
             batch.append(post)
+            sent.insert(postID)
             bytes += size
         }
         flush()
-        for item in media where posts.contains(where: { $0.wire.id == item.id }) {
+        for item in media where sent.contains(item.id) {
             deliverClip(item.bytes, id: item.id, to: follower, known: nil, kind: item.kind)
         }
     }
 
-    /// A channel's earlier posts, from the staff member this account follows it through: each put in its place, quietly,
-    /// if a staff member is named as its author and it isn't here already.
-    private func takeChannelHistory(_ group: UUID, posts: [ChannelHistoryPost], from sender: Contact) {
-        // Only once, just after joining, from an inviter who is still staff, and only posts from before this account came in
-        // (so a copy of a post made since can't get in ahead of the real one).
+    /// Earlier posts of a group or channel, from the admin this account came in through: each checked against the key of
+    /// the author it names, who must be in it (in a channel, staff), and put in its place, quietly, if it isn't here
+    /// already. Anything that doesn't check is dropped, so the admin can leave posts out but not change or make one up.
+    private func takeGroupHistory(_ group: UUID, posts: [SignedHistoryPost], from sender: Contact) {
+        // Only once, just after joining, from an inviter who is still an admin, while the settings allow it, and only posts
+        // from before this account came in (so a copy of a post made since can't get in ahead of the real one).
         guard let i = groupIndex(group, persona: sender.persona), let shared = data.conversations[i].shared,
               shared.settings.kind == .channel || shared.settings.kind == .group, !shared.gone, shared.ownerAccount == sender.fingerprint,
-              var window = shared.historyWindow, Date().timeIntervalSince(window.opened) < ChannelHistory.window,
+              shared.settings.showsHistory, var window = shared.historyWindow, Date().timeIntervalSince(window.opened) < ChannelHistory.window,
               shared.settings.isAdmin(window.inviter), window.taken < ChannelHistory.maxPosts else { return }
         let gid = data.conversations[i].wireID
         let persona = data.conversations[i].persona
         let kind = shared.settings.kind
-        for post in posts.prefix(ChannelHistory.perMessage) where post.wire.conversation == gid && post.wire.kind == kind {
-            // In a channel only the staff post; in a group, anyone still in it.
-            let mayPost = kind == .group ? shared.settings.isMember(post.author) : shared.settings.isAdmin(post.author)
-            guard window.taken < ChannelHistory.maxPosts, RelayClock.local(post.wire.date) < window.opened,
-                  mayPost, let author = contact(Identity.fingerprint(of: post.author), in: persona),
-                  data.conversations[i].messages.contains(where: { $0.id == post.wire.id }) == false else { continue }
-            deliver(post.wire, from: author, history: true)
-            guard data.conversations[i].messages.contains(where: { $0.id == post.wire.id }) else { continue }
+        // Each checked and opened first, so a quote is kept when what it quotes comes in the same hand-over.
+        var opened: [(wire: WireMessage, item: SignedHistoryPost)] = []
+        for item in posts.prefix(ChannelHistory.perMessage) {
+            let author = item.post.sender
+            let mayPost = kind == .group ? shared.settings.isMember(author) : shared.settings.isAdmin(author)
+            guard mayPost, item.post.epoch <= shared.settings.epoch, let plain = GroupSeal.open(item.post, group: gid),
+                  case let .message(wire)? = try? Payload.fromWire(plain), wire.conversation == gid, wire.kind == kind,
+                  wire.expiresIn == nil, wire.noForward != true, RelayClock.local(wire.date) < window.opened else { continue }
+            opened.append((wire, item))
+        }
+        let handed = Set(opened.map(\.wire.id))
+        for (signedWire, item) in opened {
+            guard window.taken < ChannelHistory.maxPosts, let author = contact(Identity.fingerprint(of: item.post.sender), in: persona),
+                  !data.conversations[i].messages.contains(where: { $0.id == signedWire.id }) else { continue }
+            var wire = signedWire
+            // A quote carries the quoted words and picture only when the quoted post is here too: otherwise it could pass on
+            // words of someone no longer here, or of a post that's gone.
+            if let quoted = wire.reply, !handed.contains(quoted.id), !data.conversations[i].messages.contains(where: { $0.id == quoted.id }) {
+                wire.reply?.snippet = ""
+                wire.reply?.picture = nil
+            }
+            // Its media, when that follows on its own: only what the author's signed pointer names, by hash. Written down
+            // before the post goes in, so nothing already waiting for it fills it unchecked.
+            var pointer: (post: SignedGroupPost, clip: Attachment)?
+            if let candidate = item.media, candidate.sender == item.post.sender, let plain = GroupSeal.open(candidate, group: gid),
+               case let .clipBlob(clipID, a)? = try? Payload.fromWire(plain), clipID == wire.id, a.sha256.count == 32 {
+                pointer = (candidate, a)
+            }
+            let before = window
+            window.ids.append(wire.id)
+            if let pointer { window.media = (window.media ?? [:]).merging([wire.id.uuidString: pointer.clip.sha256]) { _, new in new } }
+            data.conversations[i].shared?.historyWindow = window
+            deliver(wire, from: author, history: true)
+            guard data.conversations[i].messages.contains(where: { $0.id == wire.id }) else {
+                window = before
+                data.conversations[i].shared?.historyWindow = window
+                continue
+            }
             window.taken += 1
-            window.ids.append(post.wire.id)
+            data.conversations[i].shared?.historyWindow = window
+            // Kept as it was signed, so this account can hand it on in turn if it becomes an admin.
+            keepSigned(item.post, of: .message(signedWire), from: author.fingerprint, at: i)
+            if let pointer { keepSigned(pointer.post, of: .clipBlob(id: wire.id, clip: pointer.clip), from: author.fingerprint, at: i) }
         }
         data.conversations[i].shared?.historyWindow = window
         save()
+    }
+
+    /// For a post that came among a newcomer's earlier posts: whether `bytes` from `author` may fill its photo, voice note
+    /// or video. Only media whose hash the author's signed pointer names, from the inviter within a day of joining, or
+    /// from the author. Nil for a post that didn't come that way.
+    private func historyMedia(_ at: (convo: Int, message: Int), _ bytes: Data, from author: String) -> Bool? {
+        let message = data.conversations[at.convo].messages[at.message]
+        guard let shared = data.conversations[at.convo].shared, let w = shared.historyWindow, w.ids.contains(message.id) else { return nil }
+        guard let want = w.media?[message.id.uuidString], Data(SHA256.hash(data: bytes)) == want else { return false }
+        let inviter = shared.ownerAccount == author && Date().timeIntervalSince(w.opened) < ChannelHistory.mediaWindow
+            && shared.settings.isAdmin(w.inviter)
+        return inviter || message.sender == author
     }
 
     // MARK: A follower leaving, or asking for a key it missed
@@ -12410,6 +12516,13 @@ extension AppModel {
         data.conversations[i].mods = s.mods.map(fp)
         data.conversations[i].postPolicy = s.postPolicy
         data.conversations[i].version = s.version
+        // Earlier posts turned off: what was kept to hand on, and the keys that open it, go.
+        if !s.showsHistory, data.conversations[i].messages.contains(where: { $0.signedPost != nil || $0.signedMedia != nil }) {
+            for m in data.conversations[i].messages.indices {
+                data.conversations[i].messages[m].signedPost = nil
+                data.conversations[i].messages[m].signedMedia = nil
+            }
+        }
         if data.conversations[i].disappearAfter != s.disappearAfter { applyTimer(s.disappearAfter, at: i) }
         if shared.joining, s.isMember(mine) {
             data.conversations[i].shared?.joining = false
@@ -12738,7 +12851,8 @@ extension AppModel {
         var chain = shared.chains[n] ?? .fresh()
         let before = chain
         guard let plain = try? payload.wire(framed: false),
-              let blob = try? GroupSeal.seal(plain, group: data.conversations[i].wireID, epoch: epoch, keys: keys, device: tag, chain: &chain) else { return }
+              let (blob, signed) = try? GroupSeal.sealSigned(plain, group: data.conversations[i].wireID, epoch: epoch, keys: keys,
+                                                             device: tag, chain: &chain) else { return }
         shared.chains[n] = chain
         // Where the chain was now, every hour or so, so the start kept can move on past what is three days old.
         var marks = shared.chainMarks?[n] ?? []
@@ -12747,6 +12861,7 @@ extension AppModel {
             if marks.count > ChainMark.max { marks.removeFirst(marks.count - ChainMark.max) }
             shared.chainMarks = (shared.chainMarks ?? [:]).merging([n: marks]) { _, new in new }
         }
+        keepSigned(signed, of: payload, from: "me", at: i)
         if first {
             shared.chainStarts = (shared.chainStarts ?? [:]).merging([n: before]) { _, new in new }
             data.conversations[i].shared = shared
@@ -12826,7 +12941,7 @@ extension AppModel {
             if let m = self.data.conversations[i].messages.lastIndex(where: { $0.id == id && $0.isMine }) {
                 self.data.conversations[i].messages[m].attachment = prepared.attachment
             }
-            self.post(.clipBlob(id: id, clip: prepared.attachment), at: i)
+            self.post(.clipBlob(id: id, clip: prepared.attachment.withoutEraseSecret), at: i)
             self.save()
         }
     }
@@ -12851,7 +12966,7 @@ extension AppModel {
                     self.data.conversations[i].messages[m].attachment = prepared.attachment
                 }
                 self.post(.message(light.wire), at: i, message: message)
-                self.post(.clipBlob(id: message, clip: prepared.attachment), at: i)
+                self.post(.clipBlob(id: message, clip: prepared.attachment.withoutEraseSecret), at: i)
             } else {
                 self.post(.message(full), at: i, message: message)
             }
@@ -13410,6 +13525,7 @@ extension AppModel {
         case let .message(wire):
             guard !ours, wire.conversation == gid, let sender = contact(fp, in: persona) else { return }
             deliver(wire, from: sender)
+            if let signed = GroupSeal.signedPost(outer, epoch: number, messageKey: messageKey) { keepSigned(signed, of: payload, from: fp, at: i) }
         case let .typing(conversation):
             // Group mail stays for days: typing read long after it was posted (coming back to a group) means nothing.
             guard !ours, conversation == gid, Self.isFreshSignal(deposited: mail.deposited) else { return }
@@ -13417,6 +13533,9 @@ extension AppModel {
         case .reaction, .unsend, .clipBlob:
             guard !ours else { return }
             handle(payload, from: fp, persona: persona, device: outer.device)
+            if case .clipBlob = payload, let signed = GroupSeal.signedPost(outer, epoch: number, messageKey: messageKey) {
+                keepSigned(signed, of: payload, from: fp, at: i)
+            }
         default:
             // Nothing else is said in a group's mailbox.
             break

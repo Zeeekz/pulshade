@@ -132,6 +132,9 @@ struct DeviceLink: Codable {
     var readsChannels: Bool?
     /// Their app shows gifts of collectibles and opens them. Nil for an app from before, which is never sent one.
     var readsGifts: Bool?
+    /// Their app takes a newcomer's earlier group posts as their authors signed them (`Payload.groupHistory`). Nil for an
+    /// app from before, which is sent none.
+    var readsSignedHistory: Bool?
     /// Their app is from before the sparse post-quantum ratchet (bit 7 of what it can read; its messages say so too),
     /// so nothing is sent to it and nothing of its is read, until it updates. Nil: it isn't known to be.
     var needsUpdate: Bool?
@@ -713,6 +716,12 @@ struct Message: Codable, Identifiable, Equatable {
     /// A collectible given in this chat, shown as a card (`GiftCard`). The token that opens it is kept apart, in
     /// `AppData.gifts`.
     var gift: GiftCard? = nil
+    /// In a group or channel: this post as its author signed it in the mailbox, and their signed pointer to its photo,
+    /// voice note or video when that followed on its own (`SignedGroupPost`). Kept for the newest posts only
+    /// (`ChannelHistory.maxPosts`), to hand a newcomer posts they can check (`Payload.groupHistory`). Nil on posts from
+    /// before build 24, which are never handed on.
+    var signedPost: SignedGroupPost? = nil
+    var signedMedia: SignedGroupPost? = nil
 
     var isVideo: Bool { video != nil || videoFile != nil }
     /// Whether this message @-mentions you.
@@ -761,6 +770,8 @@ struct Message: Codable, Identifiable, Equatable {
         mediaDropped = try? c.decodeIfPresent(Bool.self, forKey: .mediaDropped)
         mediaGone = try? c.decodeIfPresent(Bool.self, forKey: .mediaGone)
         gift = try? c.decodeIfPresent(GiftCard.self, forKey: .gift)
+        signedPost = try? c.decodeIfPresent(SignedGroupPost.self, forKey: .signedPost)
+        signedMedia = try? c.decodeIfPresent(SignedGroupPost.self, forKey: .signedMedia)
     }
 }
 
@@ -1683,6 +1694,9 @@ struct AppData: Codable {
     /// counted per day (`autoJoins`), and whether an invite's link left the app (`OpenInvite.sentOut`). Also in 31, before
     /// it shipped: a group's members waiting to be taken out after leaving (`SharedGroup.leaving`) and where this device's
     /// own chains were (`SharedGroup.chainMarks`), both optional.
+    /// Also in 31: group posts kept as their authors signed them (`Message.signedPost`, `signedMedia`), the media hashes a
+    /// newcomer's earlier posts must match (`ChannelHistoryWindow.media`), whether a group shows newcomers earlier posts
+    /// (`GroupSettings.history`), and whether a device takes signed earlier posts (`DeviceLink.readsSignedHistory`).
     static let currentFormat = 31
     var profile = Profile()
     var contacts: [Contact] = []

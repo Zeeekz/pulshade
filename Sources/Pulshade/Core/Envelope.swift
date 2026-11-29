@@ -29,7 +29,9 @@ enum Envelope {
     /// A second byte of the same, said beside the first (`EnvelopeCore.Inner.more`) now that its eight bits are used.
     /// Bit 0: it shows gifts of collectibles (`Payload.gift`) and opens them. Builds before 24 say nothing here, and are
     /// never sent one: they would drop it unread, and the collectible would wait for nobody.
-    static let readsMore: UInt8 = 1
+    /// Bit 1: it takes a newcomer's earlier posts as their authors signed them (`Payload.groupHistory`). Builds before 24
+    /// are sent none.
+    static let readsMore: UInt8 = 3
 
     /// Opened envelope: the payload, who sent it, from which of their devices, and when.
     struct Opened {
@@ -59,6 +61,7 @@ enum Envelope {
         var readsMediaBlobs: Bool { caps & 32 == 32 }
         var readsChannels: Bool { caps & 64 == 64 }
         var readsGifts: Bool { more & 1 == 1 }
+        var readsSignedHistory: Bool { more & 2 == 2 }
         /// Its chats speak this build's ratchet. A build that leaves the version out, or says an older one, has to update.
         var readsPostQuantumRatchet: Bool { caps & 128 == 128 && ratchet >= RatchetHeader.version }
         /// Seals to and opens post-quantum envelopes (identity keys with an ML-KEM key and an ML-DSA key).

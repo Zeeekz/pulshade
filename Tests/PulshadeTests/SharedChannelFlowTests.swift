@@ -104,6 +104,8 @@ struct SharedChannelFlowTests {
         alice.send("second drop", in: channel.id)
         await until([alice, bob], seconds: 30) { bob.conversation(channel.id)?.messages.last?.text == "second drop" }
 
+        let groupCopy = alice.conversation(channel.id)?.messages.first { $0.text == "sunset" }?.attachment?.id
+        #expect(groupCopy != nil)
         #expect(alice.addMembers(channel.id, [caraFP]).isEmpty)
         await until([alice, cara], seconds: 30) {
             let posts = cara.conversation(channel.id)?.messages.filter { !$0.isSystem } ?? []
@@ -114,14 +116,21 @@ struct SharedChannelFlowTests {
         #expect(cara.imageData(for: posts[1]) == photo, "the photo came too")
         #expect(cara.conversation(channel.id)?.unread == 0, "nothing counted as unread")
 
-        // "History" dated after Cara came in isn't taken: a copy of a later post can't get in ahead of the real one.
+        // Each came as Alice signed it in the mailbox, and Cara keeps it that way too.
+        #expect(posts.allSatisfy { $0.signedPost != nil })
+        #expect(posts[1].signedMedia != nil, "with the signed pointer the photo was checked against")
+        // Sending the photo again to Cara left the group's own copy, which Bob reads, where it was.
+        #expect(alice.conversation(channel.id)?.messages.first { $0.text == "sunset" }?.attachment?.id == groupCopy)
+        #expect(!alice.data.blobWipes.contains { $0.id == groupCopy })
+
+        // Posts on the staff member's word alone, the way older apps handed them over, aren't taken, even dated before.
         let caraOnAlice = try #require(alice.contact(caraFP, in: nil))
         let me = try #require(alice.memberKeys(nil, group: channel.id)).publicKey
-        let late = WireMessage(id: UUID(), conversation: channel.id, kind: .channel, text: "planted", image: nil, voice: nil,
-                               date: RelayClock.relay(Date()), expiresIn: nil, reply: nil, preview: nil)
-        alice.sendForTests(.channelHistory(group: channel.id, posts: [ChannelHistoryPost(author: me, wire: late)]), to: caraOnAlice)
+        let early = WireMessage(id: UUID(), conversation: channel.id, kind: .channel, text: "planted", image: nil, voice: nil,
+                                date: RelayClock.relay(Date().addingTimeInterval(-600)), expiresIn: nil, reply: nil, preview: nil)
+        alice.sendForTests(.channelHistory(group: channel.id, posts: [ChannelHistoryPost(author: me, wire: early)]), to: caraOnAlice)
         await settle(alice, cara)
-        #expect(cara.conversation(channel.id)?.messages.contains { $0.text == "planted" } == false, "nothing from after joining")
+        #expect(cara.conversation(channel.id)?.messages.contains { $0.text == "planted" } == false, "nothing unsigned")
 
         alice.send("third drop", in: channel.id)
         await until([alice, cara], seconds: 30) { cara.conversation(channel.id)?.messages.last?.text == "third drop" }

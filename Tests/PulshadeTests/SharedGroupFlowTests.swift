@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import CryptoKit
 @testable import Pulshade
 
 /// Groups that share one mailbox, end to end through a real relay (see scripts/test.sh): making one, joining,
@@ -383,19 +384,40 @@ struct SharedGroupFlowTests {
         #expect(earlier.map { cara.displayName($0.sender) } == ["Bob", "Alice"])
         #expect(cara.conversation(group.id)?.unread == 0)
 
-        // "History" from someone who isn't in the group, or dated after she came in, isn't taken.
+        // Alice can't put words in Bob's mouth: a post she made up and signed herself with his key on it, or Bob's real post
+        // with other words in it, doesn't check against his key. Nor does anything on her word alone, the way older apps
+        // handed earlier posts over, nor a post of her own dated after Cara came in, nor one by someone not in the group.
         let caraOnAlice = try #require(alice.contact(caraFP, in: nil))
-        let aliceKey = try #require(alice.memberKeys(nil, group: group.id)).publicKey
-        let stranger = GroupMemberKeys(seed: Data.random(32), group: group.id).publicKey
-        func post(_ text: String, _ date: Date, by author: Data) -> ChannelHistoryPost {
-            ChannelHistoryPost(author: author, wire: WireMessage(id: UUID(), conversation: group.id, kind: .group, text: text, image: nil,
-                                                                 voice: nil, date: RelayClock.relay(date), expiresIn: nil, reply: nil, preview: nil))
+        let aliceKeys = try #require(alice.memberKeys(nil, group: group.id))
+        let bobKey = try #require(bob.memberKeys(nil, group: group.id)).publicKey
+        let stranger = GroupMemberKeys(seed: Data.random(32), group: group.id)
+        let current = try #require(alice.conversation(group.id)?.shared?.current)
+        func wire(_ text: String, _ date: Date) -> WireMessage {
+            WireMessage(id: UUID(), conversation: group.id, kind: .group, text: text, image: nil,
+                        voice: nil, date: RelayClock.relay(date), expiresIn: nil, reply: nil, preview: nil)
         }
-        alice.sendForTests(.channelHistory(group: group.id, posts: [post("planted later", Date(), by: aliceKey),
-                                                                     post("not a member", Date().addingTimeInterval(-3600), by: stranger)]),
+        func signed(_ text: String, _ date: Date, by keys: GroupMemberKeys) throws -> SignedGroupPost {
+            var chain = SenderChain.fresh()
+            return try GroupSeal.sealSigned(try Payload.message(wire(text, date)).wire(framed: false), group: group.id, epoch: current,
+                                            keys: keys, device: Data.random(8), chain: &chain).post
+        }
+        let hourAgo = Date().addingTimeInterval(-3600)
+        var claimed = try signed("bob says so", hourAgo, by: aliceKeys)
+        claimed.sender = bobKey
+        let bobsReal = try #require(alice.conversation(group.id)?.messages.first { $0.text == "before cara" }?.signedPost)
+        var reworded = bobsReal
+        reworded.inner = try ChaChaPoly.seal(try Payload.message(wire("bob never said this", hourAgo)).wire(framed: false),
+                                             using: SymmetricKey(data: bobsReal.messageKey)).combined
+        alice.sendForTests(.groupHistory(group: group.id, posts: [
+            SignedHistoryPost(post: claimed), SignedHistoryPost(post: reworded),
+            SignedHistoryPost(post: try signed("planted later", Date(), by: aliceKeys)),
+            SignedHistoryPost(post: try signed("not a member", hourAgo, by: stranger)),
+        ]), to: caraOnAlice)
+        alice.sendForTests(.channelHistory(group: group.id, posts: [ChannelHistoryPost(author: aliceKeys.publicKey, wire: wire("unsigned", hourAgo))]),
                            to: caraOnAlice)
         await settle(alice, cara)
-        #expect(cara.conversation(group.id)?.messages.contains { $0.text == "planted later" || $0.text == "not a member" } == false)
+        let planted = ["bob says so", "bob never said this", "planted later", "not a member", "unsigned"]
+        #expect(cara.conversation(group.id)?.messages.contains { planted.contains($0.text) } == false)
 
         bob.send("welcome", in: group.id)
         await until([alice, bob, cara]) { cara.conversation(group.id)?.messages.contains { $0.text == "welcome" } == true }
@@ -407,6 +429,34 @@ struct SharedGroupFlowTests {
         await until([alice, bob, cara]) { alice.conversation(group.id)?.members.count == 1 && bob.conversation(group.id)?.members.count == 1 }
         #expect(alice.conversation(group.id)?.shared?.current?.number == epoch + 1)
         #expect(bob.conversation(group.id)?.shared?.current?.number == epoch + 1)
+    }
+
+    /// With "Show earlier messages to new members" off (an admin's choice, in the signed settings), someone added sees
+    /// nothing from before; a member who isn't an admin can't turn it back on.
+    @Test func noEarlierMessagesWhenAnAdminTurnsThemOff() async throws {
+        let (alice, bob, cara, bobFP, caraFP) = try await trio()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        let group = alice.startConversation(kind: .group, title: "Crew", members: [bobFP])
+        await until([alice, bob]) { bob.conversation(group.id)?.shared?.joining == false }
+        bob.send("before cara", in: group.id)
+        await until([alice, bob]) { alice.conversation(group.id)?.messages.contains { $0.text == "before cara" } == true }
+        #expect(alice.conversation(group.id)?.messages.first { $0.text == "before cara" }?.signedPost != nil, "kept as Bob signed it")
+
+        alice.setShowsHistory(group.id, false)
+        #expect(alice.conversation(group.id)?.shared?.settings.showsHistory == false)
+        await until([alice, bob]) { bob.conversation(group.id)?.shared?.settings.showsHistory == false }
+        #expect(bob.conversation(group.id)?.shared?.settings.showsHistory == false, "everyone holds it")
+        #expect(alice.conversation(group.id)?.messages.allSatisfy { $0.signedPost == nil } == true, "nothing kept to hand on")
+        bob.setShowsHistory(group.id, true)
+        #expect(bob.conversation(group.id)?.shared?.settings.showsHistory == false, "not Bob's to change")
+
+        alice.addMembers(group.id, [caraFP])
+        await until([alice, bob, cara]) { cara.conversation(group.id)?.shared?.joining == false }
+        await settle(alice, cara)
+        #expect(cara.conversation(group.id)?.messages.contains { $0.text == "before cara" } == false, "nothing from before")
+        bob.send("welcome", in: group.id)
+        await until([alice, bob, cara]) { cara.conversation(group.id)?.messages.contains { $0.text == "welcome" } == true }
+        #expect(cara.conversation(group.id)?.messages.filter { !$0.isSystem }.map(\.text) == ["welcome"])
     }
 
     /// The owner deleting a group removes it for everyone; a member deleting it only leaves.
