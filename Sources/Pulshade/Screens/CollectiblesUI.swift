@@ -215,7 +215,7 @@ struct ShowcaseEditor: View {
         let held = model.collection(for: model.activePersona)
         let shown = model.showcase(for: model.activePersona)
         let list = model.collectibleList
-        SettingsGroup("Collectibles", footer: "Friends see the ones you pick, up to \(AppModel.showcaseLimit). Nobody else does.") {
+        SettingsGroup(footer: "Only friends see the ones you pick.") {
             if let list, !held.isEmpty {
                 Button { picking = true } label: {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {

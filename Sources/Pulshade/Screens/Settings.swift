@@ -5,7 +5,7 @@ import PulshadeShared
 
 /// The pages Settings opens, each from a row on the main list.
 enum SettingsPage: String, Hashable {
-    case profile, myProfile, profilePreview, invite, handles, pinned, privacy, privacyLock, privacyHolds, privacyMessages, privacyPasscodes, privacyBackup, blocked, notifications, appearance, storage, network, networkWaiting, anonymity, account
+    case profile, myProfile, profilePreview, profileLinks, profileNotes, profileCollectibles, invite, handles, pinned, privacy, privacyLock, privacyHolds, privacyMessages, privacyPasscodes, privacyBackup, blocked, notifications, appearance, storage, network, networkWaiting, anonymity, account
 }
 
 /// Settings, laid out like a phone's own: your profile on top, then a short list of rows,
@@ -76,6 +76,9 @@ struct SettingsView: View {
                     case .profile, .pinned: ProfileEditScreen()
                     case .myProfile: MyProfileView()
                     case .profilePreview: MyProfileView(fromEditor: true)
+                    case .profileLinks: SettingsScreen(title: "Links", back: "Edit") { ProfileLinksEditor() }
+                    case .profileNotes: SettingsScreen(title: "Notes", back: "Edit") { ProfileNotesEditor() }
+                    case .profileCollectibles: SettingsScreen(title: "Collectibles", back: "Edit") { ShowcaseEditor() }
                     case .invite: PeopleView(openChat: { model.requestedConversation = $0 }, inSettings: true)
                     case .handles: HandleSettings()
                     case .privacy: PrivacySettings()
@@ -461,9 +464,8 @@ struct SettingsScreen<Content: View>: View {
 
 // MARK: - Profile
 
-/// Edit profile: every part of your profile in one page, in the order it appears on the profile itself. Picture, then
-/// name and bio, the username, links and wallets, notes, and the collectibles you show. With personas, the bar at the
-/// top says which one you're editing.
+/// Edit profile, laid out like Telegram's: the picture, name and bio on top, then one short list of rows, each opening
+/// its own page (username, links, notes, collectibles). With personas, the chips at the top pick which one you edit.
 struct ProfileEditScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
@@ -473,25 +475,17 @@ struct ProfileEditScreen: View {
 
     private static let bioLimit = 120
 
-    private var usernameValue: String? {
+    private var usernameValue: String {
+        guard let handle = model.activeProfile.handle else { return "None" }
         let more = model.activeProfile.activeHandles.count - 1
-        if model.activeProfile.handle == nil { return nil }
-        return more > 0 ? "+\(more) more" : "On"
+        return more > 0 ? "@\(handle) +\(more)" : "@\(handle)"
     }
 
-    /// A labelled row: the label on the left, the field filling the rest.
-    private func fieldRow<Field: View>(_ label: String, top: Bool = false, @ViewBuilder field: () -> Field) -> some View {
-        HStack(alignment: top ? .top : .center, spacing: 12) {
-            Text(label)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Ink.faint)
-                .frame(width: 70, alignment: .leading)
-                .padding(.top, top ? 3 : 0)
-            field()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, top ? 14 : 0)
-        .frame(minHeight: 50)
+    private func count(_ n: Int) -> String { n == 0 ? "None" : "\(n)" }
+
+    private var collectiblesValue: String {
+        if model.data.hideCollection == true { return "Hidden" }
+        return count(model.showcase(for: model.activePersona).count)
     }
 
     /// Which persona this page is editing, with a tap to switch: every persona has its own profile, handles and pins.
@@ -514,13 +508,10 @@ struct ProfileEditScreen: View {
         let on = model.activePersona == id
         return Button { model.switchPersona(id) } label: {
             HStack(spacing: 8) {
-                Avatar(image: avatar, seed: seed, size: 28)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(on ? Ink.text : Ink.dim).lineLimit(1)
-                    Text(caption).font(.system(size: 10, weight: .medium)).foregroundStyle(Ink.faint)
-                }
+                Avatar(image: avatar, seed: seed, size: 26)
+                Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(on ? Ink.text : Ink.dim).lineLimit(1)
             }
-            .padding(.leading, 6).padding(.trailing, 12).padding(.vertical, 6)
+            .padding(.leading, 5).padding(.trailing, 12).padding(.vertical, 5)
             .background(on ? theme.accent.opacity(0.16) : Ink.surface, in: .capsule)
             .overlay(Capsule().strokeBorder(on ? theme.accent.opacity(0.6) : Ink.line))
             .contentShape(.capsule)
@@ -532,64 +523,64 @@ struct ProfileEditScreen: View {
 
     var body: some View {
         SettingsScreen(title: "Edit profile", back: "Me") {
-            if !model.personas.isEmpty {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("EDITING").font(.system(size: 11, weight: .medium)).tracking(0.4).foregroundStyle(Ink.faint).padding(.leading, 14)
-                    personaBar
-                }
-            }
-            VStack(spacing: 12) {
+            if !model.personas.isEmpty { personaBar }
+            VStack(spacing: 10) {
                 AvatarPicker(image: Binding(get: { model.activeProfile.avatar },
                                             set: { v in model.updateProfile { $0.avatar = v } }),
-                             seed: model.fingerprint, size: 104)
+                             seed: model.fingerprint, size: 96)
                 NavigationLink(value: SettingsPage.profilePreview) {
-                    Label("See it as others do", systemImage: "eye")
-                        .font(.system(size: 13, weight: .semibold))
+                    Text("Preview")
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(theme.accent)
-                        .padding(.horizontal, 14).frame(height: 32)
-                        .background(theme.accent.opacity(0.12), in: .capsule)
-                        .contentShape(.capsule)
+                        .padding(.horizontal, 12).frame(height: 30)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
-            SettingsGroup("Name and bio", footer: "Friends see these, and so does anyone who finds your username.") {
-                fieldRow("Name") {
-                    TextField("", text: $name, prompt: Text("Your name").foregroundStyle(Ink.faint))
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 15))
-                        .foregroundStyle(Ink.text)
-                        .onChange(of: name) { model.updateProfile { $0.name = name.trimmingCharacters(in: .whitespaces) } }
-                }
+            SettingsGroup {
+                TextField("", text: $name, prompt: Text("Name").foregroundStyle(Ink.faint))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Ink.text)
+                    .padding(.horizontal, 16).frame(minHeight: 50)
+                    .onChange(of: name) { model.updateProfile { $0.name = name.trimmingCharacters(in: .whitespaces) } }
                 RowDivider()
-                fieldRow("Bio", top: true) {
-                    VStack(alignment: .trailing, spacing: 2) {
-                        TextField("", text: $bio, prompt: Text("A line about you").foregroundStyle(Ink.faint), axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 15))
-                            .foregroundStyle(Ink.text)
-                            .lineLimit(1...3)
-                            .onChange(of: bio) {
-                                if bio.count > Self.bioLimit { bio = String(bio.prefix(Self.bioLimit)) }
-                                model.updateProfile { $0.bio = bio }
-                            }
-                        Text("\(bio.count) / \(Self.bioLimit)")
-                            .font(.system(size: 11)).monospacedDigit()
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    TextField("", text: $bio, prompt: Text("Bio").foregroundStyle(Ink.faint), axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 16))
+                        .foregroundStyle(Ink.text)
+                        .lineLimit(1...3)
+                        .onChange(of: bio) {
+                            if bio.count > Self.bioLimit { bio = String(bio.prefix(Self.bioLimit)) }
+                            model.updateProfile { $0.bio = bio }
+                        }
+                    // Only near the limit, the way Telegram shows it.
+                    if bio.count >= Self.bioLimit - 20 {
+                        Text("\(Self.bioLimit - bio.count)")
+                            .font(.system(size: 12)).monospacedDigit()
                             .foregroundStyle(bio.count >= Self.bioLimit ? Color.orange : Ink.faint)
                     }
                 }
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .frame(minHeight: 50)
             }
-            SettingsGroup("Username", footer: "Optional. Lets people find you and send a chat request. Up to \(AppModel.maxHandles).") {
-                MenuRow(page: .handles, symbol: "at", color: .hex(0x3D8BFF),
-                        title: model.activeProfile.handle.map { "@\($0)" } ?? "Claim a username",
-                        value: usernameValue)
+            SettingsGroup {
+                MenuRow(page: .handles, symbol: "at", color: .hex(0x3D8BFF), title: "Username", value: usernameValue)
+                RowDivider(inset: 56)
+                MenuRow(page: .profileLinks, symbol: "link", color: .hex(0x30B0C7), title: "Links",
+                        value: count((model.activeProfile.links ?? []).count))
+                RowDivider(inset: 56)
+                MenuRow(page: .profileNotes, symbol: "doc.text.fill", color: .hex(0xFF9F0A), title: "Notes",
+                        value: count((model.activeProfile.notes ?? []).count))
+                RowDivider(inset: 56)
+                MenuRow(page: .profileCollectibles, symbol: "sparkles", color: .hex(0xBF5AF2), title: "Collectibles",
+                        value: collectiblesValue)
             }
-            ProfileLinksEditor()
-            ProfileNotesEditor()
-            ShowcaseEditor()
             if let id = model.activePersona {
-                SettingsGroup("Persona", footer: "Burning this persona deletes it for good, with its chats and contacts.") {
+                SettingsGroup {
                     ActionRow(title: "Burn persona", destructive: true) { burningPersona = true }
                 }
                 .sheet(isPresented: $burningPersona) { PersonaBurnSheet(persona: id) }

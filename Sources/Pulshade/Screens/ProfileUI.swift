@@ -629,7 +629,7 @@ struct MyProfileView: View {
     }
 
     var body: some View {
-        SettingsScreen(title: "Your profile", back: fromEditor ? "Edit" : "Me") {
+        SettingsScreen(title: fromEditor ? "Preview" : "Your profile", back: fromEditor ? "Edit" : "Me") {
             VStack(spacing: 14) {
                 ProfileHero(avatar: profile.avatar, seed: model.fingerprint,
                             name: profile.displayName,

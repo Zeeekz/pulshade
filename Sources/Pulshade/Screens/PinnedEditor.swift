@@ -22,7 +22,7 @@ struct ProfileLinksEditor: View {
     }
 
     var body: some View {
-        SettingsGroup("Links and wallets", footer: "Shown under your bio, to friends and to anyone who finds your username.") {
+        SettingsGroup(footer: "Shown under your bio.") {
             ForEach(Array(links.enumerated()), id: \.element.id) { i, link in
                 if i > 0 { RowDivider(inset: 62) }
                 linkRow(link)
@@ -120,7 +120,7 @@ struct ProfileNotesEditor: View {
     private var notes: [ProfileNote] { model.activeProfile.notes ?? [] }
 
     var body: some View {
-        SettingsGroup("Notes", footer: "Public, locked with a password, or only for friends you choose. Up to \(ProfileNote.maxCount).") {
+        SettingsGroup(footer: "Public, locked with a password, or for friends you choose.") {
             ForEach(Array(notes.enumerated()), id: \.element.id) { i, note in
                 if i > 0 { RowDivider(inset: 62) }
                 noteRow(note)
