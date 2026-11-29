@@ -69,7 +69,9 @@ final class AppModel {
     @ObservationIgnored private var requestChatsOpened: Set<String> = []
     /// When chats were opened from requests, by persona, in the last hour. Memory only.
     @ObservationIgnored private var requestChatTimes: [String: [Date]] = [:]
-    static let autoJoinsPerDay = 10
+    /// How many groups and channels one friend (per account and identity) can put you in a day without asking; past it, the
+    /// rest wait for a yes like any other offer (`groupOffers`). Taken back into one you are already in is not counted.
+    static let autoJoinsPerDay = 3
     /// When each newcomer to a channel was handed its earlier posts with full media, by channel. Memory only.
     @ObservationIgnored private var historyWithMedia: [Conversation.ID: [Date]] = [:]
     var failedAttempts = FileKeys.savedAttempts() {
@@ -11661,6 +11663,8 @@ extension AppModel {
               let card = s.kind == .channel && invite.staff != true && !s.isMember(memberKeys(sender.persona, group: s.group)?.publicKey ?? Data())
                 ? followerCard(sender.persona, group: s.group) : myCard(sender.persona, group: s.group) else { return }
         var quiet = false
+        var lostPosts: [LostGroupPost] = []
+        var writtenFor: GroupSettings?
         if let i = groupIndex(s.group, persona: sender.persona) {
             if var shared = data.conversations[i].shared {
                 // Invited again (an answer that went astray, or added back after missing a key): taken only if it is the
@@ -11683,7 +11687,8 @@ extension AppModel {
                 // Someone else's copy still refreshes the keys (settings and epoch are checked above), but changes nothing else.
                 if s.kind == .channel, !s.isMember(keys.publicKey), shared.ownerAccount != sender.fingerprint { quiet = true }
                 shared.previous = s == shared.settings ? shared.previous : shared.settings
-                install(invite.epoch, in: &shared)
+                writtenFor = shared.settings
+                lostPosts = install(invite.epoch, in: &shared)
                 shared.settings = s
                 shared.gone = false
                 shared.missedKey = false
@@ -11701,6 +11706,7 @@ extension AppModel {
                 return
             }
             applySharedSettings(at: i)
+            if let writtenFor { repostLost(lostPosts, at: i, writtenFor: writtenFor) }
         } else {
             // A new group comes from a friend. Someone known only through another group or a channel can't put this
             // account in one (and so get its name and picture card back); a channel's own invite is how it is followed.
@@ -11764,6 +11770,7 @@ extension AppModel {
             data.conversations[i].shared?.staffKey = key
             data.conversations[i].shared?.chains["0"] = nil
             data.conversations[i].shared?.chainStarts?["0"] = nil
+            data.conversations[i].shared?.chainMarks?["0"] = nil
             data.conversations[i].shared?.cursors["0"] = nil
             data.conversations[i].shared?.reader.forget(epoch: 0)
         }
@@ -11773,13 +11780,19 @@ extension AppModel {
 
     /// Puts an epoch the settings name in place. One already held under the same number but a different key (from a
     /// competing change that lost) is replaced, with this device's chain, cursor and reading state for it.
-    private func install(_ epoch: GroupEpoch, in shared: inout SharedGroup) {
+    /// What this device posted in the epoch that lost (kept, or still waiting to go) comes back, to be posted again once
+    /// the winner is in place (`repostLost`).
+    @discardableResult
+    private func install(_ epoch: GroupEpoch, in shared: inout SharedGroup) -> [LostGroupPost] {
+        var lost: [LostGroupPost] = []
         if let held = shared.epoch(epoch.number) {
-            guard held.key != epoch.key else { return }
+            guard held.key != epoch.key else { return [] }
+            lost = Self.takeLostPosts(from: held, group: shared.settings.group, in: &shared)
             shared.epochs.removeAll { $0.number == epoch.number }
             let n = String(epoch.number)
             shared.chains[n] = nil
             shared.chainStarts?[n] = nil
+            shared.chainMarks?[n] = nil
             shared.cursors[n] = nil
             shared.reader.forget(epoch: epoch.number)
         }
@@ -11790,6 +11803,80 @@ extension AppModel {
         shared.epochs.sort { $0.number < $1.number }
         // Earlier hand-outs are done with; another key for this same epoch is kept, in case its settings win.
         shared.candidates.removeAll { $0.number < epoch.number || $0.key == epoch.key }
+        return lost
+    }
+
+    /// This device's own posts in `lost`, an epoch whose key lost to a competing key change, taken out of what it keeps and
+    /// what is still waiting to go, and opened again with the chain it began there. Members on the winning epoch never read
+    /// that epoch's mailbox, so these would otherwise not be read. Only what people said comes back (messages, reactions
+    /// and the like), never the group's own housekeeping, which belonged to the change that lost. Whoever did read one
+    /// already ignores the copy by its id.
+    static func takeLostPosts(from lost: GroupEpoch, group: UUID, in shared: inout SharedGroup) -> [LostGroupPost] {
+        guard lost.number != 0, let start = shared.chainStarts?[String(lost.number)] else { return [] }
+        func open(_ blob: Data) -> Payload? {
+            guard let outer = try? GroupSeal.outer(blob, group: group, epoch: lost), !outer.isDirect, outer.index >= start.index,
+                  outer.index - start.index <= maxChainSteps else { return nil }
+            var chain = start
+            while chain.index < outer.index { chain = chain.step().next }
+            guard let plain = GroupSeal.inner(outer, messageKey: chain.step().messageKey),
+                  let payload = try? Payload.fromWire(plain), payload.isChat, !payload.isEphemeral, !payload.goesWithoutChain else { return nil }
+            return payload
+        }
+        func message(_ payload: Payload, _ id: UUID?) -> UUID? {
+            if case .message = payload { return id }
+            return nil
+        }
+        var out: [LostGroupPost] = []
+        var rescued: Set<UUID> = []
+        let mine = { (sendID: Data, epoch: Int?) in sendID == lost.sendID && epoch == lost.number }
+        for k in (shared.kept ?? []).sorted(by: { $0.at < $1.at }) where mine(k.sendID, k.epoch) && k.chat {
+            guard let payload = open(k.blob) else { continue }
+            rescued.insert(k.id)
+            out.append(LostGroupPost(payload: payload, message: message(payload, k.about)))
+        }
+        shared.kept?.removeAll { rescued.contains($0.id) }
+        var taken: Set<UUID> = []
+        for post in shared.outbox where mine(post.sendID, post.epoch) {
+            if let k = post.keeps, rescued.contains(k) {
+                taken.insert(post.id)
+            } else if post.keeps == nil, post.replay != true, let payload = open(post.blob) {
+                taken.insert(post.id)
+                out.append(LostGroupPost(payload: payload, message: message(payload, post.message)))
+            }
+        }
+        shared.outbox.removeAll { taken.contains($0.id) }
+        if shared.cardPostedEpoch == lost.number { shared.cardPostedEpoch = nil }
+        return Array(out.prefix(KeptPost.maxCount))
+    }
+
+    /// Posts again, in the epoch that won, what this device had posted in one that lost: only in a group, only if everyone
+    /// the winning settings list was listed in those it was written under (`writtenFor`), so nobody new (a newcomer, or
+    /// someone this device's losing change took out) reads it, and never a message with a timer, one marked not to be
+    /// passed on, or one since deleted here. Messages held back are said in the chat, to send again by hand.
+    private func repostLost(_ lost: [LostGroupPost], at i: Int, writtenFor: GroupSettings) {
+        guard !lost.isEmpty, let shared = data.conversations[i].shared, !shared.gone else { return }
+        let before = Set(writtenFor.members.map(\.signingKey))
+        let sameReaders = shared.settings.kind == .group && Set(shared.settings.members.map(\.signingKey)).isSubset(of: before)
+        var held = 0
+        for item in lost {
+            if case let .message(wire) = item.payload {
+                let stillHere = data.conversations[i].messages.contains { $0.id == wire.id }
+                guard sameReaders, stillHere, wire.expiresIn == nil, wire.noForward != true else {
+                    if stillHere { held += 1 }
+                    continue
+                }
+            } else if !sameReaders {
+                continue
+            }
+            post(item.payload, at: i, message: item.message)
+        }
+        if held > 0 {
+            withAnimation(.snappy) {
+                data.conversations[i].messages.append(Message(sender: "system", text: held == 1
+                    ? "A message you sent as the group changed may not have reached everyone. Send it again if needed."
+                    : "\(held) messages you sent as the group changed may not have reached everyone. Send them again if needed.", date: Date()))
+            }
+        }
     }
 
     /// A newcomer's card, back from someone this device invited: in it goes, for everyone. From a follower this device let
@@ -12060,6 +12147,9 @@ extension AppModel {
     /// How long after a follower leaves the channel's next epoch is made, so followers who leave close together share one
     /// (every new epoch costs the staff a copy of the key for each follower left, and each follower who was away a question).
     static var leaveRekeyWindow: TimeInterval = 600
+    /// How long an admin's device (not the owner's) waits after reading that a member left before taking them out itself,
+    /// times one more than its place among the admins: the owner's phone does it at once if it is on.
+    static var leaveStepIn: TimeInterval = 180
     /// A new epoch with everyone still in is started once the current one is this old, or this many chat posts long (once
     /// something was said in it, and an admin's device is on), so someone who got hold of a group key is locked out again
     /// within days. Three days, not less: a new epoch's key is posted in the one before, and a member away for longer than
@@ -12223,6 +12313,7 @@ extension AppModel {
         shared.staffKey = .random(32)
         shared.chains["0"] = nil
         shared.chainStarts?["0"] = nil
+        shared.chainMarks?["0"] = nil
         shared.cursors["0"] = nil
         shared.reader.forget(epoch: 0)
         data.conversations[i].shared = shared
@@ -12649,6 +12740,13 @@ extension AppModel {
         guard let plain = try? payload.wire(framed: false),
               let blob = try? GroupSeal.seal(plain, group: data.conversations[i].wireID, epoch: epoch, keys: keys, device: tag, chain: &chain) else { return }
         shared.chains[n] = chain
+        // Where the chain was now, every hour or so, so the start kept can move on past what is three days old.
+        var marks = shared.chainMarks?[n] ?? []
+        if marks.last.map({ Date().timeIntervalSince($0.at) >= ChainMark.every || $0.at > Date() }) ?? true {
+            marks.append(ChainMark(index: before.index, at: Date()))
+            if marks.count > ChainMark.max { marks.removeFirst(marks.count - ChainMark.max) }
+            shared.chainMarks = (shared.chainMarks ?? [:]).merging([n: marks]) { _, new in new }
+        }
         if first {
             shared.chainStarts = (shared.chainStarts ?? [:]).merging([n: before]) { _, new in new }
             data.conversations[i].shared = shared
@@ -12865,6 +12963,54 @@ extension AppModel {
         kick()
     }
 
+    /// Moves where each of this device's own chains is kept from (`chainStarts`) on to the newest position it had at least
+    /// `SharedGroup.ownChainKeptFor` ago (`chainMarks`), so what it holds opens nothing it posted before then: not for
+    /// whoever takes the phone and has a recording of the relay, nor for a member device that asks (it is handed the
+    /// chain from no earlier than this). Once the last mark is that old, the start is where the chain is now.
+    func trimChainStarts(at i: Int, now: Date = Date()) {
+        guard var shared = data.conversations[i].shared, let starts = shared.chainStarts, !starts.isEmpty else {
+            if data.conversations[i].shared?.chainMarks != nil, data.conversations[i].shared?.chainStarts?.isEmpty ?? true {
+                data.conversations[i].shared?.chainMarks = nil
+            }
+            return
+        }
+        let cutoff = now.addingTimeInterval(-SharedGroup.ownChainKeptFor)
+        var marksAll = (shared.chainMarks ?? [:]).filter { starts[$0.key] != nil }
+        var changed = marksAll != (shared.chainMarks ?? [:])
+        for (n, start) in starts {
+            guard let current = shared.chains[n] else { continue }
+            guard var marks = marksAll[n] else {
+                // Saved before marks were kept: everything up to here was posted before now.
+                marksAll[n] = [ChainMark(index: current.index, at: now)]
+                changed = true
+                continue
+            }
+            let target: UInt32
+            if let last = marks.last, last.at <= cutoff.addingTimeInterval(-ChainMark.every) {
+                // Everything was posted more than three days and an hour ago: none of it stays openable.
+                target = current.index
+                marks = []
+            } else if let old = marks.last(where: { $0.at <= cutoff }) {
+                // The mark used stays: posts after it (within the hour) go once it is old enough for the case above.
+                target = min(old.index, current.index)
+                marks.removeAll { $0.at < old.at }
+            } else {
+                continue
+            }
+            if marksAll[n] != marks {
+                marksAll[n] = marks
+                changed = true
+            }
+            guard target > start.index else { continue }
+            var chain = start
+            while chain.index < target { chain = chain.step().next }
+            shared.chainStarts?[n] = chain
+        }
+        guard changed || shared.chainStarts != starts else { return }
+        shared.chainMarks = marksAll.isEmpty ? nil : marksAll
+        data.conversations[i].shared = shared
+    }
+
     /// What one of this device's own kept posts said, opened again with the key its chain gave it.
     private func ownPayload(of k: KeptPost, at i: Int) -> Payload? {
         guard let shared = data.conversations[i].shared, let start = shared.chainStarts?[String(k.epoch)], k.index >= start.index,
@@ -12949,6 +13095,7 @@ extension AppModel {
             if let starts = shared.chainStarts, starts.keys.contains(where: { !stillRead.contains(Int($0) ?? -1) }) {
                 data.conversations[i].shared?.chainStarts = starts.filter { stillRead.contains(Int($0.key) ?? -1) }
             }
+            trimChainStarts(at: i, now: now)
             tendPeers(at: i)
             expireHeldMail(at: i)
             askForHeldChains(at: i)
@@ -12968,6 +13115,24 @@ extension AppModel {
                 data.conversations[i].shared?.rotationTried = now
                 startEpoch(at: i, without: [])
                 continue
+            }
+            // Members who said they were leaving and are still listed: an admin's device that isn't the owner's takes them
+            // out once its turn comes (`leaveStepIn`), and goes on until it sticks like any removal (`wantRemoved`).
+            if let leaving = shared.leaving {
+                let s = shared.settings
+                let still = leaving.filter { key, at in
+                    now.timeIntervalSince(at) < 7 * 86_400 && s.members.contains { $0.signingKey.hex == key && !s.isAdmin($0.signingKey) && !s.mods.contains($0.signingKey) }
+                }
+                let turn = Self.leaveStepIn * Double((s.admins.firstIndex(of: keys.publicKey) ?? s.admins.count) + 1)
+                var waiting = still
+                if s.isAdmin(keys.publicKey), s.owner != keys.publicKey, !shared.joining {
+                    for (key, at) in still where now.timeIntervalSince(at) >= turn {
+                        if shared.wantRemoved[key] == nil { shared.wantRemoved[key] = now }
+                        waiting[key] = nil
+                    }
+                }
+                shared.leaving = waiting.isEmpty ? nil : waiting
+                data.conversations[i].shared?.leaving = shared.leaving
             }
             // Taken out by this device, but a competing change won and they're back in: done again. Watched for a while
             // after it seemed to work, since the competing change can arrive later.
@@ -13227,9 +13392,18 @@ extension AppModel {
             answerCatchUp(since: since, from: outer.sender, at: i)
         case let .left(conversation):
             guard !ours, conversation == gid else { return }
-            // The owner's device takes them out for everyone, with a new epoch. Only the owner's, so two admins don't
-            // each start a different one (and if two of the owner's devices both do, the settings settle it).
-            if shared.settings.owner == keys.publicKey { removeSharedMember(fp, at: i) }
+            // The owner's device takes them out for everyone at once, with a new epoch. Another admin's device notes it,
+            // and takes them out itself if they are still listed a few minutes on (the owner's phone is away), each admin
+            // later than the one listed before it, so two rarely compete (if they do, the settings settle it). Only an
+            // ordinary member: an admin's or a mod's place is the owner's to change.
+            if shared.settings.owner == keys.publicKey {
+                removeSharedMember(fp, at: i)
+            } else if shared.settings.kind == .group, number == shared.settings.epoch, shared.settings.isAdmin(keys.publicKey), !shared.joining,
+                      shared.settings.isMember(outer.sender), !shared.settings.isAdmin(outer.sender),
+                      !shared.settings.mods.contains(outer.sender), shared.leaving?[outer.sender.hex] == nil,
+                      (shared.leaving?.count ?? 0) < GroupSettings.maxMembers {
+                data.conversations[i].shared?.leaving = (shared.leaving ?? [:]).merging([outer.sender.hex: Date()]) { old, _ in old }
+            }
         case let .chatDeleted(conversation):
             guard conversation == gid, outer.sender == shared.settings.owner else { return }
             removeLocally(id)
@@ -13249,12 +13423,12 @@ extension AppModel {
         }
     }
 
-    /// Keeps a post to read again later (its sender isn't listed yet, or its chain can't be started yet): for eight days at
-    /// most, a hundred posts and a few megabytes. Past that, the oldest of whoever has the most held goes, so one member
-    /// can't push out everyone else's.
+    /// Keeps a post to read again later (its sender isn't listed yet, or its chain can't be started yet): for eight days
+    /// at most (three waiting for a chain), a hundred posts and a few megabytes. Past that, the oldest of whoever has the
+    /// most held goes, so one member can't push out everyone else's.
     private func hold(_ mail: RelayClient.GroupMail, epoch number: Int, from sender: Data, device: Data, chain: Bool,
                       in shared: inout SharedGroup) {
-        // What is past its eight days goes in `expireHeldMail`, which says so.
+        // What is past its time goes in `expireHeldMail`, which says so.
         var held = (shared.heldMail ?? []).filter { $0.seq != mail.seq || $0.epoch != number }
         held.append(HeldGroupMail(epoch: number, seq: mail.seq, blob: mail.blob, at: mail.deposited ?? Date(), from: sender,
                                   device: device, chain: chain ? true : nil))
@@ -13293,14 +13467,18 @@ extension AppModel {
         }
     }
 
-    /// Held mail past its eight days goes; if any of it was waiting for a chain, the chat says some posts couldn't be
-    /// opened (their sender's device never answered), once each time.
+    /// Held mail past its time goes (three days for a post waiting for a chain, which its sender can't hand over from
+    /// further back; eight for one waiting for settings); if any of it was waiting for a chain, the chat says some posts
+    /// couldn't be opened (their sender's device never answered), once each time.
     private func expireHeldMail(at i: Int) {
         guard let held = data.conversations[i].shared?.heldMail, !held.isEmpty else { return }
-        let cutoff = Date().addingTimeInterval(-8 * 86_400)
-        let expired = held.filter { $0.at <= cutoff }
+        let now = Date()
+        func gone(_ m: HeldGroupMail) -> Bool {
+            now.timeIntervalSince(m.at) >= (m.chain == true ? HeldGroupMail.chainWait : HeldGroupMail.settingsWait)
+        }
+        let expired = held.filter(gone)
         guard !expired.isEmpty else { return }
-        data.conversations[i].shared?.heldMail = held.filter { $0.at > cutoff }
+        data.conversations[i].shared?.heldMail = held.filter { !gone($0) }
         if expired.contains(where: { $0.chain == true }) {
             withAnimation(.snappy) {
                 data.conversations[i].messages.append(Message(sender: "system", text: "Some posts couldn't be opened: the phone that sent them never handed over their keys",
@@ -13363,6 +13541,7 @@ extension AppModel {
             return
         }
         // The epoch it names: held already, or a candidate whose check matches.
+        var lost: [LostGroupPost] = []
         if shared.epoch(next.epoch)?.check != next.epochCheck {
             guard let key = shared.candidates.first(where: { $0.number == next.epoch && $0.check == next.epochCheck }) else {
                 // Not being listed means being removed in a group, but a channel's followers are never listed: for them a key
@@ -13378,7 +13557,7 @@ extension AppModel {
                 }
                 return
             }
-            install(key, in: &shared)
+            lost += install(key, in: &shared)
         }
         if !competing { shared.previous = held }
         if let base { shared.noteAdded(from: base, to: next) }
@@ -13407,16 +13586,22 @@ extension AppModel {
             shared.candidates += later.filter { e in !shared.candidates.contains { $0.key == e.key } }
             // Nothing made with those keys is used again: a later key under the same number starts afresh.
             for e in later {
+                lost += Self.takeLostPosts(from: e, group: data.conversations[i].wireID, in: &shared)
                 shared.chains[String(e.number)] = nil
                 shared.chainStarts?[String(e.number)] = nil
+                shared.chainMarks?[String(e.number)] = nil
                 shared.cursors[String(e.number)] = nil
                 shared.reader.forget(epoch: e.number)
             }
         }
         shared.pendingSettings = nil
         shared.missedKey = false
-        // Someone an admin added anew is no longer held back by a dispute over their keys.
+        // Someone an admin added anew is no longer held back by a dispute over their keys, nor taken out for leaving before.
         shared.disputed?.removeAll { next.isMember($0) && !held.isMember($0) }
+        if let leaving = shared.leaving {
+            let kept = leaving.filter { key, _ in next.members.contains { $0.signingKey.hex == key } && held.members.contains { $0.signingKey.hex == key } }
+            shared.leaving = kept.isEmpty ? nil : kept
+        }
         if shared.renewing != nil, next.version > held.version, !competing, next.isMember(keys.publicKey) { shared.renewing = nil }
         data.conversations[i].shared = shared
         if !next.isMember(keys.publicKey) && !shared.joining && next.kind != .channel {
@@ -13431,6 +13616,8 @@ extension AppModel {
         }
         applySharedSettings(at: i)
         rereadHeldMail(at: i)
+        // What this device posted in an epoch that lost goes again in the one these settings name, if nobody new reads it.
+        repostLost(lost, at: i, writtenFor: held)
         // The owner's device signs every change someone else made over again, so a member who missed versions can
         // catch up on the newest (only owner-signed versions may skip).
         if next.owner == keys.publicKey, next.signer != keys.publicKey { publishSettings(next, at: i) }
@@ -13522,6 +13709,7 @@ extension AppModel {
         data.conversations[i].shared?.epochs = []
         data.conversations[i].shared?.chains = [:]
         data.conversations[i].shared?.chainStarts = nil
+        data.conversations[i].shared?.chainMarks = nil
         data.conversations[i].shared?.peers = nil
         data.conversations[i].shared?.followerWants = nil
         data.conversations[i].shared?.candidates = []
@@ -13529,6 +13717,12 @@ extension AppModel {
         data.conversations[i].members = []
         withAnimation(.snappy) { data.conversations[i].messages.append(Message(sender: "system", text: note, date: Date())) }
     }
+}
+
+/// A post this device made in an epoch that lost to a competing key change, to go again in the one that won.
+struct LostGroupPost {
+    var payload: Payload
+    var message: UUID?
 }
 
 // MARK: - Chains handed over pairwise sessions

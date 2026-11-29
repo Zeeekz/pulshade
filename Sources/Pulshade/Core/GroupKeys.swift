@@ -329,15 +329,20 @@ struct GroupSettings: Codable, Equatable {
 
     /// Which of this version and `other` (same number, both made from `base`) every member keeps. The signer who stands
     /// higher in `base` wins (`seniority`). Between two versions one key signed: a move to new keys beats any other
-    /// change (so a device that still holds the old keys can't hold the account back on them), two moves to the same new
-    /// key are the same account's devices and the lower hash wins, and two moves to different new keys are a dispute.
+    /// change (so a device that still holds the old keys can't hold the account back on them), and two different moves
+    /// of the same place are a dispute, whether they name different new keys or the same one. Only the old key signs a
+    /// move, and a device left holding it (one its account unlinked) can copy the real move's new card and pick an epoch
+    /// key of its own: settled by a hash, it could try epoch keys until its version won, and then read the next epoch.
+    /// Since build 22 an account has one device, so two different moves to the same key no longer come from one
+    /// account's own devices. The same move seen twice (signed again) changes nothing.
     func contest(_ other: GroupSettings, base: GroupSettings) -> Contest {
         guard signer == other.signer else {
             return base.seniority(of: signer) < base.seniority(of: other.signer) ? .wins : .loses
         }
         switch (base.renewal(to: self), base.renewal(to: other)) {
-        case let (mine?, theirs?) where mine.new != theirs.new:
-            return .dispute(old: mine.old, keys: [mine.old, mine.new, theirs.new])
+        case let (mine?, theirs?):
+            guard mine.new != theirs.new || tieBreak != other.tieBreak else { return .loses }
+            return .dispute(old: mine.old, keys: mine.new == theirs.new ? [mine.old, mine.new] : [mine.old, mine.new, theirs.new])
         case (.some, nil): return .wins
         case (nil, .some): return .loses
         default: return tieBreak.lexicographicallyPrecedes(other.tieBreak) ? .wins : .loses
@@ -1182,10 +1187,32 @@ struct HeldGroupMail: Codable, Equatable {
     static let max = 100
     /// All that is kept for one group, in bytes.
     static let maxBytes = 4 * 1024 * 1024
+    /// How long a post waiting for its sender's chain is held: no longer than the sender can still hand that chain over
+    /// from before it (`SharedGroup.ownChainKeptFor`). One waiting for settings that list its sender is held eight days.
+    static let chainWait: TimeInterval = SharedGroup.ownChainKeptFor
+    static let settingsWait: TimeInterval = 8 * 86_400
+}
+
+/// Where a device's own sending chain was at a time: the post at `index` was made at `at`, and every earlier one before.
+/// No key, only a position, so the start kept can be stepped on to it (`SharedGroup.chainMarks`).
+struct ChainMark: Codable, Equatable {
+    var index: UInt32
+    var at: Date
+
+    /// A new mark at most this often per epoch, so a post is kept openable at most this much past `ownChainKeptFor`.
+    static let every: TimeInterval = 3_600
+    static let max = 128
 }
 
 /// What this device keeps about a group that shares one mailbox.
 struct SharedGroup: Codable, Equatable {
+    /// How long this device can open its own posts again from where its chain began (to answer a member device that asks
+    /// for a post it can't open, or a member back from away): three days. A phone taken from someone opens no more of
+    /// what it posted itself, from a recording of the relay, than that (and at most `ChainMark.every` more). A reader
+    /// holds a post waiting for its sender's chain no longer than this either (`HeldGroupMail.chainWait`).
+    static let ownChainKeptFor: TimeInterval = 3 * 86_400
+
+
     var settings: GroupSettings
     /// The epochs this device knows, oldest first. Earlier ones are kept until a week after the next began, for mail
     /// that was late, then erased (`AppModel.tendSharedGroups`).
@@ -1195,6 +1222,9 @@ struct SharedGroup: Codable, Equatable {
     /// Where this device's chain in each epoch began, kept while the epoch is read, to answer a member device that asks
     /// for a post of this device's it can't open (`GroupChainWant`). Opens only what this device itself said.
     var chainStarts: [String: SenderChain]?
+    /// Where this device's chain in each epoch was at times, by epoch number: the start above moves on to the newest
+    /// position from at least `ownChainKeptFor` ago, so nothing this device posted before then opens with what it holds.
+    var chainMarks: [String: [ChainMark]]?
     /// This device's pairwise sessions with other member devices, by `GroupPeer.id`.
     var peers: [String: GroupPeer]?
     /// Chains this device asked for, by `GroupChainWant.chainID`, and when (asked again ten minutes on).
@@ -1265,6 +1295,10 @@ struct SharedGroup: Codable, Equatable {
     /// As an admin: people this device took out (by group key, in hex), and when; watched for ten minutes, and done
     /// again if another admin's competing change won and they're back in.
     var wantRemoved: [String: Date] = [:]
+    /// As an admin who isn't the owner: ordinary members who posted that they were leaving (by group key, in hex), and
+    /// when this device read it. Still listed a few minutes on (the owner's phone is away), they are taken out from here
+    /// (`AppModel.leaveStepIn`). Forgotten once they're gone, or after a week.
+    var leaving: [String: Date]?
     /// As an admin: the epoch each invite went out in, by account fingerprint.
     var invitedEpoch: [String: Int] = [:]
     /// A new epoch's key never reached this device (it was away longer than the relay keeps mail): it needs adding

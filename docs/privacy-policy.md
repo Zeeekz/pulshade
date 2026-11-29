@@ -225,7 +225,7 @@ announcements. The code and documentation show what the app does at any time.
   their chat waits under Message requests, with no read receipts or typing sent until you reply, and they are not added
   to your contacts unless you choose to. Your phone answers their first message by itself, so they can tell it was
   online then. Settings → Privacy → What others see → Who can message me → "Only people I accept" keeps the request
-  you accept, as before. A friend who adds you to a group or channel puts you straight in (ten a day from one friend at
+  you accept, as before. A friend who adds you to a group or channel puts you straight in (three a day from one friend at
   most; past that they wait for a yes), and your group card goes back to it at once. Someone you put into a channel is
   sent its newest 100 posts, with their photos, voice notes and videos, by your phone over your chat with them.
 - **Build 22 (one iPhone):** Pulshade is iPhone only and an account works on one device. Linking a second device and

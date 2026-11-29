@@ -1680,7 +1680,9 @@ struct AppData: Codable {
     /// 31: gifts of collectibles: the tokens of the ones still open and the ids of the ones settled (`gifts`), a message
     /// can be a gift card (`Message.gift`), a copy keeps the week the relay last dated it (`Collectible.stamp`, `fresh`),
     /// and a device says if it opens gifts (`DeviceLink.readsGifts`). Also the groups a friend put you in without asking,
-    /// counted per day (`autoJoins`), and whether an invite's link left the app (`OpenInvite.sentOut`).
+    /// counted per day (`autoJoins`), and whether an invite's link left the app (`OpenInvite.sentOut`). Also in 31, before
+    /// it shipped: a group's members waiting to be taken out after leaving (`SharedGroup.leaving`) and where this device's
+    /// own chains were (`SharedGroup.chainMarks`), both optional.
     static let currentFormat = 31
     var profile = Profile()
     var contacts: [Contact] = []

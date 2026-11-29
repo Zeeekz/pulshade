@@ -242,11 +242,15 @@ struct GroupKeysTests {
             other.sign(with: owner)
             #expect(real.contest(other, base: base) == .wins && other.contest(real, base: base) == .loses)
         }
-        // Two of the account's own devices moving to the same new key (each with its own epoch) agree either way.
+        // Two moves to the same new key with different epochs are a dispute too (an account has one device since build
+        // 22, so only a device holding the old keys makes the second). The same move signed again is no dispute.
         let new = keys(.random(32))
         let one = move(base, from: owner, to: new), two = move(base, from: owner, to: new)
-        #expect(one.contest(two, base: base) != two.contest(one, base: base))
-        #expect([GroupSettings.Contest.wins, .loses].contains(one.contest(two, base: base)), "no dispute")
+        #expect(one.contest(two, base: base) == .dispute(old: owner.publicKey, keys: [owner.publicKey, new.publicKey]))
+        #expect(two.contest(one, base: base) == .dispute(old: owner.publicKey, keys: [owner.publicKey, new.publicKey]))
+        var again = one
+        again.sign(with: owner)
+        #expect(again.contest(one, base: base) == .loses && one.contest(again, base: base) == .loses, "the one held stays")
         // A plain member's move loses to an admin's change made at the same moment: seniority, not a hash.
         let plainMove = move(base, from: plain, to: keys(.random(32)))
         var byAdmin = base
@@ -254,6 +258,61 @@ struct GroupKeysTests {
         byAdmin.version += 1
         byAdmin.sign(with: admin)
         #expect(base.accepts(byAdmin) && byAdmin.contest(plainMove, base: base) == .wins && plainMove.contest(byAdmin, base: base) == .loses)
+    }
+
+    /// The 24 November review's High #4: a device its account unlinked still holds the old member key, copies the real
+    /// move's new card (it is public) and tries epoch keys of its own until its version's hash comes out lower than the
+    /// real one. However many it tries, and whichever version a member saw first, its version never wins: it is a
+    /// dispute, so neither epoch key is used. Ground against an ordinary change, or as a newcomer against anyone, it loses.
+    @Test func anUnlinkedDeviceCantWinAMoveToNewKeysByGrindingAHash() throws {
+        let owner = keys(.random(32)), admin = keys(.random(32)), plain = keys(.random(32))
+        let base = settings(owner: owner, members: [admin, plain], admins: [admin])
+        for who in [owner, admin, plain] {
+            let real = move(base, from: who, to: keys(.random(32)))
+            let (_, newKey) = try #require(base.renewal(to: real))
+            let card = try #require(real.card(newKey))
+            var lower = 0
+            // Tries until a few come out lower than the real one (or a few thousand tries), as the attack would.
+            for _ in 0..<4_096 where lower < 8 {
+                // The same new card, a different epoch: exactly what the unlinked device can make.
+                let epoch = GroupEpoch.fresh(number: base.epoch + 1)
+                var forged = real
+                forged.members = real.members.map { $0.signingKey == newKey ? card : $0 }
+                forged.epochCheck = epoch.check
+                forged.sign(with: who)
+                #expect(base.accepts(forged) && base.renewal(to: forged)?.new == newKey, "it is a well-formed move on its own")
+                if forged.tieBreak.lexicographicallyPrecedes(real.tieBreak) { lower += 1 }
+                #expect(forged.contest(real, base: base) != .wins, "never wins over the real move it copied")
+                #expect(real.contest(forged, base: base) != .loses, "and the real move never loses to it")
+                #expect(forged.contest(real, base: base) == real.contest(forged, base: base), "the same outcome on every device")
+            }
+            #expect(lower > 0, "some tries did come out lower, and still didn't win")
+        }
+        // A newcomer (the junior card) grinding a move against an admin's change at the same number never wins.
+        let newcomer = keys(.random(32))
+        var withNew = base
+        withNew.members.append(MemberCard.make(newcomer, group: group, name: "n", avatar: nil, color: nil).withoutAvatar)
+        withNew.version += 1
+        withNew.sign(with: owner)
+        var byAdmin = withNew
+        byAdmin.title = "Renamed"
+        byAdmin.version += 1
+        byAdmin.sign(with: admin)
+        for n in 0..<64 {
+            let theirs = move(withNew, from: newcomer, to: keys(.random(32)))
+            #expect(withNew.accepts(theirs))
+            #expect(theirs.contest(byAdmin, base: withNew) == .loses && byAdmin.contest(theirs, base: withNew) == .wins, "try \(n)")
+            // Nor a newly made key that isn't in the settings at all.
+            var outsider = withNew
+            outsider.title = "try \(n)"
+            outsider.version += 1
+            outsider.sign(with: keys(.random(32)))
+            #expect(!withNew.accepts(outsider) && outsider.contest(byAdmin, base: withNew) == .loses)
+        }
+        // A move keeps the old key's place in the ranking: a member who moved stands where they stood.
+        let moved = move(base, from: plain, to: keys(.random(32)))
+        let (_, movedTo) = try #require(base.renewal(to: moved))
+        #expect(moved.seniority(of: movedTo) == base.seniority(of: plain.publicKey))
     }
 
     @Test func aLateSecondMoveOfAPlaceIsSeenAfterTheGroupMovedOn() {
