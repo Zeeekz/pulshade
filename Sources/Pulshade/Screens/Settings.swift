@@ -76,9 +76,9 @@ struct SettingsView: View {
                     case .profile, .pinned: ProfileEditScreen()
                     case .myProfile: MyProfileView()
                     case .profilePreview: MyProfileView(fromEditor: true)
-                    case .profileLinks: SettingsScreen(title: "Links", back: "Edit") { ProfileLinksEditor() }
-                    case .profileNotes: SettingsScreen(title: "Notes", back: "Edit") { ProfileNotesEditor() }
-                    case .profileCollectibles: SettingsScreen(title: "Collectibles", back: "Edit") { ShowcaseEditor() }
+                    case .profileLinks: SettingsScreen(title: "", back: "Edit") { ProfileLinksEditor() }
+                    case .profileNotes: SettingsScreen(title: "", back: "Edit") { ProfileNotesEditor() }
+                    case .profileCollectibles: SettingsScreen(title: "", back: "Edit") { ShowcaseEditor() }
                     case .invite: PeopleView(openChat: { model.requestedConversation = $0 }, inSettings: true)
                     case .handles: HandleSettings()
                     case .privacy: PrivacySettings()
@@ -539,16 +539,17 @@ struct ProfileEditScreen: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 4)
-            SettingsGroup {
-                TextField("", text: $name, prompt: Text("Name").foregroundStyle(Ink.faint))
+            SettingsGroup("Name") {
+                TextField("", text: $name, prompt: Text("Your name").foregroundStyle(Ink.faint))
                     .textFieldStyle(.plain)
                     .font(.system(size: 16))
                     .foregroundStyle(Ink.text)
                     .padding(.horizontal, 16).frame(minHeight: 50)
                     .onChange(of: name) { model.updateProfile { $0.name = name.trimmingCharacters(in: .whitespaces) } }
-                RowDivider()
+            }
+            SettingsGroup("Bio", footer: "Shown on your profile.") {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    TextField("", text: $bio, prompt: Text("Bio").foregroundStyle(Ink.faint), axis: .vertical)
+                    TextField("", text: $bio, prompt: Text("Write something about yourself").foregroundStyle(Ink.faint), axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(.system(size: 16))
                         .foregroundStyle(Ink.text)
@@ -567,7 +568,7 @@ struct ProfileEditScreen: View {
                 .padding(.horizontal, 16).padding(.vertical, 14)
                 .frame(minHeight: 50)
             }
-            SettingsGroup {
+            SettingsGroup("Profile") {
                 MenuRow(page: .handles, symbol: "at", color: .hex(0x3D8BFF), title: "Username", value: usernameValue)
                 RowDivider(inset: 56)
                 MenuRow(page: .profileLinks, symbol: "link", color: .hex(0x30B0C7), title: "Links",

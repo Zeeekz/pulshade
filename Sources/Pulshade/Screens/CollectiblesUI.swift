@@ -215,7 +215,30 @@ struct ShowcaseEditor: View {
         let held = model.collection(for: model.activePersona)
         let shown = model.showcase(for: model.activePersona)
         let list = model.collectibleList
-        SettingsGroup(footer: "Only friends see the ones you pick.") {
+        VStack(spacing: 22) {
+        PageHero(title: "Collectibles", text: "Pick up to \(AppModel.showcaseLimit) to show on your profile. Only friends see them.") {
+            HeroIcon(symbol: "sparkles", color: .hex(0xBF5AF2))
+        }
+        if held.isEmpty {
+            // Nothing held yet: the six places, empty, so the page shows what it will look like.
+            VStack(spacing: 12) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(0..<AppModel.showcaseLimit, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Ink.line, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                            .frame(height: 84)
+                            .overlay(Image(systemName: "sparkle").font(.system(size: 15)).foregroundStyle(Ink.faint.opacity(0.6)))
+                    }
+                }
+                Text("Nothing to show yet. Collectibles you get appear here.")
+                    .font(.system(size: 13)).foregroundStyle(Ink.faint)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(12)
+            .background(Ink.surface, in: .rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
+        }
+        SettingsGroup {
             if let list, !held.isEmpty {
                 Button { picking = true } label: {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
@@ -265,6 +288,7 @@ struct ShowcaseEditor: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
+        }
         }
         .sheet(isPresented: $picking) { NavigationStack { ShowcasePicker() } }
         .sheet(isPresented: $pickingBadge) { NavigationStack { NameBadgePicker() } }

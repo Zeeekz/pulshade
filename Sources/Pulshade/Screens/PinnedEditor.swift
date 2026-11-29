@@ -22,21 +22,28 @@ struct ProfileLinksEditor: View {
     }
 
     var body: some View {
-        SettingsGroup(footer: "Shown under your bio.") {
-            ForEach(Array(links.enumerated()), id: \.element.id) { i, link in
-                if i > 0 { RowDivider(inset: 62) }
-                linkRow(link)
-            }
-            if !links.isEmpty { RowDivider(inset: 16) }
-            HStack(spacing: 0) {
-                if !free(wallets: false).isEmpty {
-                    PinAddButton(title: "Add link", symbol: "link") { linkDraft = LinkDraft(wallets: false) }
+        VStack(spacing: 22) {
+            PageHero(title: "Links", text: "Your website, socials and wallets, shown as icons under your bio.") { BrandFan() }
+            if !links.isEmpty {
+                SettingsGroup("Your links") {
+                    ForEach(Array(links.enumerated()), id: \.element.id) { i, link in
+                        if i > 0 { RowDivider(inset: 62) }
+                        linkRow(link)
+                    }
                 }
-                if !free(wallets: false).isEmpty && !free(wallets: true).isEmpty {
-                    Rectangle().fill(Ink.line).frame(width: 1, height: 28)
+            }
+            VStack(spacing: 10) {
+                if !free(wallets: false).isEmpty {
+                    ChoiceCard(title: "Add a link", subtitle: "Website, X, Instagram and more",
+                               action: { linkDraft = LinkDraft(wallets: false) }) {
+                        HeroIcon(symbol: "link", color: .hex(0x30B0C7), size: 44)
+                    }
                 }
                 if !free(wallets: true).isEmpty {
-                    PinAddButton(title: "Add wallet", symbol: "wallet.bifold") { linkDraft = LinkDraft(wallets: true) }
+                    ChoiceCard(title: "Add a wallet", subtitle: "Bitcoin, Monero and more",
+                               action: { linkDraft = LinkDraft(wallets: true) }) {
+                        HeroIcon(symbol: "wallet.bifold.fill", color: .hex(0xF7931A), size: 44)
+                    }
                 }
             }
         }
@@ -120,16 +127,29 @@ struct ProfileNotesEditor: View {
     private var notes: [ProfileNote] { model.activeProfile.notes ?? [] }
 
     var body: some View {
-        SettingsGroup(footer: "Public, locked with a password, or for friends you choose.") {
-            ForEach(Array(notes.enumerated()), id: \.element.id) { i, note in
-                if i > 0 { RowDivider(inset: 62) }
-                noteRow(note)
+        VStack(spacing: 22) {
+            PageHero(title: "Notes", text: "Longer posts pinned to your profile. You choose who can read each one.") {
+                HeroIcon(symbol: "doc.text.fill", color: .hex(0xFF9F0A))
+            }
+            if notes.isEmpty {
+                SettingsGroup {
+                    FeatureRow(symbol: "globe", color: .hex(0x30D158), title: "Public", text: "Anyone who sees your profile")
+                    RowDivider(inset: 64)
+                    FeatureRow(symbol: "lock.fill", color: .hex(0xFF9F0A), title: "Locked", text: "Opens with a password you share")
+                    RowDivider(inset: 64)
+                    FeatureRow(symbol: "person.2.fill", color: .hex(0x3D8BFF), title: "Friends only", text: "Just the friends you pick")
+                }
+            } else {
+                SettingsGroup("Your notes", footer: "\(notes.count) of \(ProfileNote.maxCount)") {
+                    ForEach(Array(notes.enumerated()), id: \.element.id) { i, note in
+                        if i > 0 { RowDivider(inset: 62) }
+                        noteRow(note)
+                    }
+                }
             }
             if notes.count < ProfileNote.maxCount {
-                if !notes.isEmpty { RowDivider(inset: 16) }
-                HStack(spacing: 0) {
-                    PinAddButton(title: "New note", symbol: "square.and.pencil") { noteDraft = NoteDraft() }
-                }
+                Button { noteDraft = NoteDraft() } label: { Label("New note", systemImage: "square.and.pencil") }
+                    .buttonStyle(PrimaryButtonStyle())
             }
         }
         .confirms($pending)
