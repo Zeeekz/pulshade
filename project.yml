@@ -51,6 +51,23 @@ targets:
             *) echo "error: PULSHADE_RELAY must be an http(s) URL: $PULSHADE_RELAY"; exit 1 ;;
           esac
           if [ "$CONFIGURATION" = "Release" ]; then
+            # A release must never point into this machine or a private network, and plain http only for an onion
+            # service (Tor encrypts it end to end). Anything else would be reachable in the clear.
+            scheme="${PULSHADE_RELAY%%://*}"
+            rest="${PULSHADE_RELAY#*://}"
+            authority="${rest%%/*}"
+            case "$authority" in
+              \[*) echo "error: a release relay must be a hostname, not an IPv6 literal: $PULSHADE_RELAY"; exit 1 ;;
+            esac
+            host="${authority%%:*}"
+            host="${host##*@}"
+            case "$host" in
+              ""|localhost|0.0.0.0|127.*|10.*|192.168.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|"::1"|*.local)
+                echo "error: a release relay must not be a local or private address: $PULSHADE_RELAY"; exit 1 ;;
+            esac
+            if [ "$scheme" = "http" ] && [ "${host%.onion}" = "$host" ]; then
+              echo "error: a release relay over plain http must be an .onion: $PULSHADE_RELAY"; exit 1
+            fi
             # Without these a release ships unpinned, or with report and announcement authenticity checks silently off.
             [ -n "$PULSHADE_RELAY_PIN" ] || { echo "error: PULSHADE_RELAY_PIN is empty; a release build must pin its relay."; exit 1; }
             [ -n "$PULSHADE_ADMIN_KEY" ] || { echo "error: PULSHADE_ADMIN_KEY is empty; a release build must carry it."; exit 1; }

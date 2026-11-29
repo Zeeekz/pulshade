@@ -5368,20 +5368,21 @@ final class AppModel {
             if index(of: Conversation.announcementsID) == nil {
                 withAnimation(.snappy) { data.conversations.append(.announcements()) }
             }
-            let i = index(of: Conversation.announcementsID)!
-            for a in fresh.sorted(by: { $0.date < $1.date }) {
-                guard let id = UUID(uuidString: a.id) else { continue }
-                seen.insert(a.id.uppercased())
-                data.announcementsSeen.append(a.id.uppercased())
-                let message = Message(id: id, sender: Announcement.handle, text: String(a.text.prefix(Announcement.maxLength)),
-                                      date: min(a.sentAt, Date()), status: .delivered)
-                withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
-                if openConversation != Conversation.announcementsID || !appActive { data.conversations[i].unread += 1 }
-                if unnoticed.contains(a.id.uppercased()) { notify(message, at: i) }
+            if let i = index(of: Conversation.announcementsID) {
+                for a in fresh.sorted(by: { $0.date < $1.date }) {
+                    guard let id = UUID(uuidString: a.id) else { continue }
+                    seen.insert(a.id.uppercased())
+                    data.announcementsSeen.append(a.id.uppercased())
+                    let message = Message(id: id, sender: Announcement.handle, text: String(a.text.prefix(Announcement.maxLength)),
+                                          date: min(a.sentAt, Date()), status: .delivered)
+                    withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
+                    if openConversation != Conversation.announcementsID || !appActive { data.conversations[i].unread += 1 }
+                    if unnoticed.contains(a.id.uppercased()) { notify(message, at: i) }
+                }
+                data.conversations[i].messages.sort { $0.date < $1.date }
+                data.announcementsSeen = Array(data.announcementsSeen.suffix(200))
+                changed = true
             }
-            data.conversations[i].messages.sort { $0.date < $1.date }
-            data.announcementsSeen = Array(data.announcementsSeen.suffix(200))
-            changed = true
         }
         if changed { save() }
     }

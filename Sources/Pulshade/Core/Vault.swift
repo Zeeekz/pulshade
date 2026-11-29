@@ -1057,8 +1057,8 @@ struct Vault {
         let largest = real.compactMap { try? FileManager.default.attributesOfItem(atPath: dataURL(for: $0).path)[.size] as? Int }
             .max() ?? 0
         var sizes = [65_536]
-        while sizes.last! < largest * 2 { sizes.append(sizes.last! * 2) }
-        return sizes.randomElement()!
+        while let last = sizes.last, last < largest * 2 { sizes.append(last * 2) }
+        return sizes.randomElement() ?? 65_536
     }
 
     /// Overwrites every file with random bytes before deleting them, and revokes their Keychain keys.
