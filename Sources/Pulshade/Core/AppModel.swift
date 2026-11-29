@@ -5667,6 +5667,18 @@ final class AppModel {
         refreshPush()
     }
 
+    /// A message in a group or channel from someone you blocked. Like Telegram, blocking never shows anywhere on their
+    /// side and the group carries on as normal for everyone else: only this phone folds their messages away, behind
+    /// a "You blocked …" line with a tap to show it, and they bring no unread count or notification.
+    func foldedAsBlocked(_ m: Message, in c: Conversation) -> Bool {
+        (c.kind == .group || c.kind == .channel) && !m.isMine && !m.isSystem && data.blocked.contains(m.sender)
+    }
+
+    /// The name to show for someone you blocked: the one they had when blocked, if they're no longer known otherwise.
+    func blockedName(_ fingerprint: String) -> String {
+        contact(fingerprint) != nil ? displayName(fingerprint) : (data.blockedNames[fingerprint] ?? displayName(fingerprint))
+    }
+
     /// Lets someone reach you again. They come back only if one of you sends a new request.
     func unblock(_ fingerprint: String) {
         withAnimation(.snappy) {
@@ -9848,9 +9860,13 @@ final class AppModel {
         typing[data.conversations[i].id]?[sender.fingerprint] = nil
         withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
         if Self.isPending(message) { assembleClip(wire.id, persona: data.conversations[i].persona) }
-        if openConversation != data.conversations[i].id || !appActive { data.conversations[i].unread += 1 }
-        if !data.conversations[i].muted { data.conversations[i].archived = false }
-        notify(message, at: i)
+        // Someone you blocked, in a group you share: kept (folded away in the chat) but quiet.
+        let blockedSender = foldedAsBlocked(message, in: data.conversations[i])
+        if !blockedSender {
+            if openConversation != data.conversations[i].id || !appActive { data.conversations[i].unread += 1 }
+            if !data.conversations[i].muted { data.conversations[i].archived = false }
+            notify(message, at: i)
+        }
         // Only a direct chat has ticks (a group's mail is "sent" once it's in the mailbox). Seen straight away when the chat
         // is open in front of you.
         // Not from a message request: a tick for each message would tell a stranger when this phone is online.

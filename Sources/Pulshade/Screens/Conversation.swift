@@ -45,6 +45,8 @@ struct ConversationView: View {
     @State private var dismissedPreview: String?
     @State private var previewTask: Task<Void, Never>?
     @State private var flash: UUID?
+    /// Messages from someone you blocked that you tapped to show.
+    @State private var shownBlocked: Set<UUID> = []
     /// The chat follows the bottom as it fills and settles, until you scroll away from it yourself.
     @State private var pinnedToEnd = true
     /// The first moment after the chat opens, while its rows are still being measured.
@@ -456,6 +458,11 @@ struct ConversationView: View {
                             }
                             if m.isSystem {
                                 SystemPill(text: m.text).padding(.vertical, 8)
+                            } else if model.foldedAsBlocked(m, in: c), !shownBlocked.contains(m.id) {
+                                BlockedFold(name: model.blockedName(m.sender)) {
+                                    withAnimation(.snappy) { _ = shownBlocked.insert(m.id) }
+                                }
+                                .padding(.vertical, 4)
                             } else {
                                 bubble(m, prev: prev, next: next, in: c, unsent: unsent, proxy: proxy)
                                     .equatable()
@@ -2006,6 +2013,33 @@ private struct SystemPill: View {
             .background(Ink.raised.opacity(0.6), in: .capsule)
             .overlay(Capsule().strokeBorder(theme.accent.opacity(0.25)))
             .frame(maxWidth: .infinity)
+    }
+}
+
+/// A message from someone you blocked, folded away (as Telegram's apps that offer it do): who it's from and a tap to
+/// show it. Only this phone knows: they and everyone else in the group see the chat as normal.
+private struct BlockedFold: View {
+    @Environment(\.theme) private var theme
+    var name: String
+    var show: () -> Void
+    var body: some View {
+        Button(action: show) {
+            HStack(spacing: 6) {
+                Image(systemName: "hand.raised.fill").font(.system(size: 11))
+                Text("You blocked \(String(name.prefix(40)))").foregroundStyle(Ink.dim)
+                Text("·").foregroundStyle(Ink.faint)
+                Text("Show message").foregroundStyle(theme.accent)
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Ink.faint)
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Ink.raised.opacity(0.6), in: .capsule)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 34)
+        .accessibilityLabel("Message from \(name), who you blocked. Show message")
     }
 }
 

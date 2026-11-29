@@ -1158,7 +1158,12 @@ struct ChatRow: View {
                         .foregroundStyle(Ink.faint)
                 }
                 HStack(spacing: 6) {
-                    if let last = c.messages.last {
+                    if let last = c.messages.last, model.foldedAsBlocked(last, in: c) {
+                        Text("Message from someone you blocked")
+                            .font(.system(size: lineSize))
+                            .foregroundStyle(Ink.faint)
+                            .lineLimit(1)
+                    } else if let last = c.messages.last {
                         if last.image != nil { Image(systemName: "photo").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
                         if last.voice != nil { Image(systemName: "waveform").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
                         if last.expiresAt != nil || c.disappearAfter != nil {
