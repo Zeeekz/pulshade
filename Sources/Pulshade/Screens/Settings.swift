@@ -26,29 +26,31 @@ struct SettingsView: View {
             ScrollView {
                 VStack(spacing: 22) {
                     header
-                    SettingsGroup {
+                    SettingsGroup("Profile") {
                         MenuRow(page: .profile, symbol: "pencil", color: .hex(0x3D8BFF), title: "Edit profile",
                                 value: model.activeProfile.handle.map { "@\($0)" } ?? "No username")
                         RowDivider(inset: 54)
                         MenuRow(page: .invite, symbol: "person.badge.plus", color: .hex(0x30D158), title: "Add a friend",
                                 value: "Code, link or @username")
                     }
-                    SettingsGroup {
+                    SettingsGroup("Security") {
                         MenuRow(page: .privacy, symbol: "lock.fill", color: .hex(0x8E8E93), title: "Privacy & Security")
                         RowDivider(inset: 54)
                         MenuRow(page: .notifications, symbol: "bell.badge.fill", color: .hex(0xFF453A), title: "Notifications",
                                 value: model.data.security.notifications ? "On" : "Off")
-                        RowDivider(inset: 54)
+                    }
+                    SettingsGroup("App") {
                         MenuRow(page: .appearance, symbol: "paintpalette.fill", color: .hex(0x30B0FF), title: "Appearance",
                                 value: model.theme.name)
                         RowDivider(inset: 54)
                         MenuRow(page: .storage, symbol: "internaldrive.fill", color: .hex(0x8E8E93), title: "Storage",
                                 value: ByteCountFormatter.string(fromByteCount: Int64(model.receivedMediaBytes), countStyle: .file))
                     }
-                    SettingsGroup {
+                    SettingsGroup("Connection") {
                         MenuRow(page: .network, symbol: "antenna.radiowaves.left.and.right", color: .hex(0x30D158), title: "Network",
                                 value: model.link == .online ? anonymityValue : model.connecting ? "Connecting…" : "Offline")
-                        RowDivider(inset: 54)
+                    }
+                    SettingsGroup("Account") {
                         MenuRow(page: .account, symbol: "key.fill", color: .hex(0xBF5AF2), title: "Account & Recovery")
                     }
                     HStack(spacing: 8) {
@@ -134,7 +136,7 @@ struct SettingsView: View {
         NavigationLink(value: SettingsPage.myProfile) {
             HStack(spacing: 14) {
                 Avatar(image: model.activeProfile.avatar, seed: model.fingerprint, size: 64, showsStory: false)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(model.activeProfile.displayName)
                         .font(.system(size: 20, weight: .semibold))
                         .foregroundStyle(Ink.text)
@@ -143,7 +145,6 @@ struct SettingsView: View {
                         .font(.system(size: 14))
                         .foregroundStyle(model.activeProfile.handle == nil ? Ink.faint : theme.accent)
                         .lineLimit(1)
-                    Text("View profile").font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.faint)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.faint)
@@ -831,7 +832,7 @@ private struct PrivacySettings: View {
 
     var body: some View {
         SettingsScreen(title: "Privacy & Security") {
-            SettingsGroup {
+            SettingsGroup("Security") {
                 MenuRow(page: .privacyLock, symbol: "lock.fill", color: .hex(0x8E8E93), title: "Lock & screen",
                         value: model.hasShortPIN ? "Change your 4-digit PIN"
                             : model.data.security.lockImmediately ? "Immediately"
@@ -840,15 +841,16 @@ private struct PrivacySettings: View {
                 MenuRow(page: .privacyHolds, symbol: "flame.fill", color: .hex(0xFF5A36), title: "Burn hold times",
                         value: [LeaveMode.lock, .detach, .burn].map { shortHold($0.hold(in: model.data.security)) }.joined(separator: " · "))
                 RowDivider(inset: 54)
-                MenuRow(page: .privacyMessages, symbol: "bubble.left.and.bubble.right.fill", color: .hex(0x3D8BFF), title: "What others see")
-                RowDivider(inset: 54)
                 MenuRow(page: .privacyPasscodes, symbol: "theatermasks.fill", color: .hex(0xFF9F0A), title: "Decoy & panic passcodes",
                         value: model.hasDecoy || model.hasPanic ? "On" : "Off")
+            }
+            SettingsGroup("Privacy") {
+                MenuRow(page: .privacyMessages, symbol: "bubble.left.and.bubble.right.fill", color: .hex(0x3D8BFF), title: "What others see")
                 RowDivider(inset: 54)
                 MenuRow(page: .blocked, symbol: "hand.raised.fill", color: .hex(0xFF453A), title: "Blocked",
                         value: model.data.blocked.isEmpty ? "Nobody" : "\(model.data.blocked.count)")
             }
-            SettingsGroup {
+            SettingsGroup("Backup") {
                 MenuRow(page: .privacyBackup, symbol: "externaldrive.fill.badge.checkmark", color: .hex(0x30D158), title: "Backup",
                         value: model.data.security.keepBackup ? "On" : "Off")
             }
@@ -905,7 +907,7 @@ private struct LockSettings: View {
         SettingsScreen(title: "Lock & screen", back: "Privacy") {
             // Shown in a decoy too: a page with no passcode row would give the decoy away.
             SettingsGroup("Passcode", footer: model.hasShortPIN
-                          ? "Your PIN is only 4 digits, which can be guessed. New ones need at least 6 digits; a passcode with letters is stronger still. Change it now."
+                          ? "Your PIN is only 4 digits, which can be guessed. Change it for a passcode of at least 6 digits."
                           : "A longer passcode is the strongest protection you control.") {
                 ActionRow(title: model.hasShortPIN ? "Change your 4-digit PIN" : "Change passcode") { changing = true }
                 RowDivider()
@@ -913,14 +915,11 @@ private struct LockSettings: View {
                               selected: model.wipeAfterAttempts, label: { $0 == 0 ? "Off" : "\($0) in a row" }) { n in
                     if n == 0 || n >= 10 { model.setWipeAfterAttempts(n) } else { confirmWipe = n }
                 }
-                Text(wipeFooter)
-                    .font(.system(size: 12)).foregroundStyle(Ink.faint)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .fixedSize(horizontal: false, vertical: true)
             }
+            LearnMore(title: "What a wipe does", text: wipeFooter)
             SettingsGroup("Lock", footer: model.biometricsBlocked
                           ? "\(Vault.biometryName) is off while a decoy or panic passcode is set."
-                          : "Locks PULSHADE when you leave it, so a borrowed or stolen phone shows nothing.") {
+                          : "Locks PULSHADE when you leave it.") {
                 if Vault.biometricsAvailable {
                     SettingRow("Unlock with \(Vault.biometryName)") {
                         Toggle("Unlock with \(Vault.biometryName)", isOn: Binding(get: { biometrics }, set: { on in
@@ -943,17 +942,14 @@ private struct LockSettings: View {
                 }
                 RowDivider()
                 SecurityToggle(title: "Close everything when it locks", key: \.fullLock)
-                Text(lockFooter)
-                    .font(.system(size: 12)).foregroundStyle(Ink.faint)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            SettingsGroup("Screen", footer: "Keeps chats out of screenshots, screen recordings and the app switcher.") {
+            LearnMore(title: "What an automatic lock does", text: lockFooter)
+            SettingsGroup("Screen", footer: "Keeps chats out of screenshots, recordings and the app switcher.") {
                 SecurityToggle(title: "Hide in app switcher", key: \.blurWhenInactive)
                 RowDivider()
                 SecurityToggle(title: "Block screenshots & recording", key: \.blockCapture)
             }
-            SettingsGroup("Saving", footer: "Saved photos and videos go to your Photos library, outside Pulshade's encryption. Burn can't erase them.") {
+            SettingsGroup("Saving", footer: "Saved media goes to Photos, outside PULSHADE's encryption. Burn can't erase it.") {
                 SecurityToggle(title: "Warn before saving photos and videos", key: \.warnBeforeSaving)
             }
         }
@@ -1158,7 +1154,7 @@ private struct BackupSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Backup", back: "Privacy") {
-            SettingsGroup("Backup", footer: "A sealed copy of your profile, contacts, groups and settings (never messages) on the relay. Only your recovery code opens it. Off erases it.") {
+            SettingsGroup("Sealed backup", footer: "A sealed copy of your profile, contacts, groups and settings (never messages) on the relay. Only your recovery code opens it. Off erases it.") {
                 SettingRow("Keep a sealed backup") {
                     Toggle("Keep a sealed backup", isOn: Binding(get: { model.data.security.keepBackup },
                                              set: { v in withAnimation(.snappy) { model.setKeepBackup(v) } }))
@@ -1182,7 +1178,7 @@ private struct BlockedSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Blocked", back: "Privacy") {
-            SettingsGroup(footer: "Blocked people's messages are dropped without telling them.") {
+            SettingsGroup("Blocked people", footer: "Blocked people's messages are dropped without telling them.") {
                 if model.data.blocked.isEmpty {
                     SettingRow("Nobody") { EmptyView() }
                 } else {
@@ -1210,7 +1206,7 @@ private struct NotificationSettings: View {
         let on = model.data.security.notifications
         let security = model.data.security
         SettingsScreen(title: "Notifications") {
-            SettingsGroup(footer: on && security.notificationContent != .hidden
+            SettingsGroup("Alerts", footer: on && security.notificationContent != .hidden
                           ? "The system keeps notification text outside PULSHADE's encryption." : nil) {
                 SecurityToggle(title: "Notifications", key: \.notifications)
                 if on {
@@ -1417,7 +1413,7 @@ private struct StorageSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Storage") {
-            SettingsGroup(footer: "Only received photos, videos, voice notes and story media. Your own messages and text are never removed.") {
+            SettingsGroup("Media", footer: "Only received photos, videos, voice notes and story media. Your own messages and text are never removed.") {
                 SettingRow("Received media") {
                     Text(size(model.receivedMediaBytes)).font(.system(size: 14)).foregroundStyle(Ink.faint)
                 }
@@ -1520,7 +1516,7 @@ private struct NetworkSettings: View {
                     }
                 }
             }
-            SettingsGroup("Tor", footer: torFooter) {
+            SettingsGroup("Tor", footer: torShortFooter) {
                 SettingRow("Connect over Tor") {
                     Toggle("Connect over Tor", isOn: Binding(get: { torLocked || model.data.security.tor },
                                              set: { v in
@@ -1532,8 +1528,9 @@ private struct NetworkSettings: View {
                         .disabled(torLocked)
                 }
             }
+            LearnMore(title: "What Tor does", text: torFooter)
             if torLocked || model.data.security.tor {
-                SettingsGroup("Bridges", footer: bridgesFooter) {
+                SettingsGroup("Bridges", footer: bridgesShortFooter) {
                     ChoiceRows(values: Bridges.choices, selected: bridges, label: \.title) { choice in
                         if choice == .custom { editingBridges = true; return }
                         bridges = choice
@@ -1550,8 +1547,9 @@ private struct NetworkSettings: View {
                         .buttonStyle(.plain)
                     }
                 }
+                LearnMore(title: "About bridges", text: bridgesFooter)
             }
-            SettingsGroup(footer: "The route to the relay, hop by hop, and what it can see.") {
+            SettingsGroup("Route", footer: "What the relay and the hops before it can see.") {
                 MenuRow(page: .anonymity, symbol: "eye.slash.fill", color: .hex(0x64D2FF), title: "Anonymity Report",
                         value: nil)
             }
@@ -1634,6 +1632,26 @@ private struct NetworkSettings: View {
         if seconds < 60 { return "\(seconds) s" + suffix }
         if seconds < 3600 { return "\(seconds / 60) min" + suffix }
         return "\(seconds / 3600) h" + suffix
+    }
+
+    /// A line under the Tor row; the detail is under "What Tor does".
+    private var torShortFooter: String {
+        if torLocked { return "Always on: the relay is only reachable over Tor." }
+        if model.data.security.tor && localRelay { return "Can't reach a relay on your own network." }
+        if !model.data.security.tor { return "Off: the server sees your IP address." }
+        return "Hides your IP from the server. Slower."
+    }
+
+    /// A line under the bridges; the detail is under "About bridges".
+    private var bridgesShortFooter: String {
+        let what: String
+        switch bridges {
+        case .auto: what = "Picks a route automatically."
+        case .off: what = "Connects to Tor directly."
+        case .snowflake: what = "Disguises Tor as a video call."
+        case .custom: what = "Your own bridges."
+        }
+        return bridgesPending ? what + " Applies next time PULSHADE opens." : what
     }
 
     private var torFooter: String {
