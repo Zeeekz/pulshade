@@ -307,8 +307,9 @@ struct GroupSettings: Codable, Equatable {
             && title.count <= 100 && (about?.count ?? 0) <= 500 && title.utf8.count <= 400 && (about?.utf8.count ?? 0) <= 2_000
     }
 
-    /// Every card carries an ML-KEM key (about 1.6 KB in the settings), so the settings of a group this size still fit one
-    /// envelope; `fitsInMailbox` has the last word.
+    /// Every card carries an ML-KEM key (about 1.6 KB in the settings), and a new epoch's key is sealed to each member in
+    /// one envelope (`GroupRekey`, about 1.5 KB a copy), which is what holds a group to this size. Settings too big for an
+    /// envelope go through the blob store (`SettingsRef`); `fitsInMailbox` has the last word.
     static let maxMembers = 1_000
 
     /// Orders two versions with the same number and the same signer (two of one account's devices changed the group at
@@ -367,10 +368,11 @@ struct GroupSettings: Codable, Equatable {
         return added.count == 1 ? added[0] : Data()
     }
 
-    /// Whether these settings, posted to the mailbox, fit the relay's largest group envelope once sealed and padded.
+    /// Whether these settings can be posted to the mailbox: inline, when they fit one envelope, or else through the blob
+    /// store, up to the most a reference may name (`SettingsRef.maxSize`).
     var fitsInMailbox: Bool {
-        guard let payload = try? Payload.groupSettings(self).wire(framed: false) else { return false }
-        return GroupSeal.fits(payload: payload.count)
+        guard let plain = SettingsRef.encode(self) else { return false }
+        return plain.count <= SettingsRef.maxSize
     }
 
     /// A version further on than the next, signed by the owner: the owner may change anything (but who owns it), so a
@@ -1194,6 +1196,11 @@ struct GroupOutgoing: Codable, Equatable {
     var catchUp: Bool?
     /// Sent again for a member who was away: nothing to record, the original is already kept.
     var replay: Bool?
+    /// A reference to settings on the blob store (`SettingsRef.id`) whose upload isn't done yet: the post waits until it
+    /// is, so nobody is pointed at a copy that isn't there.
+    var waits: String?
+    /// Carries the group's settings (inline or as a reference): one never goes before an earlier one still waiting.
+    var settings: Bool?
 }
 
 /// A post this device made, kept (sealed, as posted) until it has read it back from the mailbox, which shows the relay
@@ -1415,6 +1422,11 @@ struct SharedGroup: Codable, Equatable {
     /// them, or, for a member who moved to new keys, whoever brought in the key they moved from. Kept for those still
     /// listed. A dispute over a member's keys holds back everyone those keys brought in too (`broughtIn`).
     var addedBy: [String: Data]?
+    /// This device's copies of the group's settings on the blob store, newest last (`SettingsUpload`): ones still going
+    /// up, and the last few done, so the same settings can be named again without uploading them again.
+    var settingsUploads: [SettingsUpload]?
+    /// Settings read from the mailbox as references, waiting to be fetched, in the order they were posted (`SettingsFetch`).
+    var settingsFetches: [SettingsFetch]?
 
     /// Notes who `next`, taken in place of `base`, brought in.
     mutating func noteAdded(from base: GroupSettings, to next: GroupSettings) {

@@ -208,10 +208,16 @@ enum Payload: Codable, Equatable {
     /// Over a 1:1 chat: you're being added to a group that shares one mailbox (see `GroupInvite`). Only sent to apps
     /// that said they take part in those.
     case groupInvite(GroupInvite)
+    /// The same, for a group whose settings are too big to travel inline: they are on the blob store (`SettingsRef`), and
+    /// the invite is taken once they have been fetched and checked. Apps from before can't read it and drop it.
+    case groupInviteRef(GroupInviteRef)
     /// Over a 1:1 chat, the answer to an invite: the card the newcomer will use in that group.
     case groupJoin(group: UUID, card: MemberCard)
     /// In a group's mailbox: a new version of its settings.
     case groupSettings(GroupSettings)
+    /// In a group's mailbox: a new version of its settings, too big to go inline, on the blob store (`SettingsRef`). Read
+    /// like `groupSettings` once fetched. Apps from before can't read it and drop it.
+    case groupSettingsRef(SettingsRef)
     /// In a group's mailbox: the next epoch's key, sealed to each member who stays.
     case groupRekey(GroupRekey)
     /// In a group's mailbox: the group's join links and bans, signed by an admin. Apps from before links don't read it.

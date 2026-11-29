@@ -562,6 +562,16 @@ when every follower's app takes part (bit 6, see 7a-i below).
   says nothing in one): there a follower who was away longer than the mail lives can miss posts.
 - **Pictures** are not in the settings: a card signs a hash of its picture, and each member posts their card with the
   picture into the mailbox.
+- **Big settings** (from build 24). Settings that wouldn't fit one group envelope (2 MiB; a group of roughly 900 or
+  more with long names) don't go inline: they are sealed with a fresh 32-byte key, padded and uploaded once to the blob store (section 9), and
+  the post (`groupSettingsRef`), invite (`groupInviteRef`) or join-link answer (`admittedRef`) carries a reference: blob
+  id, key, size, SHA-256 of the encoded settings, expiry, padded size, and the group and version. The post or invite
+  waits until the upload is done. A reader fetches only references it could take (from a member, the next version or the
+  owner's, padded exactly, each copy once), naming at most 16 MiB, checks size,
+  hash, group and version, and then checks the settings exactly as inline ones (signer, signature, allowed change), in
+  the order they were posted. A copy lives 14 days and is named again only with 8 left; a failed fetch is retried, a
+  gone copy is let go without dropping the group. Apps from before can't read these forms and drop them. See
+  `docs/groups-design.md` section 24.
 - **Leaving and removal.** Removing someone starts a new epoch: its key is sealed to each remaining member's group
   agreement key (X25519, a one-off key per hand-out) and posted in the old mailbox, followed by settings that move to the
   new one. The person removed can still read the old mailbox, never the new. A member who leaves says so in the mailbox

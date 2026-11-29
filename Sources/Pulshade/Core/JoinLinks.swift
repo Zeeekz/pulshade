@@ -346,6 +346,8 @@ enum JoinMail: Codable, Equatable {
     case request(JoinRequest)
     /// You're in: the settings that name you and the epoch they're in.
     case admitted(GroupInvite)
+    /// The same, with settings too big to go inline on the blob store. Apps from before can't read it and keep waiting.
+    case admittedRef(GroupInviteRef)
     case declined(group: UUID)
 }
 

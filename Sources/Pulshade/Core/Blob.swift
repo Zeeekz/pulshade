@@ -387,7 +387,8 @@ enum BlobTransfer {
             let high = min(upto * BlobCrypto.sealedPiece, a.storedSize) - 1
             let sealed = try await getWithRetry(client, a.id, low...high)
             guard sealed.count == high - low + 1 else { throw BlobError.damaged }
-            for piece in index..<min(upto, real) {
+            // A batch made only of padding (past the sealed file's last piece) has nothing to open.
+            for piece in index..<max(index, min(upto, real)) {
                 let start = piece * BlobCrypto.sealedPiece - low
                 // The sealed file ends at `sealedSize`; what follows in the last piece is padding.
                 let end = min(start + BlobCrypto.sealedPiece, a.sealedSize - low)

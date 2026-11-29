@@ -2462,6 +2462,16 @@ final class AppModel {
 
     /// Shared groups whose outbox is being posted right now.
     @ObservationIgnored var groupFlushing: Set<UUID> = []
+    /// Group settings bigger than this go through the blob store (`SettingsRef.inlineLimit`; tests make it smaller).
+    @ObservationIgnored var settingsInlineLimit = SettingsRef.inlineLimit
+    /// Settings uploads and fetches running now: uploads, invites and admissions by blob id, mailbox fetches by
+    /// conversation (one at a time per group). Memory only.
+    @ObservationIgnored var settingsUploading: Set<String> = []
+    @ObservationIgnored var settingsFetching: Set<UUID> = []
+    @ObservationIgnored var inviteFetching: Set<String> = []
+    @ObservationIgnored var admissionFetching: Set<String> = []
+    /// Settings copies already fetched (or tried) per group, by blob id and by poster and version. Memory only.
+    @ObservationIgnored var settingsFetchSeen: [UUID: Set<String>] = [:]
     /// `flushPartingPosts` is running.
     @ObservationIgnored var partingFlushing = false
     /// When each group mailbox was last read to the end in this run, by group and epoch: a post that hasn't come back is
@@ -3101,6 +3111,10 @@ final class AppModel {
         }
         for story in data.stories where story.author == "me" {
             if let a = story.clipBlob { wipes.append(BlobWipe(id: a.id, secret: a.secret, expires: a.expires)) }
+        }
+        // Copies of groups' settings this device put on the blob store.
+        for convo in data.conversations {
+            for u in convo.shared?.settingsUploads ?? [] { wipes.append(BlobWipe(id: u.ref.id, secret: u.secret, expires: u.ref.expires)) }
         }
         // All at once, so the wipe stays instant, but each on a connection of its own, so the relay isn't handed every
         // file of the account (every persona's) together in its last moments.
@@ -6314,6 +6328,16 @@ final class AppModel {
     /// Every one of their devices gets its own copy.
     private func enqueue(_ payload: Payload, to contact: Contact, message: UUID? = nil, resendOf: UUID? = nil) {
         guard let i = contactIndex(contact.fingerprint, contact.persona) else { return }
+        // An invite to a group whose settings are too big to go inline names a copy on the blob store instead; it waits
+        // (in `sendPending`) until that is there.
+        var payload = payload
+        if case let .groupInvite(invite) = payload, SettingsRef.needsBlob(invite.settings, limit: settingsInlineLimit) {
+            guard let g = groupIndex(invite.settings.group, persona: contact.persona), var shared = data.conversations[g].shared,
+                  let (ref, done) = settingsBlob(invite.settings, in: &shared) else { return }
+            data.conversations[g].shared = shared
+            payload = .groupInviteRef(GroupInviteRef(invite, settings: ref))
+            if !done { tendSettingsUploads() }
+        }
         for d in data.contacts[i].devices.indices where !isDormant(contact: i, device: d) {
             // A friend's device you haven't allowed only keeps what's worth having later: no signals, no calls (an old
             // one would ring when you allow it).
@@ -6365,6 +6389,16 @@ final class AppModel {
                 if pending.isEmpty { continue }
             }
             for item in pending {
+                // An invite naming settings still going up to the blob store waits for them; one whose copy runs out within
+                // half a day is dropped. (An upload no longer listed was done and has made way for newer ones: one given
+                // up takes its invites with it.)
+                if case let .groupInviteRef(ref) = item.payload {
+                    guard ref.settings.expires.timeIntervalSince(RelayClock.now) > 12 * 3600 else { continue }
+                    if settingsUpload(ref.settings.id, group: ref.settings.group, persona: data.contacts[i].persona)?.done == false {
+                        data.contacts[i].devices[d].pending.append(item)
+                        continue
+                    }
+                }
                 // To an app that reads frames, big things go without the base64 that nearly doubles them at each
                 // layer. Short messages are sent exactly as before.
                 let frames = data.contacts[i].devices[d].readsFrames == true
@@ -7876,6 +7910,7 @@ final class AppModel {
     private func housekeep() async {
         drainHelperInbox()
         tendSharedGroups()
+        tendSettingsTransfers()
         tendJoinLinks()
         tendPublicNamesNow()
         tendStoryUpload()
@@ -9250,6 +9285,8 @@ final class AppModel {
             break
         case let .groupInvite(invite):
             acceptGroupInvite(invite, from: sender)
+        case let .groupInviteRef(ref):
+            queueInviteFetch(ref, from: sender)
         case let .groupJoin(group, card):
             acceptGroupJoin(group, card: card, from: sender)
         case .channelHistory:
@@ -9272,8 +9309,8 @@ final class AppModel {
         case let .groupChainKeys(group, keys):
             guard !sender.isSelf else { break }
             takeChainKeysFromInviter(group, keys: keys, from: sender)
-        case .groupSettings, .groupRekey, .groupLinks, .groupRoster, .groupKeyWanted, .groupCatchUp, .memberCard, .friendAsk, .membersAdded, .left,
-             .groupDirect:
+        case .groupSettings, .groupSettingsRef, .groupRekey, .groupLinks, .groupRoster, .groupKeyWanted, .groupCatchUp, .memberCard, .friendAsk,
+             .membersAdded, .left, .groupDirect:
             // Only ever said in a group's own mailbox.
             break
         case .deviceRemoved:
@@ -10814,6 +10851,15 @@ extension AppModel {
             c.shared?.lastFetch = nil
             c.shared?.catchUpSince = nil
             c.shared?.catchUpAsked = nil
+            // Uploads still going belong with the outbox; fetches waiting are this device's own. Only finished uploads
+            // stay (their erase secrets, without the settings themselves).
+            let finished = c.shared?.settingsUploads?.filter(\.done).map { upload -> SettingsUpload in
+                var u = upload
+                u.plain = nil
+                return u
+            }
+            c.shared?.settingsUploads = finished
+            c.shared?.settingsFetches = nil
             return c
         }
         kept.stories = []
@@ -10824,6 +10870,7 @@ extension AppModel {
         kept.mediaFillers = nil
         // Reader uses this device still has to spend are about files it sent: chat, like the rest.
         kept.blobSpends = []
+        kept.inviteFetches = []
         kept.requests = []
         kept.outbox = []
         kept.chatCodes = []
@@ -12836,11 +12883,24 @@ extension AppModel {
         let tag = shared.myTag ?? .random(GroupSeal.deviceLength)
         shared.myTag = tag
         if payload.goesWithoutChain {
+            // Settings too big to go inline go up to the blob store, and the post names them; it waits until they're there.
+            var payload = payload
+            var waits: String?
+            var carriesSettings = false
+            if case let .groupSettings(settings) = payload {
+                carriesSettings = true
+                if SettingsRef.needsBlob(settings, limit: settingsInlineLimit) {
+                    guard let (ref, done) = settingsBlob(settings, in: &shared) else { return }
+                    payload = .groupSettingsRef(ref)
+                    waits = done ? nil : ref.id
+                }
+            }
             guard epoch.number != 0, let plain = try? payload.wire(framed: false), GroupSeal.fits(payload: plain.count),
                   let blob = try? GroupSeal.sealDirect(plain, group: data.conversations[i].wireID, epoch: epoch, keys: keys, device: tag) else { return }
             shared.outbox.append(GroupOutgoing(sendID: epoch.sendID, days: epoch.days, blob: blob, message: nil, wake: payload.wakes,
-                                               ephemeral: false, epoch: epoch.number))
+                                               ephemeral: false, epoch: epoch.number, waits: waits, settings: carriesSettings ? true : nil))
             data.conversations[i].shared = shared
+            if waits != nil { tendSettingsUploads() }
             kick()
             return
         }
@@ -12898,7 +12958,7 @@ extension AppModel {
                 groupFlushing.remove(id)
                 sendLanes.note(lane.name, busy: -1)
             }
-            while let next = index(of: id).flatMap({ data.conversations[$0].shared?.outbox.first }) {
+            while let next = index(of: id).flatMap({ nextGroupPost(at: $0) }) {
                 // Typing that waited too long means nothing now.
                 if next.ephemeral, Date().timeIntervalSince(next.queued) > 10 {
                     if let i = index(of: id) { data.conversations[i].shared?.outbox.removeAll { $0.id == next.id } }
@@ -13358,8 +13418,10 @@ extension AppModel {
         // From a key whose place this device saw moved: a late copy of another move of that place is what's looked for.
         if !shared.settings.isMember(outer.sender), outer.isDirect, shared.renewals?.contains(where: { $0.old == outer.sender }) == true {
             data.conversations[i].shared = shared
-            if outer.inner.count <= GroupSeal.maxPadded, case let .groupSettings(next)? = try? Payload.fromWire(outer.inner),
-               next.signer == outer.sender { checkMovedPlace(next, at: i) }
+            if outer.inner.count <= GroupSeal.maxPadded, let payload = try? Payload.fromWire(outer.inner) {
+                if case let .groupSettings(next) = payload, next.signer == outer.sender { checkMovedPlace(next, at: i) }
+                if case let .groupSettingsRef(ref) = payload { queueSettingsFetch(ref, signer: outer.sender, moved: true, at: i) }
+            }
             return
         }
         // Keys two devices fought over: nothing they post is read until an admin adds them again.
@@ -13447,7 +13509,14 @@ extension AppModel {
         switch payload {
         case let .groupSettings(next):
             guard next.signer == outer.sender else { return }
-            adoptSettings(next, at: i)
+            // Behind settings still being fetched, these wait their turn, so versions are taken in the order they came.
+            if data.conversations[i].shared?.settingsFetches?.isEmpty == false {
+                queueSettingsFetch(nil, inline: next, signer: outer.sender, at: i)
+            } else {
+                adoptSettings(next, at: i)
+            }
+        case let .groupSettingsRef(ref):
+            queueSettingsFetch(ref, signer: outer.sender, at: i)
         case let .groupRekey(rekey):
             // Kept as a candidate; the settings that follow say which key the group moves to.
             guard rekey.group == gid, groupNumberRange.contains(rekey.epoch), (1...7).contains(rekey.days),
@@ -14433,7 +14502,7 @@ extension Payload {
     /// Worth waking a locked phone for.
     var wakes: Bool {
         switch self {
-        case .message, .groupSettings, .groupRekey: true
+        case .message, .groupSettings, .groupSettingsRef, .groupRekey: true
         default: false
         }
     }
@@ -14446,7 +14515,7 @@ extension Payload {
     /// An invite to a group: worth waking a locked phone for, so it's taken up at once.
     var isInvite: Bool {
         switch self {
-        case .groupInvite: true
+        case .groupInvite, .groupInviteRef: true
         default: false
         }
     }
@@ -14464,7 +14533,7 @@ extension Payload {
     /// since, and with them who posted when and the settings. Never what anyone wrote: that stays on the chains.
     var goesWithoutChain: Bool {
         switch self {
-        case .groupSettings, .groupRekey, .left, .chatDeleted: true
+        case .groupSettings, .groupSettingsRef, .groupRekey, .left, .chatDeleted: true
         default: false
         }
     }
@@ -14472,8 +14541,8 @@ extension Payload {
     /// Something people said (not the group's own housekeeping): a newcomer shouldn't be able to read it.
     var isChat: Bool {
         switch self {
-        case .groupSettings, .groupRekey, .groupLinks, .groupRoster, .groupKeyWanted, .groupCatchUp, .friendAsk, .membersAdded, .typing, .memberCard,
-             .groupDirect, .groupChainWanted, .groupChainKeys: false
+        case .groupSettings, .groupSettingsRef, .groupRekey, .groupLinks, .groupRoster, .groupKeyWanted, .groupCatchUp, .friendAsk, .membersAdded,
+             .typing, .memberCard, .groupDirect, .groupChainWanted, .groupChainKeys: false
         default: true
         }
     }
@@ -15059,11 +15128,24 @@ extension AppModel {
         // By who asked (whatever mailbox they named, so asking with many mailboxes doesn't get many answers) and by the kind
         // of answer, so a yes doesn't hold back a later no.
         let kind: String
+        var mail = mail
+        var waits: String?
         switch mail {
-        case .admitted: kind = "yes"
+        case let .admitted(invite):
+            kind = "yes"
+            // Settings too big to go inline go up to the blob store; the answer waits until they're there.
+            if SettingsRef.needsBlob(invite.settings, limit: settingsInlineLimit), var shared = data.conversations[i].shared {
+                guard let (ref, done) = settingsBlob(invite.settings, in: &shared) else { return }
+                data.conversations[i].shared = shared
+                mail = .admittedRef(GroupInviteRef(invite, settings: ref))
+                waits = done ? nil : ref.id
+                if !done { tendSettingsUploads() }
+            }
+        case .admittedRef: kind = "yes"
         case .declined: kind = "no"
         case .request: kind = "?"
         }
+        let convo = data.conversations[i].id
         let mark = request.card.signingKey.hex + "|" + kind
         guard Date().timeIntervalSince(joinAnswered[mark] ?? .distantPast) > gap,
               let keys = memberKeys(data.conversations[i].persona, group: data.conversations[i].wireID),
@@ -15072,7 +15154,16 @@ extension AppModel {
         if joinAnswered.count > 2_000 { joinAnswered = joinAnswered.filter { Date().timeIntervalSince($0.value) < 86_400 } }
         joinAnswered[mark] = Date()
         let to = request.reply
-        Task {
+        Task { [weak self] in
+            if let waits {
+                // At most a quarter of an hour; the asker asks again if it takes longer.
+                for _ in 0..<300 {
+                    guard let upload = self?.settingsUpload(waits, convo: convo) else { return }
+                    if upload.done { break }
+                    try? await Task.sleep(for: .seconds(3))
+                }
+                guard self?.settingsUpload(waits, convo: convo)?.done == true else { return }
+            }
             for delay in [0.0, 5, 30] {
                 try? await Task.sleep(for: .seconds(delay))
                 if (try? await client.deposit(blob, to: to, wake: false)) != nil { return }
@@ -15154,16 +15245,45 @@ extension AppModel {
         case let .declined(group) where group == ask.group:
             data.joinAsks[n].declined = true
         case let .admitted(invite):
-            let s = invite.settings
-            guard s.group == ask.group, s.kind == .group, s.owner == ask.owner, staff.contains(s.signer), s.signatureIsValid, s.wellFormed(),
-                  s.isAdmin(s.signer), s.isAdmin(opened.signer), s.isMember(keys.publicKey),
-                  invite.epoch.isValid, s.epoch == invite.epoch.number, s.epochCheck == invite.epoch.check,
-                  joinedThroughLink(invite, persona: ask.persona) else { return }
-            data.joinAsks.removeAll { $0.id == id }
+            guard takeAdmission(invite, signer: opened.signer, ask: id) else { return }
+        case let .admittedRef(ref):
+            // The settings are on the blob store: fetched, then checked the same way. The answer stays in its mailbox until
+            // the ask is settled, so a fetch that fails is tried again on the next look.
+            fetchAdmission(ref, signer: opened.signer, ask: id)
+            return
         default:
             break
         }
         save()
+    }
+
+    /// An answer letting this device in, taken only from the owner or an admin the preview named, with settings one of them
+    /// signed that keep the same owner and name this device. False if it couldn't be taken.
+    private func takeAdmission(_ invite: GroupInvite, signer: Data, ask id: UUID) -> Bool {
+        guard let ask = data.joinAsks.first(where: { $0.id == id }), let keys = memberKeys(ask.persona, group: ask.group) else { return false }
+        let staff = Set(ask.staff + [ask.owner])
+        let s = invite.settings
+        guard staff.contains(signer), s.group == ask.group, s.kind == .group, s.owner == ask.owner, staff.contains(s.signer), s.signatureIsValid,
+              s.wellFormed(), s.isAdmin(s.signer), s.isAdmin(signer), s.isMember(keys.publicKey),
+              invite.epoch.isValid, s.epoch == invite.epoch.number, s.epochCheck == invite.epoch.check,
+              joinedThroughLink(invite, persona: ask.persona) else { return false }
+        data.joinAsks.removeAll { $0.id == id }
+        return true
+    }
+
+    /// An admission whose settings are on the blob store: fetched once at a time, then taken like any other.
+    private func fetchAdmission(_ ref: GroupInviteRef, signer: Data, ask id: UUID) {
+        guard let ask = data.joinAsks.first(where: { $0.id == id }), ref.settings.isValid, ref.settings.group == ask.group,
+              !admissionFetching.contains(ref.settings.id), let relay = blobClient() else { return }
+        admissionFetching.insert(ref.settings.id)
+        Task { [weak self] in
+            defer { RelayClient.retire(lane: relay.lane) }
+            let plain = try? await BlobTransfer.download(ref.settings.attachment, from: relay) { _ in }
+            guard let self else { return }
+            self.admissionFetching.remove(ref.settings.id)
+            guard let plain, let s = ref.settings.settings(from: plain), self.takeAdmission(ref.invite(s), signer: signer, ask: id) else { return }
+            self.save()
+        }
     }
 
     /// In through a link: the group is added (or, if you'd been in it before, picked up again), already a member. A group
@@ -15400,3 +15520,333 @@ extension AppModel {
     }
 }
 
+
+// MARK: - Big group settings on the blob store
+
+/// Settings too big to travel inline (`SettingsRef.inlineLimit`) go up to the relay's blob store once, sealed, and the
+/// mailbox post, invite or admission names that copy. A post or invite waits until the copy is there; the reader fetches
+/// it, checks its size and hash, and then takes the settings exactly as if they had come inline, in the order the posts
+/// came. See docs/groups-design.md, section 24.
+extension AppModel {
+    /// The copy of these settings to name: one already up (or going up) with enough life left, or a new one, which starts
+    /// uploading. Whether it is up yet, too. Nil if the settings are too big even for this.
+    fileprivate func settingsBlob(_ settings: GroupSettings, in shared: inout SharedGroup) -> (SettingsRef, Bool)? {
+        guard let plain = SettingsRef.encode(settings), plain.count <= SettingsRef.maxSize else { return nil }
+        let hash = Data(SHA256.hash(data: plain))
+        var uploads = shared.settingsUploads ?? []
+        if let u = uploads.last(where: { $0.ref.sha256 == hash && $0.ref.expires.timeIntervalSince(RelayClock.now) > SettingsRef.reuseLeft }) {
+            return (u.ref, u.done)
+        }
+        guard let u = SettingsRef.prepare(plain, settings: settings) else { return nil }
+        uploads.append(u)
+        shared.settingsUploads = Self.trimmedUploads(uploads)
+        return (u.ref, false)
+    }
+
+    /// Uploads still going, and the newest few done that haven't run out.
+    fileprivate static func trimmedUploads(_ uploads: [SettingsUpload]) -> [SettingsUpload] {
+        let now = RelayClock.now
+        var list = uploads.filter { !$0.done || $0.ref.expires > now }
+        let done = list.filter(\.done)
+        if done.count > SettingsUpload.kept {
+            let old = Set(done.prefix(done.count - SettingsUpload.kept).map(\.ref.id))
+            list.removeAll { old.contains($0.ref.id) }
+        }
+        return list
+    }
+
+    fileprivate func settingsUpload(_ id: String, convo: UUID) -> SettingsUpload? {
+        index(of: convo).flatMap { data.conversations[$0].shared?.settingsUploads?.first { $0.ref.id == id } }
+    }
+
+    fileprivate func settingsUpload(_ id: String, group: UUID, persona: UUID?) -> SettingsUpload? {
+        groupIndex(group, persona: persona).flatMap { data.conversations[$0].shared?.settingsUploads?.first { $0.ref.id == id } }
+    }
+
+    /// The next post of a group's outbox that may go: one waiting for its settings upload doesn't, and nor do settings
+    /// after it, so versions reach the mailbox in the order they were made. Everything else goes as before.
+    fileprivate func nextGroupPost(at i: Int) -> GroupOutgoing? {
+        guard let shared = data.conversations[i].shared else { return nil }
+        let uploads = shared.settingsUploads ?? []
+        // A post naming an upload no longer listed (given up) never goes.
+        let orphans = Set(shared.outbox.filter { post in post.waits.map { w in !uploads.contains { $0.ref.id == w } } ?? false }.map(\.id))
+        if !orphans.isEmpty { data.conversations[i].shared?.outbox.removeAll { orphans.contains($0.id) } }
+        var held = false
+        for post in shared.outbox where !orphans.contains(post.id) {
+            if let w = post.waits, uploads.first(where: { $0.ref.id == w })?.done != true {
+                held = true
+                continue
+            }
+            if held, post.settings == true { continue }
+            return post
+        }
+        return nil
+    }
+
+    /// Uploads, mailbox fetches and invite fetches of big settings that are due.
+    func tendSettingsTransfers() {
+        tendSettingsUploads()
+        for id in data.conversations.filter({ $0.shared?.settingsFetches?.isEmpty == false }).map(\.id) { drainSettingsFetches(id) }
+        tendInviteFetches()
+    }
+
+    /// Starts the settings uploads that are due, two at a time.
+    func tendSettingsUploads() {
+        let now = Date()
+        for convo in data.conversations {
+            for u in convo.shared?.settingsUploads ?? [] where !u.done && !settingsUploading.contains(u.ref.id) && (u.next ?? .distantPast) <= now {
+                guard settingsUploading.count < 2 else { return }
+                guard let prepared = u.prepared else {
+                    settingsUploadEnded(u.ref.id, convo: convo.id, ok: false)
+                    continue
+                }
+                guard let relay = blobClient() else { return }
+                let id = u.ref.id, convoID = convo.id
+                settingsUploading.insert(id)
+                Task { [weak self] in
+                    defer { RelayClient.retire(lane: relay.lane) }
+                    let ok = (try? await BlobTransfer.upload(prepared, to: relay) { _ in }) != nil
+                    self?.settingsUploadEnded(id, convo: convoID, ok: ok)
+                }
+            }
+        }
+    }
+
+    private func settingsUploadEnded(_ id: String, convo: UUID, ok: Bool) {
+        settingsUploading.remove(id)
+        guard let i = index(of: convo), var uploads = data.conversations[i].shared?.settingsUploads,
+              let k = uploads.firstIndex(where: { $0.ref.id == id }) else { return }
+        if ok {
+            uploads[k].done = true
+            uploads[k].plain = nil
+            uploads[k].next = nil
+            data.conversations[i].shared?.settingsUploads = Self.trimmedUploads(uploads)
+            // Posts naming it go now, and so do invites.
+            if let outbox = data.conversations[i].shared?.outbox {
+                data.conversations[i].shared?.outbox = outbox.map { post in
+                    var post = post
+                    if post.waits == id { post.waits = nil }
+                    return post
+                }
+            }
+            for c in data.contacts.indices where data.contacts[c].devices.contains(where: { $0.pending.contains { Self.names(id, $0.payload) } }) {
+                sendPending(contact: c)
+            }
+            kick()
+        } else {
+            uploads[k].tries += 1
+            if uploads[k].tries >= SettingsUpload.maxTries || uploads[k].plain == nil
+                || uploads[k].ref.expires.timeIntervalSince(RelayClock.now) < SettingsRef.reuseLeft {
+                let failed = uploads.remove(at: k)
+                data.conversations[i].shared?.settingsUploads = uploads
+                gaveUpSettingsUpload(failed, at: i)
+            } else {
+                uploads[k].next = Date().addingTimeInterval(SettingsUpload.gap(uploads[k].tries))
+                data.conversations[i].shared?.settingsUploads = uploads
+            }
+        }
+        save()
+    }
+
+    private static func names(_ id: String, _ payload: Payload) -> Bool {
+        if case let .groupInviteRef(ref) = payload { return ref.settings.id == id }
+        return false
+    }
+
+    /// An upload that couldn't be done: posts naming it go inline instead when the settings fit one envelope, and are
+    /// dropped otherwise (the next change, or the owner's device signing one again, brings members up to date); invites
+    /// naming it are dropped, and can be sent again.
+    private func gaveUpSettingsUpload(_ failed: SettingsUpload, at i: Int) {
+        let id = failed.ref.id
+        for c in data.contacts.indices {
+            for d in data.contacts[c].devices.indices { data.contacts[c].devices[d].pending.removeAll { Self.names(id, $0.payload) } }
+        }
+        guard let shared = data.conversations[i].shared else { return }
+        let inline = failed.plain.flatMap { try? JSONDecoder.pulshade.decode(GroupSettings.self, from: $0) }
+            .flatMap { try? Payload.groupSettings($0).wire(framed: false) }
+            .flatMap { GroupSeal.fits(payload: $0.count) ? $0 : nil }
+        let keys = memberKeys(data.conversations[i].persona, group: data.conversations[i].wireID)
+        var outbox: [GroupOutgoing] = []
+        for var post in shared.outbox {
+            guard post.waits == id else { outbox.append(post); continue }
+            if let inline, let keys, let tag = shared.myTag, let epoch = post.epoch.flatMap({ shared.epoch($0) }),
+               let blob = try? GroupSeal.sealDirect(inline, group: data.conversations[i].wireID, epoch: epoch, keys: keys, device: tag) {
+                post.blob = blob
+                post.waits = nil
+                outbox.append(post)
+            }
+        }
+        data.conversations[i].shared?.outbox = outbox
+        kick()
+    }
+
+    /// A settings reference (or, behind one, settings that came inline) read from a group's mailbox, queued to be taken in
+    /// order. Only one that could be taken is fetched: for this group, valid, not older than the settings held (unless it
+    /// may be a second move of a place this device saw moved), not the settings already held, and within what one group
+    /// and one poster may have waiting.
+    fileprivate func queueSettingsFetch(_ ref: SettingsRef?, inline: GroupSettings? = nil, signer: Data, moved: Bool = false, at i: Int) {
+        guard let shared = data.conversations[i].shared, !shared.gone else { return }
+        let id = data.conversations[i].id
+        let held = shared.settings
+        var queue = shared.settingsFetches ?? []
+        if let ref {
+            guard ref.isValid, ref.group == data.conversations[i].wireID, !queue.contains(where: { $0.ref?.id == ref.id }),
+                  shared.disputed?.contains(signer) != true else { return }
+            if moved || ref.version < held.version {
+                guard shared.renewals?.contains(where: { $0.old == signer && $0.version == ref.version }) == true else { return }
+            } else {
+                // Only a version that could follow: the next one from a member, a later one from the owner (who may skip),
+                // or one competing with the version held.
+                guard held.isMember(signer) || shared.previous?.isMember(signer) == true else { return }
+                guard ref.version == held.version + 1 || signer == held.owner || ref.version == held.version else { return }
+                if ref.version == held.version {
+                    guard shared.previous != nil, SettingsRef.encode(held).map({ Data(SHA256.hash(data: $0)) }) != ref.sha256 else { return }
+                }
+            }
+            // One fetch per copy, and per poster and version: posting the same thing (or another copy of it) again costs
+            // members nothing more.
+            var seen = settingsFetchSeen[id] ?? []
+            let mark = signer.hex + "|" + String(ref.version)
+            guard !seen.contains(ref.id), !seen.contains(mark) else { return }
+            if seen.count > 512 { seen.removeAll() }
+            seen.formUnion([ref.id, mark])
+            settingsFetchSeen[id] = seen
+        } else if let next = inline {
+            // Settings that can be taken now are taken now; only one that has to wait for what is being fetched waits,
+            // and only if it is genuinely signed.
+            if queue.isEmpty || held.accepts(next) || held.acceptsJump(next) || next.version <= held.version {
+                adoptSettings(next, at: i)
+                return
+            }
+            guard next.signatureIsValid else { return }
+        } else {
+            return
+        }
+        // Within what one poster may have waiting, and what a group may. The owner's and admins' never make way: when the
+        // queue is full, the newest waiting from whoever has most waiting does (never the one being fetched).
+        guard queue.filter({ $0.signer == signer }).count < SettingsFetch.maxPerSigner else { return }
+        if queue.count >= SettingsFetch.maxQueued {
+            guard held.isAdmin(signer) else { return }
+            let counts = Dictionary(grouping: queue.dropFirst().filter { !held.isAdmin($0.signer) }, by: \.signer).mapValues(\.count)
+            guard let most = counts.max(by: { $0.value < $1.value })?.key,
+                  let drop = queue.indices.dropFirst().last(where: { queue[$0].signer == most }) else { return }
+            queue.remove(at: drop)
+        }
+        queue.append(SettingsFetch(ref: ref, inline: inline, signer: signer, moved: moved))
+        data.conversations[i].shared?.settingsFetches = queue
+        drainSettingsFetches(id)
+    }
+
+    /// Takes a group's queued settings in order: inline ones at once, references once fetched (one at a time).
+    private func drainSettingsFetches(_ id: UUID) {
+        while !settingsFetching.contains(id), let i = index(of: id), let shared = data.conversations[i].shared,
+              let head = shared.settingsFetches?.first {
+            guard !shared.gone else {
+                data.conversations[i].shared?.settingsFetches = nil
+                return
+            }
+            guard let ref = head.ref else {
+                data.conversations[i].shared?.settingsFetches?.removeFirst()
+                if let s = head.inline { adoptSettings(s, at: i) }
+                continue
+            }
+            if ref.expires < RelayClock.now {
+                data.conversations[i].shared?.settingsFetches?.removeFirst()
+                continue
+            }
+            if let next = head.next, next > Date() { return }
+            guard let relay = blobClient() else { return }
+            settingsFetching.insert(id)
+            Task { [weak self] in
+                defer { RelayClient.retire(lane: relay.lane) }
+                let (plain, gone) = await Self.fetchSettings(ref, from: relay)
+                self?.settingsFetchEnded(id, ref: ref, plain: plain, gone: gone)
+            }
+            return
+        }
+    }
+
+    /// Fetches a settings copy; `gone` when the relay no longer has it or it isn't what was named (never worth trying again).
+    nonisolated static func fetchSettings(_ ref: SettingsRef, from relay: RelayClient) async -> (Data?, Bool) {
+        guard ref.isValid else { return (nil, true) }
+        do { return (try await BlobTransfer.download(ref.attachment, from: relay) { _ in }, false) }
+        catch BlobError.gone { return (nil, true) }
+        catch BlobError.damaged { return (nil, true) }
+        catch { return (nil, false) }
+    }
+
+    private func settingsFetchEnded(_ id: UUID, ref: SettingsRef, plain: Data?, gone: Bool) {
+        settingsFetching.remove(id)
+        guard let i = index(of: id), var queue = data.conversations[i].shared?.settingsFetches, let head = queue.first,
+              head.ref?.id == ref.id else { drainSettingsFetches(id); return }
+        if let plain {
+            queue.removeFirst()
+            data.conversations[i].shared?.settingsFetches = queue
+            // Checked from here on exactly as settings that came inline: signed by whoever posted them, and a change their
+            // signer may make.
+            if let s = ref.settings(from: plain), s.signer == head.signer {
+                if head.moved { checkMovedPlace(s, at: i) } else { adoptSettings(s, at: i) }
+            }
+        } else if gone || head.tries + 1 >= SettingsFetch.maxTries {
+            // Gone for good: the group carries on, and the next settings (or the owner's device signing them again) catch
+            // this device up.
+            queue.removeFirst()
+            data.conversations[i].shared?.settingsFetches = queue
+        } else {
+            queue[0].tries += 1
+            queue[0].next = Date().addingTimeInterval(SettingsFetch.gap(queue[0].tries))
+            data.conversations[i].shared?.settingsFetches = queue
+        }
+        save()
+        drainSettingsFetches(id)
+    }
+
+    /// An invite over a one-to-one chat whose settings are on the blob store: kept, fetched, and then taken as any invite.
+    fileprivate func queueInviteFetch(_ ref: GroupInviteRef, from sender: Contact) {
+        let fp = sender.fingerprint
+        guard ref.settings.isValid, !data.blocked.contains(fp), !data.inviteFetches.contains(where: { $0.invite.settings.id == ref.settings.id }),
+              data.inviteFetches.count < InviteFetch.maxQueued,
+              data.inviteFetches.filter({ $0.from == fp && $0.persona == sender.persona }).count < InviteFetch.maxPerSender else { return }
+        data.inviteFetches.append(InviteFetch(invite: ref, from: fp, persona: sender.persona))
+        save()
+        tendInviteFetches()
+    }
+
+    /// Fetches the invites' settings that are due, two at a time. One older than an invite counts (three days), or whose
+    /// copy has run out, is let go.
+    func tendInviteFetches() {
+        let now = Date()
+        let before = data.inviteFetches.count
+        data.inviteFetches.removeAll { $0.invite.settings.expires < RelayClock.now || now.timeIntervalSince($0.at) > 3 * 86_400 }
+        if data.inviteFetches.count != before { save() }
+        for f in data.inviteFetches where !inviteFetching.contains(f.invite.settings.id) && (f.next ?? .distantPast) <= now {
+            guard inviteFetching.count < 2, let relay = blobClient() else { return }
+            let ref = f.invite.settings
+            inviteFetching.insert(ref.id)
+            Task { [weak self] in
+                defer { RelayClient.retire(lane: relay.lane) }
+                let (plain, gone) = await Self.fetchSettings(ref, from: relay)
+                self?.inviteFetchEnded(ref.id, plain: plain, gone: gone)
+            }
+        }
+    }
+
+    private func inviteFetchEnded(_ id: String, plain: Data?, gone: Bool) {
+        inviteFetching.remove(id)
+        guard let k = data.inviteFetches.firstIndex(where: { $0.invite.settings.id == id }) else { return }
+        let f = data.inviteFetches[k]
+        if let plain {
+            data.inviteFetches.remove(at: k)
+            if let s = f.invite.settings.settings(from: plain), !data.blocked.contains(f.from), let sender = contact(f.from, in: f.persona) {
+                acceptGroupInvite(f.invite.invite(s), from: sender)
+            }
+        } else if gone || f.tries + 1 >= SettingsFetch.maxTries {
+            data.inviteFetches.remove(at: k)
+        } else {
+            data.inviteFetches[k].tries += 1
+            data.inviteFetches[k].next = Date().addingTimeInterval(SettingsFetch.gap(data.inviteFetches[k].tries))
+        }
+        save()
+        tendInviteFetches()
+    }
+}

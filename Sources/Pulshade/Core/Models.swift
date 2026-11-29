@@ -1697,6 +1697,9 @@ struct AppData: Codable {
     /// Also in 31: group posts kept as their authors signed them (`Message.signedPost`, `signedMedia`), the media hashes a
     /// newcomer's earlier posts must match (`ChannelHistoryWindow.media`), whether a group shows newcomers earlier posts
     /// (`GroupSettings.history`), and whether a device takes signed earlier posts (`DeviceLink.readsSignedHistory`).
+    /// Also in 31: group settings too big to go inline travel on the blob store: a group's uploads of them and the
+    /// references waiting to be fetched (`SharedGroup.settingsUploads`, `settingsFetches`), posts waiting for an upload
+    /// (`GroupOutgoing.waits`, `settings`), and invites waiting for theirs (`inviteFetches`).
     static let currentFormat = 31
     var profile = Profile()
     var contacts: [Contact] = []
@@ -1774,6 +1777,8 @@ struct AppData: Codable {
     /// Uses of your files' reader tokens that this device spends itself, so a reader list can have a fixed shape and still
     /// let the relay erase the file once everyone has it (`BlobReaders`, `BlobSpend`).
     var blobSpends: [BlobSpend] = []
+    /// Invites whose group settings are on the blob store, waiting to be fetched (`InviteFetch`).
+    var inviteFetches: [InviteFetch] = []
     /// Your requests to join groups through their links, until each is answered.
     var joinAsks: [JoinAsk] = []
     /// Invites to be friends from people you share a group with, until you answer.
@@ -1910,6 +1915,7 @@ struct AppData: Codable {
         chatCodes = (try? c.decodeIfPresent([ChatCodeOffer].self, forKey: .chatCodes)) ?? []
         blobWipes = (try? c.decodeIfPresent([BlobWipe].self, forKey: .blobWipes)) ?? []
         blobSpends = (try? c.decodeIfPresent([BlobSpend].self, forKey: .blobSpends)) ?? []
+        inviteFetches = (try? c.decodeIfPresent([InviteFetch].self, forKey: .inviteFetches)) ?? []
         joinAsks = (try? c.decodeIfPresent([JoinAsk].self, forKey: .joinAsks)) ?? []
         friendInvites = (try? c.decodeIfPresent([GroupFriendInvite].self, forKey: .friendInvites)) ?? []
         groupOffers = (try? c.decodeIfPresent([GroupOffer].self, forKey: .groupOffers)) ?? []
