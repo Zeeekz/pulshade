@@ -30,6 +30,12 @@ import CryptoKit
         return (them, contact)
     }
 
+    private func currentRatchet() -> Payload {
+        var header = RatchetHeader(dh: .random(32), pn: 0, n: 0)
+        header.v = RatchetHeader.version
+        return .ratchet(RatchetMessage(header: header, ciphertext: .random(48)))
+    }
+
     private func ratchet() -> Payload {
         .ratchet(RatchetMessage(header: RatchetHeader(dh: .random(32), pn: 0, n: 0),
                                 ciphertext: .random(48)))
@@ -65,6 +71,40 @@ import CryptoKit
         let blob = try Envelope.seal(ratchet(), from: them, device: Data([9, 9]), to: me.recipient)
         let envelope = RelayEnvelope(receiveKey: mailbox.receiveKey, id: 3, blob: blob)
         #expect(model.receive(envelope) == .retry)
+    }
+
+    /// A friend's first message can come before the keys it was sealed to (their setup still on its way): it waits in the
+    /// vault for them instead of being taken as unreadable and thrown away.
+    @Test func aMessageBeforeAnySessionWaitsForTheKeys() async throws {
+        let model = try await makeModel()
+        defer { model.lock() }
+        let me = try #require(model.identity)
+        let mailbox = Mailbox.make()
+        let (them, _) = seed(model, mailbox: mailbox)
+        let blob = try Envelope.seal(currentRatchet(), from: them, device: Data([1, 2, 3]), to: me.recipient)
+        let envelope = RelayEnvelope(receiveKey: mailbox.receiveKey, id: 4, blob: blob, deposited: Date())
+        #expect(model.receive(envelope) == .retry)
+    }
+
+    /// What waits for a friend's keys stays while it still does, for a week at most, and goes once its sender is no longer
+    /// a friend.
+    @Test func mailWaitingForKeysIsKeptUntilItCanGo() async throws {
+        let model = try await makeModel()
+        defer { model.lock() }
+        let me = try #require(model.identity)
+        let mailbox = Mailbox.make()
+        let (them, _) = seed(model, mailbox: mailbox)
+        let fresh = try Envelope.seal(currentRatchet(), from: them, device: Data([1, 2, 3]), to: me.recipient)
+        let stale = try Envelope.seal(currentRatchet(), from: them, device: Data([1, 2, 3]), to: me.recipient)
+        model.data.awaitingKeys = [
+            HeldMail(receiveKey: mailbox.receiveKey, blob: stale, at: Date().addingTimeInterval(-AppModel.awaitingKeysLimit - 60)),
+            HeldMail(receiveKey: mailbox.receiveKey, blob: fresh, at: Date()),
+        ]
+        model.retryAwaitingKeys(force: true)
+        #expect(model.data.awaitingKeys?.map(\.blob) == [fresh], "the one past a week goes, the other still waits")
+        model.data.contacts = []
+        model.retryAwaitingKeys(force: true)
+        #expect(model.data.awaitingKeys == nil, "nothing is kept for someone who isn't a friend")
     }
 
     @Test func aHelloCannotClaimADifferentAgreementKey() async throws {

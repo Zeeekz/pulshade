@@ -211,6 +211,37 @@ struct PQIdentityFlowTests {
         #expect(alice.data.outbox.count == outbox, "answers are spaced out")
     }
 
+    /// A friend's mail that comes before their keys (the envelope that carried them was lost, or is in a mailbox read
+    /// later) waits in the vault rather than on the relay or the bin, the keys are asked for, the answer carries them even
+    /// though the friend's app thought they'd been sent, and what waited is read once they're in.
+    @Test func mailFromAFriendWhoseKeysHaventComeWaitsAndTheKeysAreAskedFor() async throws {
+        let (alice, bob) = try await connected()
+        defer { for m in [alice, bob] { m.lock() } }
+        let aliceID = try #require(alice.me(nil)), bobID = try #require(bob.me(nil))
+        // Bob never got Alice's keys; Alice's app thinks he did.
+        let k = try #require(bob.data.contacts.firstIndex { $0.fingerprint == alice.fingerprint })
+        bob.data.contacts[k].pq = nil
+        #expect(alice.contact(bob.fingerprint)?.pqCardSent == true)
+        // Something signed from Alice, without her card: Bob can't check it until he has her keys.
+        let signed = try EnvelopeCore.sealPQ(body: Payload.pqIntro(aliceID.pqCard).wire(framed: false), signing: aliceID.signingKey,
+                                             agreement: aliceID.agreementKey, pq: aliceID.pq, sign: true, introduce: false,
+                                             device: alice.deviceID(for: nil), caps: 255, at: Date(), to: bobID.recipient)
+        let mailbox = try #require(bob.contact(alice.fingerprint)?.receiveKey)
+        let client = try #require(alice.client(nil))
+        _ = try await client.deposit(signed, to: Mailbox.sendID(for: mailbox))
+        await bob.syncOnceFully()
+        #expect(bob.data.awaitingKeys?.count == 1, "kept in the vault")
+        // Bob asks for her keys (nothing else would ever send them), Alice answers with her card, Bob pins it, and what
+        // waited is read.
+        await settle(alice, bob, rounds: 8)
+        #expect(bob.contact(alice.fingerprint)?.pq == aliceID.pq.pin)
+        #expect(bob.data.awaitingKeys == nil)
+        let chat = alice.startConversation(kind: .direct, title: "", members: [bob.fingerprint])
+        alice.send("all good", in: chat.id)
+        await settle(alice, bob)
+        #expect(bob.data.conversations.first { $0.kind == .direct }?.messages.last?.text == "all good")
+    }
+
     /// SEC-205: the first card from someone who made the invite you used is held to the invite's commitment.
     @Test func theFirstCardIsHeldToWhatTheInviteCommittedTo() async throws {
         let alice = try await makeUser("Alice")

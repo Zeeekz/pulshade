@@ -7036,6 +7036,9 @@ final class AppModel {
             switch receive(envelope) {
             case .handled, .junk:
                 done.append(name)
+            case .retry where retryFromContact:
+                holdForKeys(envelope)
+                done.append(name)
             case .retry:
                 if Date().timeIntervalSince(item.deposited ?? item.collected) >= Self.deferredMailLimit { done.append(name) }
             }
@@ -7045,6 +7048,54 @@ final class AppModel {
         save()
         settleSaves()
         HelperStore.remove(done)
+    }
+
+    /// Whether the last `.retry` from `receive` was from a friend this device knows, waiting only for their keys or the
+    /// device that sent it, rather than from someone it doesn't know yet.
+    @ObservationIgnored private var retryFromContact = false
+    /// Set when a friend's keys are pinned, so what waited for them is read at the next pass, not the next round.
+    @ObservationIgnored private var awaitingKeysDue = false
+    @ObservationIgnored private var awaitingKeysTried = Date.distantPast
+    /// How long mail can wait for a friend's keys: as long as the relay would have kept it.
+    static let awaitingKeysLimit: TimeInterval = 7 * 24 * 3600
+    /// The most kept at once; the oldest go first past it.
+    static let awaitingKeysMax = 200
+
+    /// Keeps an envelope from a friend until what it waits for arrives (`AppData.awaitingKeys`).
+    private func holdForKeys(_ envelope: RelayEnvelope) {
+        var held = data.awaitingKeys ?? []
+        guard !held.contains(where: { $0.blob == envelope.blob }) else { return }
+        held.append(HeldMail(receiveKey: envelope.receiveKey, blob: envelope.blob, at: envelope.deposited ?? Date()))
+        if held.count > Self.awaitingKeysMax { held.removeFirst(held.count - Self.awaitingKeysMax) }
+        data.awaitingKeys = held
+    }
+
+    /// Reads, oldest first, what waited for a friend's keys: straight after keys are pinned, otherwise every 20 seconds.
+    /// What still can't be read stays, up to a week; what's from someone no longer a friend goes.
+    func retryAwaitingKeys(force: Bool = false) {
+        guard phase == .unlocked, let waiting = data.awaitingKeys, !waiting.isEmpty else { return }
+        guard force || awaitingKeysDue || Date().timeIntervalSince(awaitingKeysTried) >= 20 else { return }
+        awaitingKeysDue = false
+        awaitingKeysTried = Date()
+        let now = Date()
+        var still: [HeldMail] = []
+        var changed = false
+        for mail in waiting.sorted(by: { ($0.at ?? .distantPast) < ($1.at ?? .distantPast) }) {
+            let result = receive(RelayEnvelope(receiveKey: mail.receiveKey, id: 0, blob: mail.blob, deposited: mail.at))
+            if result == .retry, retryFromContact, now.timeIntervalSince(mail.at ?? now) < Self.awaitingKeysLimit {
+                still.append(mail)
+            } else {
+                changed = true
+            }
+        }
+        deposited = nil
+        guard changed else { return }
+        // Anything held while these were read (a reply's keys still on their way) stays too.
+        let added = (data.awaitingKeys ?? []).filter { mail in !waiting.contains { $0.blob == mail.blob } }
+        let kept = still + added
+        data.awaitingKeys = kept.isEmpty ? nil : kept
+        lastMailReceived = Date()
+        save()
     }
 
     /// The bundle as last written, so it's only written again when it changes.
@@ -7871,6 +7922,11 @@ final class AppModel {
                     receiveResultTap?(result)
                     #endif
                     switch result {
+                    case .retry where retryFromContact:
+                        // From a friend whose keys (or device) haven't come yet: kept sealed in the vault until they do,
+                        // and taken off the relay like anything else this device is done with.
+                        holdForKeys(envelope)
+                        done.append(envelope)
                     case .retry:
                         // Held only briefly. Past that it isn't waiting on a hello or a roster, it's from someone
                         // we don't know, and keeping it would have it fetched again on every check (and crowd out
@@ -7909,6 +7965,7 @@ final class AppModel {
     /// Sending, retries and receipts, every couple of seconds.
     private func housekeep() async {
         drainHelperInbox()
+        retryAwaitingKeys()
         tendSharedGroups()
         tendSettingsTransfers()
         tendJoinLinks()
@@ -8700,6 +8757,7 @@ final class AppModel {
 
     @discardableResult
     func receive(_ envelope: RelayEnvelope) -> ReceiveResult {
+        retryFromContact = false
         if holdMail?(envelope) == true { return .retry }
         envelopeTap?(envelope)
         deposited = envelope.deposited
@@ -8719,7 +8777,13 @@ final class AppModel {
         } catch let EnvelopeRefusal.unpinned(signer) {
             // From a contact whose keys are on their way (their hello is in another mailbox, fetched after this one): left on
             // the relay for the next check, as with mail from a device not met yet, rather than lost.
-            if let known = contactIndex(Identity.fingerprint(of: signer), persona), data.contacts[known].pq == nil { return .retry }
+            if let known = contactIndex(Identity.fingerprint(of: signer), persona), data.contacts[known].pq == nil {
+                retryFromContact = true
+                // Their hello may never come (lost, or in a mailbox already gone): ask them for their keys, which they answer
+                // with a card of theirs. Not more than once in a while per friend.
+                if introReplyDue(data.contacts[known].fingerprint, persona) { sendPQIntro(contact: known, force: true) }
+                return .retry
+            }
             return .junk
         } catch { return .junk }
         let payload = opened.payload, signer = opened.signer, device = opened.device
@@ -8730,7 +8794,8 @@ final class AppModel {
                 // Held to what their invite committed to: anything else isn't the person who made the invite.
                 guard pinMatchesInvite(pin, contact: data.contacts[known]) else { return .junk }
                 data.contacts[known].pq = pin
-                // What was waiting for their keys goes now, and your other devices are told them.
+                // What was waiting for their keys goes now, both ways, and your other devices are told them.
+                awaitingKeysDue = true
                 sendPending(contact: known)
                 sendFollowsLater(fp, persona: persona)
             }
@@ -8772,7 +8837,12 @@ final class AppModel {
             markSeen()
             // Sent in a classical envelope: they haven't got ours, so they get it now. At most once in a while per contact: a
             // reply carries a whole card, and an introduction sent again must not make this device answer each time.
-            if !opened.postQuantum, introReplyDue(fp, persona) { sendPQIntro(contact: known, force: true) }
+            // A classical one also says they don't have our card, whatever we thought: the answer carries it, or they couldn't
+            // open it (nor anything else we send) without the keys they're asking for.
+            if !opened.postQuantum, introReplyDue(fp, persona) {
+                data.contacts[known].pqCardSent = nil
+                sendPQIntro(contact: known, force: true)
+            }
             save()
             return .handled
         }
@@ -9099,7 +9169,7 @@ final class AppModel {
         case let .ratchet(message):
             // A message from a device this account hasn't met yet (its hello may be right behind in the same
             // fetch). Kept rather than acknowledged, so it can be read once the device is known.
-            guard let d = deviceIndex(i, device) else { return .retry }
+            guard let d = deviceIndex(i, device) else { retryFromContact = true; return .retry }
             // From a friend's device you haven't allowed: kept sealed and unread until you do, so it can't put words in
             // their mouth next to the Allow button. Opened in order then, as if it had just come.
             if !data.contacts[i].isSelf, data.contacts[i].devices[d].unconfirmed == true {
@@ -9151,6 +9221,10 @@ final class AppModel {
                 unreadable[keptKey] = Unreadable(fingerprint: fp, persona: persona, device: data.contacts[i].devices[d].id,
                                                  since: unreadable[keptKey]?.since ?? Date())
                 mendSession(contact: i, device: d)
+                // No session with that device yet (a new friend whose first keys are still on their way, or held for theirs):
+                // the message was sealed to keys that are coming, so it waits for them instead of being thrown away and only
+                // read when the sender's app happens to send it again.
+                if link.session == nil { retryFromContact = true; return .retry }
                 return .handled
             }
             // The keys were kept above, before reading what it says, so a message this version can't read (one from a
@@ -10868,6 +10942,8 @@ extension AppModel {
         kept.setAsideUnseen = nil
         // The media pool's filler belongs to this device's files: never in a backup or a detached copy.
         kept.mediaFillers = nil
+        // Mail waiting for a friend's keys was sealed to this device's session state: never in a backup or a detached copy.
+        kept.awaitingKeys = nil
         // Reader uses this device still has to spend are about files it sent: chat, like the rest.
         kept.blobSpends = []
         kept.inviteFetches = []
@@ -10900,6 +10976,7 @@ extension AppModel {
         // What a backup couldn't give back isn't kept: a backup never holds anything set aside on the device it came from.
         restored.setAside = nil
         restored.setAsideUnseen = nil
+        restored.awaitingKeys = nil
         // Older than one this device made or restored for this account (its saved data is still here): the relay handed
         // back an old copy. Not restored. A device that has none of the account's data can't tell; it shows the date.
         if let seen = (try? vault.load(with: identity))?.backupStamp, (restored.backupStamp?.counter ?? 0) < seen.counter {

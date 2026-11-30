@@ -1700,6 +1700,7 @@ struct AppData: Codable {
     /// Also in 31: group settings too big to go inline travel on the blob store: a group's uploads of them and the
     /// references waiting to be fetched (`SharedGroup.settingsUploads`, `settingsFetches`), posts waiting for an upload
     /// (`GroupOutgoing.waits`, `settings`), and invites waiting for theirs (`inviteFetches`).
+    /// Also in 31: mail from a friend that came before their keys did, kept sealed until it can be read (`awaitingKeys`).
     static let currentFormat = 31
     var profile = Profile()
     var contacts: [Contact] = []
@@ -1811,6 +1812,11 @@ struct AppData: Codable {
     /// still waiting to go), kept after the group itself is gone and tried with the rest of the outbox until they're on
     /// the relay, for a week at most. Without them one failed try (Tor still connecting, say) meant nobody was told.
     var partingPosts: [PartingPost] = []
+    /// Envelopes from a friend this device can't open yet: their keys, or the device that sent them, haven't arrived (a
+    /// hello still in another mailbox, say). Kept here, sealed as they came, instead of on the relay (where they'd be
+    /// fetched again on every check) or thrown away after a few minutes, and read as soon as what they wait for is known
+    /// (`AppModel.retryAwaitingKeys`). A week at most. This device only: never in a backup or a detached copy.
+    var awaitingKeys: [HeldMail]?
     /// Pieces of saved data this build couldn't read (one chat, one contact, one message...), kept exactly as they were
     /// saved instead of locking the whole account out (`AppData.rescue`). Inside the sealed vault only: never in the
     /// backup and never sent anywhere. A later build that reads them can bring them back. Keyed by where they came from.
@@ -1947,6 +1953,7 @@ struct AppData: Codable {
         deviceVouch = try? c.decodeIfPresent(DeviceVouch.self, forKey: .deviceVouch)
         groupRenewAfter = try? c.decodeIfPresent(Date.self, forKey: .groupRenewAfter)
         partingPosts = (try? c.decodeIfPresent([PartingPost].self, forKey: .partingPosts)) ?? []
+        awaitingKeys = try? c.decodeIfPresent([HeldMail].self, forKey: .awaitingKeys)
         setAside = try? c.decodeIfPresent([String: [Data]].self, forKey: .setAside)
         setAsideUnseen = try? c.decodeIfPresent(Int.self, forKey: .setAsideUnseen)
         mediaFillers = try? c.decodeIfPresent([String].self, forKey: .mediaFillers)
