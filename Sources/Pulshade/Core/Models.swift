@@ -578,19 +578,40 @@ enum MessageStatus: String, Codable {
 }
 
 /// Where a message you sent has got to, as ticks: a clock while it waits, one tick once the relay has it, two once
-/// it reached them, and two in colour once they've read it. Takes its colour from where it sits, except when read.
+/// it reached them, and two in blue once they've read it, as on WhatsApp. Takes its colour from where it sits, except
+/// when read: then a blue chosen for the theme and for what's behind it (`Backdrop`), so it reads on every bubble.
 struct StatusTicks: View {
+    @Environment(\.theme) private var theme
     var status: MessageStatus
     /// The size of a tick.
     var size: CGFloat = 10
+    var on: Backdrop = .plain
 
-    /// Bright enough to stand out on a coloured bubble and on a dark chat list alike.
-    static let readColour = Color(red: 0.36, green: 0.92, blue: 0.62)
+    /// What the ticks are drawn over.
+    enum Backdrop {
+        /// The chat or the chat list: the theme's own background.
+        case plain
+        /// Your own bubble, in the theme's accent.
+        case bubble
+        /// A dark wash over a photo or a card.
+        case dark
+    }
+
+    /// The blue of read ticks. A WhatsApp-like blue wherever the background allows; on your own bubble, whose colour
+    /// differs by theme, a blue that stands apart from it: bright cyan on Light's blue bubble, a deep blue on Dark's
+    /// teal and Graphite's lime.
+    static func readBlue(_ theme: Theme, on backdrop: Backdrop) -> Color {
+        switch backdrop {
+        case .dark: .hex(0x53BDEB)
+        case .plain: theme.scheme == .light ? .hex(0x0A84FF) : .hex(0x53BDEB)
+        case .bubble: theme.id == Theme.light.id ? .hex(0x9CF2FF) : .hex(0x0050D0)
+        }
+    }
 
     var body: some View {
         ticks
             .font(.system(size: size, weight: status == .read ? .heavy : .semibold))
-            .modifier(ReadColour(read: status == .read))
+            .modifier(ReadColour(colour: status == .read ? Self.readBlue(theme, on: on) : nil))
             .accessibilityLabel(label)
     }
 
@@ -617,9 +638,9 @@ struct StatusTicks: View {
     }
 
     private struct ReadColour: ViewModifier {
-        var read: Bool
+        var colour: Color?
         func body(content: Content) -> some View {
-            if read { content.foregroundStyle(StatusTicks.readColour) } else { content }
+            if let colour { content.foregroundStyle(colour) } else { content }
         }
     }
 }
@@ -722,6 +743,22 @@ struct Message: Codable, Identifiable, Equatable {
     /// before build 24, which are never handed on.
     var signedPost: SignedGroupPost? = nil
     var signedMedia: SignedGroupPost? = nil
+    /// On one of your messages: when the relay took it, when their device confirmed it, and when they read it (only
+    /// with read receipts on, on both sides). Shown by holding the message and choosing Info. Kept in the vault like the
+    /// rest of the message; nil on messages from before build 24 and for steps not reached yet.
+    var sentAt: Date? = nil
+    var deliveredAt: Date? = nil
+    var readAt: Date? = nil
+
+    /// Moves a message of yours on to `status`, noting when each step was first reached. Never moves it back.
+    mutating func advance(to new: MessageStatus, at now: Date = Date()) {
+        guard new.rank > status.rank else { return }
+        status = new
+        // A later step implies the earlier ones: a read receipt that arrives first also says it was delivered.
+        if new.rank >= MessageStatus.sent.rank, sentAt == nil { sentAt = now }
+        if new.rank >= MessageStatus.delivered.rank, deliveredAt == nil { deliveredAt = now }
+        if new == .read, readAt == nil { readAt = now }
+    }
 
     var isVideo: Bool { video != nil || videoFile != nil }
     /// Whether this message @-mentions you.
@@ -772,6 +809,9 @@ struct Message: Codable, Identifiable, Equatable {
         gift = try? c.decodeIfPresent(GiftCard.self, forKey: .gift)
         signedPost = try? c.decodeIfPresent(SignedGroupPost.self, forKey: .signedPost)
         signedMedia = try? c.decodeIfPresent(SignedGroupPost.self, forKey: .signedMedia)
+        sentAt = try? c.decodeIfPresent(Date.self, forKey: .sentAt)
+        deliveredAt = try? c.decodeIfPresent(Date.self, forKey: .deliveredAt)
+        readAt = try? c.decodeIfPresent(Date.self, forKey: .readAt)
     }
 }
 

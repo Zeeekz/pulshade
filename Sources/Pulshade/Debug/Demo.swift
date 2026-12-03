@@ -39,13 +39,20 @@ extension AppModel {
         d.contacts[0].color = 2
         let now = Date()
         func msg(_ who: Int?, _ text: String, _ minutesAgo: Double, _ status: MessageStatus = .delivered) -> Message {
-            Message(sender: who.map { people[$0].fingerprint } ?? "me", text: text,
-                    date: now.addingTimeInterval(-minutesAgo * 60), status: status)
+            let date = now.addingTimeInterval(-minutesAgo * 60)
+            var m = Message(sender: who.map { people[$0].fingerprint } ?? "me", text: text, date: date, status: status)
+            // Your own messages carry the times Info shows: sent at once, delivered seconds later, read a few minutes on.
+            if who == nil {
+                if status.rank >= MessageStatus.sent.rank { m.sentAt = date.addingTimeInterval(2) }
+                if status.rank >= MessageStatus.delivered.rank { m.deliveredAt = date.addingTimeInterval(9) }
+                if status == .read { m.readAt = date.addingTimeInterval(min(minutesAgo * 60 - 30, 240)) }
+            }
+            return m
         }
         d.conversations = [
             Conversation(kind: .direct, title: "Kai", members: [people[0].fingerprint], messages: [
-                msg(0, "you up?", 190), msg(nil, "always 🌙", 188), msg(0, "found a spot with no cameras for the shoot", 120),
-                msg(0, "sending the pin later", 119), msg(nil, "perfect. bring the film camera", 30),
+                msg(0, "you up?", 190), msg(nil, "always 🌙", 188, .read), msg(0, "found a spot with no cameras for the shoot", 120),
+                msg(0, "sending the pin later", 119), msg(nil, "perfect. bring the film camera", 30, .read),
                 msg(nil, "and the long lens", 29, .sent), msg(0, "deal ✦", 2),
             ], unread: 1, disappearAfter: Disappear.day.rawValue),
             Conversation(kind: .group, title: "Night Owls", members: [people[1].fingerprint, people[2].fingerprint, people[3].fingerprint], messages: [

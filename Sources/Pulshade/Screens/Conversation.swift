@@ -26,6 +26,8 @@ struct ConversationView: View {
     @State private var pickedFile: URL?
     @State private var quickSending = false
     @State private var showInfo = false
+    /// One of your messages whose Info (sent, delivered and read times) is open.
+    @State private var infoFor: Message?
     @State private var verifying = false
     @State private var confirmingAllow = false
     @State private var confirmingBlock = false
@@ -128,6 +130,7 @@ struct ConversationView: View {
                 Text(anonymousProblem ?? "")
             }
             .sheet(item: $profileOf) { MemberProfileSheet(fingerprint: $0.fingerprint, conversation: id) }
+            .sheet(item: $infoFor) { m in MessageInfoSheet(message: m.id, conversation: id) }
             .sheet(item: $forwarding) { m in
                 ForwardSheet(message: m, from: id).presentationDetents([.medium, .large])
             }
@@ -371,6 +374,7 @@ struct ConversationView: View {
                canForward: model.canForward(m, in: c),
                canCopy: model.canCopy(m),
                forward: { forwarding = m },
+               info: { infoFor = m },
                openSender: { profileOf = MemberRef(fingerprint: m.sender) },
                lift: copy ? nil : { frame in
                    guard lifted == nil, swipe == nil else { return }
@@ -430,6 +434,7 @@ struct ConversationView: View {
             })
         }
         if m.isMine {
+            actions.append(.init(title: "Info", symbol: "info.circle") { infoFor = m })
             actions.append(.init(title: "Unsend for everyone", symbol: "trash", destructive: true) { model.unsend(m.id, in: id) })
         }
         return actions
@@ -1110,6 +1115,8 @@ fileprivate struct Bubble: View, Equatable {
     var canForward = false
     var canCopy = true
     var forward: () -> Void = {}
+    /// Opens Info on one of your messages: when it was sent, delivered and read.
+    var info: () -> Void = {}
     /// Opens the sender's profile (their name was tapped).
     var openSender: () -> Void = {}
     /// On the phone, holding the message lifts it into `MessageFocus`, given where its row is on screen. Nil keeps the
@@ -1244,6 +1251,7 @@ fileprivate struct Bubble: View, Equatable {
             }
         }
         if mine {
+            Button("Info", action: info)
             Divider()
             Button("Unsend for everyone", role: .destructive, action: unsend)
         }
@@ -1283,7 +1291,7 @@ fileprivate struct Bubble: View, Equatable {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             WalletCard(wallet: wallet, width: MediaFrame.maxWidth, copied: copiedAddress,
-                       corner: AnyView(timeLine.foregroundStyle(.white.opacity(0.85))))
+                       corner: AnyView(timeLine(on: .dark).foregroundStyle(.white.opacity(0.85))))
                 .contentShape(.rect)
                 .onTapGesture { copyAddress(wallet) }
                 .accessibilityElement(children: .ignore)
@@ -1432,12 +1440,12 @@ fileprivate struct Bubble: View, Equatable {
         return rows
     }
 
-    private var timeLine: some View {
+    private func timeLine(on backdrop: StatusTicks.Backdrop) -> some View {
         HStack(spacing: 4) {
             if message.expiresAt != nil { Image(systemName: "timer") }
             Text(message.date.formatted(date: .omitted, time: .shortened))
             if message.isMine {
-                StatusTicks(status: message.status).animation(.snappy(duration: 0.2), value: message.status)
+                StatusTicks(status: message.status, on: backdrop).animation(.snappy(duration: 0.2), value: message.status)
             }
         }
         .font(.system(size: 11, weight: .medium))
@@ -1458,7 +1466,7 @@ fileprivate struct Bubble: View, Equatable {
             media(size)
                 .overlay(alignment: .bottomTrailing) {
                     if !below && last {
-                        timeLine
+                        timeLine(on: .dark)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7).padding(.vertical, 3)
                             .background(.black.opacity(0.45), in: .capsule)
@@ -1472,7 +1480,7 @@ fileprivate struct Bubble: View, Equatable {
                     if caption { words.frame(maxWidth: .infinity, alignment: .leading) }
                     if let preview = message.preview { PreviewCard(preview: preview, mine: mine) }
                     if last {
-                        timeLine
+                        timeLine(on: mine ? .bubble : .plain)
                             .foregroundStyle(mine ? Ink.onAccent.opacity(0.5) : Ink.faint)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .transition(.opacity)
@@ -1589,7 +1597,7 @@ fileprivate struct Bubble: View, Equatable {
                 PreviewCard(preview: preview, mine: mine)
             }
             if last {
-                timeLine
+                timeLine(on: mine && !bare ? .bubble : .plain)
                     .foregroundStyle(mine && !bare ? Ink.onAccent.opacity(0.5) : Ink.faint)
                     .transition(.opacity)
             }

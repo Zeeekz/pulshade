@@ -4224,9 +4224,7 @@ final class AppModel {
         for c in data.conversations.indices {
             for m in data.conversations[c].messages.indices
                 where data.conversations[c].messages[m].isMine && ids.contains(data.conversations[c].messages[m].id) {
-                if status.rank > data.conversations[c].messages[m].status.rank {
-                    data.conversations[c].messages[m].status = status
-                }
+                data.conversations[c].messages[m].advance(to: status)
             }
         }
     }
