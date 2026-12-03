@@ -283,32 +283,24 @@ private struct SecurityToggle: View {
     }
 }
 
-/// The switch for collecting mail while locked. Turning it on asks first, because it leaves keys in the Keychain.
+/// The switch for confirming delivery while locked. Nothing that can open or send messages is kept for it, so it needs
+/// no warning; it can't be on with Tor (the helper connects directly).
 private struct LockedDeliveryRow: View {
     @Environment(AppModel.self) private var model
-    @State private var confirming = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingRow("Collect messages when locked") {
-                Toggle("Collect messages when locked", isOn: Binding(
-                    get: { model.data.security.lockedDeliveryChosen },
-                    set: { v in
-                        if v { confirming = true; return }
-                        withAnimation(.snappy) { model.updateSecurity { $0.lockedDeliveryChosen = false } }
-                    }))
+            SettingRow(LockedDeliveryWarning.title) {
+                Toggle(LockedDeliveryWarning.title, isOn: Binding(
+                    get: { model.data.security.lockedDeliveryChosen && !model.data.security.tor },
+                    set: { v in withAnimation(.snappy) { model.updateSecurity { $0.lockedDeliveryChosen = v } } }))
                     .toggleStyle(GlowToggleStyle())
+                    .disabled(model.data.security.tor)
             }
             Text(LockedDeliveryWarning.short)
                 .font(.system(size: 12)).foregroundStyle(Ink.faint)
                 .padding(.horizontal, 14).padding(.bottom, 8)
                 .fixedSize(horizontal: false, vertical: true)
-        }
-        .alert(LockedDeliveryWarning.title, isPresented: $confirming) {
-            Button("Turn on", role: .destructive) { withAnimation(.snappy) { model.updateSecurity { $0.lockedDeliveryChosen = true } } }
-            Button("Keep it off", role: .cancel) {}
-        } message: {
-            Text(LockedDeliveryWarning.confirm)
         }
     }
 }
@@ -1249,7 +1241,6 @@ private struct NotificationSettings: View {
                     .padding(.horizontal, 14)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            // Collecting while locked is parked (`AppModel.lockedDeliveryAvailable`), so nothing here speaks of it.
             if on, AppModel.lockedDeliveryAvailable, security.tor {
                 Text("Off while Tor is on: the helper can't use Tor, so the server would see this phone's address.")
                     .font(.system(size: 12)).foregroundStyle(Ink.faint)
@@ -1259,7 +1250,7 @@ private struct NotificationSettings: View {
             if on {
                 LearnMore(title: "Waking a locked iPhone",
                           text: "Apple wakes your locked iPhone with a note that only says \"New message\". Apple learns when, and the relay keeps your push token, tied to your mailboxes."
-                              + (AppModel.lockedDeliveryAvailable ? " Collect messages when locked moves short messages off the server into a sealed inbox on this iPhone, unopened, and gives friends their second tick." : ""))
+                              + (AppModel.lockedDeliveryAvailable ? " With Confirm delivery when locked, the note carries a random one-time code that this iPhone hands back to the server, so friends get their second tick. The code means nothing to Apple, and no keys are kept for it." : ""))
             }
             #endif
         }

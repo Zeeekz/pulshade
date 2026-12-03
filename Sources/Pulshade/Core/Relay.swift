@@ -741,6 +741,17 @@ struct RelayClient {
         return (response as? HTTPURLResponse)?.statusCode == 204
     }
 
+    /// Which of your envelopes have reached their phone, named by the hash in each one's recall stamp (`/v1/collected`):
+    /// the phone collected it, or was woken for it and said so. Nil when the relay couldn't say (one from before this
+    /// has no such route), and nothing changes.
+    func collected(_ hashes: [Data]) async -> Set<Data>? {
+        struct Answer: Decodable { var collected: [String] }
+        guard !hashes.isEmpty, let body = try? JSONEncoder().encode(["stamps": hashes.map(\.hex)]),
+              let (data, _) = try? await post("v1/collected", body, work: "collected"),
+              let answer = try? JSONDecoder().decode(Answer.self, from: data) else { return nil }
+        return Set(answer.collected.compactMap { Data(hexString: $0) })
+    }
+
     // MARK: Push
 
     /// Whether this relay can send wake-up pushes at all.

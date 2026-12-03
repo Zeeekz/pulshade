@@ -232,8 +232,9 @@ final class AppModel {
         moveLockSettingsIntoVault()
         guard watchSystem else { return }
         #if os(iOS)
-        // Collecting while locked is switched off: the helper's keys (left by an earlier build) go at launch, before the
-        // vault is opened, so the helper can't keep fetching with them. Mail it already collected stays for the app.
+        // An earlier build's helper bundle held this account's keys: overwritten at launch, before the vault is opened, so
+        // they are gone even if Pulshade is never unlocked again. Mail that helper collected stays for the app.
+        HelperStore.forgetOldKeys()
         if !Self.lockedDeliveryAvailable { HelperStore.clearDelivery() }
         #endif
         resumeBurnCleanup()
@@ -6977,37 +6978,22 @@ final class AppModel {
 
     // MARK: Two ticks while locked
 
-    /// Switched off in build 16 (the reliability build): collecting mail while locked is a second way for mail to arrive,
-    /// and the delivery counter doesn't cover it yet. The setting is hidden and the helper isn't given keys; mail it
-    /// collected before is still taken in (`drainHelperInbox`). Someone's saved choice is kept for when it comes back.
-    static var lockedDeliveryAvailable = false
+    /// Parked in build 16, when the helper still collected mail (a second way for mail to arrive). Back in build 24, where
+    /// it collects nothing and holds no keys: it only hands back the wake-up's code (see `LockedDelivery`). Tests switch it.
+    static var lockedDeliveryAvailable = true
 
-    /// Whether the notification helper runs while this iPhone is locked: it collects short mail, and confirms
-    /// delivery only when delivery receipts are on (see `LockedDelivery`).
+    /// Whether the notification helper hands back wake-ups while this iPhone is locked, so friends get their second tick.
+    /// Never with Tor: the helper connects directly, which would show the relay this phone's address.
     var lockedDeliveryOn: Bool {
         let s = data.security
-        guard Self.lockedDeliveryAvailable, pushWanted, s.lockedDeliveryChosen, !s.tor, !hasDecoy, !hasPanic, AppData.directRelay != nil
+        guard Self.lockedDeliveryAvailable, pushWanted, s.lockedDeliveryChosen, !s.tor, AppData.directRelay != nil
         else { return false }
         return true
     }
 
-    /// What the helper is given: this account's two envelope keys, this device's id, the relay's direct address and
-    /// the main persona's friends with their mailboxes. Never the seed, the chats' keys or any message. Personas
-    /// aren't here: their phones aren't woken by push, so the relay can't tie them to this one.
+    /// What the helper is given: the relay's direct address, nothing else. No key of any kind, no friends, no mailboxes.
     private func helperBundle(_ me: Identity, relay: String? = AppData.directRelay) -> HelperBundle? {
-        guard let relay else { return nil }
-        var friends: [String: HelperBundle.Friend] = [:]
-        for c in data.contacts where c.persona == nil && !c.isSelf && !c.awaitingAcceptance && !data.blocked.contains(c.fingerprint) {
-            guard let key = c.receiveKey, !c.devices.isEmpty, friends[c.fingerprint] == nil else { continue }
-            friends[c.fingerprint] = HelperBundle.Friend(agreementKey: c.agreementKey, receiveKey: key,
-                                                         devices: c.devices.map { .init(id: $0.id, sendID: $0.sendID) },
-                                                         pq: c.pq, hasCard: c.pqCardSent)
-        }
-        let pq = me.pq
-        return HelperBundle(signing: me.signingKey.rawRepresentation, agreement: me.agreementKey.rawRepresentation,
-                            pqKem: pq.kemSeed, pqSig: pq.sigSeed,
-                            device: deviceID(for: nil), relay: relay, friends: friends,
-                            confirms: true)
+        relay.map { HelperBundle(relay: $0) }
     }
 
     /// The helper's bundle for this account as it stands, pointed at `relay` (tests use their own relay).
@@ -7112,9 +7098,8 @@ final class AppModel {
     }
 
     /// The part of `refreshHelper` that decides what the Keychain should hold (apart from where it runs), so tests reach it on
-    /// macOS too. With the setting off (including every account saved before it was a choice, which counts as off), the bundle
-    /// with the account's keys and the confirmed digests are removed, once what the helper had taken off the relay has been read.
-    /// If they can't be removed, it is tried again on the next pass instead of being taken as done.
+    /// macOS too. With the setting off, the bundle and an older build's confirmed digests are removed, once what an older
+    /// helper had taken off the relay has been read. If they can't be removed, it is tried again on the next pass.
     func reconcileHelper() {
         guard phase == .unlocked, isPrimary, let identity else { return }
         let bundle = lockedDeliveryOn ? helperBundle(identity) : nil
@@ -7189,6 +7174,71 @@ final class AppModel {
         }
         save()
         kick()
+    }
+
+    /// How often the relay is asked which of your messages have reached their phone, while some are waiting to.
+    static var collectedAskEvery: TimeInterval = 15
+    /// How long one is asked about: as long as the relay remembers (a week).
+    static let collectedWatchFor: TimeInterval = 7 * 24 * 3600
+    @ObservationIgnored private var collectedAsked = Date.distantPast
+    @ObservationIgnored private var collectedAsking = false
+
+    /// Asks the relay which of your messages it has handed to their phone, or woken their phone for (the phone's
+    /// notification helper hands back the wake-up's code; it holds no keys). Each one it names gets its second tick.
+    /// Only for direct chats and broadcasts, as with receipts. Asked on a connection of its own (`Lanes.once`), so the
+    /// question isn't tied to anything else this phone does; it names envelopes only by hashes the relay already has.
+    func askCollected() {
+        guard phase == .unlocked, !collectedAsking, let watch = data.collectWatch, !watch.isEmpty,
+              Date().timeIntervalSince(collectedAsked) >= Self.collectedAskEvery else { return }
+        // Those with nothing left to learn go first: delivered another way, gone, or older than the relay remembers.
+        let cutoff = Date().addingTimeInterval(-Self.collectedWatchFor)
+        var mine: [UUID: (rank: Int, direct: Bool)] = [:]
+        for c in data.conversations {
+            for m in c.messages where m.isMine { mine[m.id] = (m.shownStatus.rank, c.kind == .direct || c.kind == .broadcast) }
+        }
+        let live = watch.filter { entry in
+            guard entry.value.at > cutoff, let m = mine[entry.value.message] else { return false }
+            return m.direct && m.rank < MessageStatus.delivered.rank
+        }
+        if live.count != watch.count { data.collectWatch = live.isEmpty ? nil : live }
+        guard !live.isEmpty else { return }
+        collectedAsked = Date()
+        collectedAsking = true
+        let owner = identity?.fingerprint
+        let byRelay = Dictionary(grouping: live, by: { $0.value.relay ?? "" })
+        Task { [weak self] in
+            var reached: [UUID] = []
+            for (relay, entries) in byRelay {
+                let hashes = entries.compactMap { Data(hexString: $0.key) }
+                for start in stride(from: 0, to: hashes.count, by: 256) {
+                    let lane = Lanes.once("collected")
+                    defer { RelayClient.retire(lane: lane) }
+                    guard let client = self?.client(relay.isEmpty ? nil : relay, lane: lane),
+                          let found = await client.collected(Array(hashes[start..<min(start + 256, hashes.count)])) else { continue }
+                    reached += found.compactMap { live[$0.hex]?.message }
+                }
+            }
+            guard let self else { return }
+            self.collectedAsking = false
+            guard self.identity?.fingerprint == owner, !reached.isEmpty else { return }
+            // Two ticks, but not a receipt: the status that decides sending again waits for their app (`Message.reachedAt`).
+            let done = Set(reached)
+            let now = Date()
+            withAnimation(.smooth) {
+                for c in self.data.conversations.indices {
+                    for m in self.data.conversations[c].messages.indices
+                        where self.data.conversations[c].messages[m].isMine && done.contains(self.data.conversations[c].messages[m].id)
+                            && self.data.conversations[c].messages[m].reachedAt == nil {
+                        self.data.conversations[c].messages[m].reachedAt = now
+                    }
+                }
+            }
+            if var watch = self.data.collectWatch {
+                watch = watch.filter { !done.contains($0.value.message) }
+                self.data.collectWatch = watch.isEmpty ? nil : watch
+            }
+            self.save()
+        }
     }
 
     /// A device has the message. A direct chat's tick follows its receipts (read ones too, when they're on). A group's mail
@@ -7997,6 +8047,7 @@ final class AppModel {
         resendAfterRestart()
         resendOverdueMessages()
         noteUnsent()
+        askCollected()
         refreshHelper()
         resendUnconfirmedStories()
         resendUnconfirmedViews()
@@ -8641,8 +8692,14 @@ final class AppModel {
                     refusals[item.id] = nil
                     if let message = item.message {
                         setStatus(.sent, for: [message])
-                        // So their phone can confirm it while locked (`Payload.collected`).
+                        // So their phone can confirm it while locked (`Payload.collected`, from builds before 24).
                         data.sentDigests[LockedDelivery.digest(of: item.blob).hex] = SentDigest(message: message, at: Date())
+                        // And so the relay can say once it reaches their phone, which needs no keys there (`askCollected`).
+                        if let hash = item.recallHash {
+                            var watch = data.collectWatch ?? [:]
+                            watch[hash.hex] = CollectWatch(message: message, relay: item.relay, at: Date())
+                            data.collectWatch = watch
+                        }
                     }
                     if item.story != nil { drainStoryBacklog() }
                     if let story = item.story { markUploadedIfDone(story) }

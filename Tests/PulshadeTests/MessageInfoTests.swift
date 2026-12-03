@@ -43,6 +43,18 @@ import AppKit
         #expect(rows[0].when == "Yes, time not noted" && rows[1].when == "Yes, time not noted")
     }
 
+    @Test func theRelaysWordShowsTwoTicksWithoutCountingAsAReceipt() {
+        var m = Message(sender: "me", text: "hi")
+        let t = Date(timeIntervalSince1970: 4_000)
+        m.advance(to: .sent, at: t)
+        m.reachedAt = t.addingTimeInterval(3)
+        #expect(m.status == .sent && m.shownStatus == .delivered && m.shownDeliveredAt == t.addingTimeInterval(3))
+        m.advance(to: .delivered, at: t.addingTimeInterval(60))
+        #expect(m.shownDeliveredAt == t.addingTimeInterval(3), "the earlier of the two")
+        m.advance(to: .read, at: t.addingTimeInterval(90))
+        #expect(m.shownStatus == .read)
+    }
+
     @Test func infoListsWhatTheChatCanKnow() {
         let now = Date()
         var m = Message(sender: "me", text: "hi", date: now)

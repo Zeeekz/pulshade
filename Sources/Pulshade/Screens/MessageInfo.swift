@@ -93,7 +93,7 @@ struct MessageInfoSheet: View {
             rows.append(Row(step: .read, title: "Read", when: when(m.readAt, reached: m.status == .read, now: now)))
         }
         rows.append(Row(step: .delivered, title: "Delivered",
-                        when: when(m.deliveredAt, reached: m.status.rank >= MessageStatus.delivered.rank, now: now)))
+                        when: when(m.shownDeliveredAt, reached: m.shownStatus.rank >= MessageStatus.delivered.rank, now: now)))
         rows.append(sentRow)
         return rows
     }

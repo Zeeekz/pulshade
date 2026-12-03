@@ -151,21 +151,21 @@ import PulshadeShared
         #expect(adopted.lockedDelivery == false)
     }
 
-    @Test func collectingWhileLockedIsOffUnlessChosenByHand() throws {
-        #expect(SecuritySettings().lockedDeliveryChosen == false)
-        // A vault written when it was automatic (nothing saved) comes back off, even on the fast connection.
+    @Test func confirmingDeliveryWhileLockedIsOnWithFastAndOffWithTor() throws {
         var fast = SecuritySettings()
         fast.tor = false
+        #expect(fast.lockedDeliveryChosen, "nothing chosen, fast connection: on")
+        var tor = fast
+        tor.tor = true
+        #expect(!tor.lockedDeliveryChosen, "nothing chosen, Tor: off")
+        // A vault from when nothing was saved reads the same way.
         let old = try JSONDecoder().decode(SecuritySettings.self, from: try JSONEncoder().encode(fast))
-        #expect(old.lockedDelivery == nil && old.lockedDeliveryChosen == false)
-        // Someone who turned it on keeps it, and someone who turned it off keeps that.
+        #expect(old.lockedDelivery == nil && old.lockedDeliveryChosen)
+        // Someone who turned it off keeps that.
         var chosen = fast
-        chosen.lockedDeliveryChosen = true
-        let on = try JSONDecoder().decode(SecuritySettings.self, from: try JSONEncoder().encode(chosen))
-        #expect(on.lockedDeliveryChosen == true)
         chosen.lockedDeliveryChosen = false
         let off = try JSONDecoder().decode(SecuritySettings.self, from: try JSONEncoder().encode(chosen))
-        #expect(off.lockedDeliveryChosen == false)
-        #expect(LockedDeliveryWarning.confirm.contains("pretend to be you"))
+        #expect(!off.lockedDeliveryChosen)
+        #expect(!LockedDeliveryWarning.short.contains("keys where"), "nothing to warn about: no keys are kept")
     }
 }

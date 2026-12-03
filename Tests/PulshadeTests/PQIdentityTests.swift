@@ -193,15 +193,12 @@ import CryptoKit
         #expect(old.pq == nil && old.pqCardSent == nil && old.fingerprint == contact.fingerprint && old.signingKey == contact.signingKey)
     }
 
-    @Test func theHelperBundleOfAnOlderAppReadsWithNoPostQuantumKeys() throws {
-        let bundle = HelperBundle(signing: alice.signingKey.rawRepresentation, agreement: alice.agreementKey.rawRepresentation,
-                                  pqKem: alice.pq.kemSeed, pqSig: alice.pq.sigSeed, device: Data([1]), relay: "http://127.0.0.1:1", friends: [:])
-        var object = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(bundle)) as? [String: Any])
-        object["pqKem"] = nil; object["pqSig"] = nil
+    /// A bundle an older build wrote, keys and all, still reads, as the relay's address alone: the helper never sees the rest.
+    @Test func theHelperBundleOfAnOlderAppReadsAsItsRelayAlone() throws {
+        let object: [String: Any] = ["signing": alice.signingKey.rawRepresentation.base64EncodedString(),
+                                     "agreement": alice.agreementKey.rawRepresentation.base64EncodedString(),
+                                     "relay": "http://127.0.0.1:1", "friends": [String: Any]()]
         let old = try JSONDecoder().decode(HelperBundle.self, from: JSONSerialization.data(withJSONObject: object))
-        #expect(old.pqKem == nil)
-        // With no keys the helper confirms nothing rather than falling back to a classical note.
-        let mail = LockedDelivery.Mail(receiveKey: Data(count: 32), blob: Data(count: 4_000))
-        #expect(LockedDelivery.notes(for: [mail], bundle: old, confirmed: []).isEmpty)
+        #expect(old == HelperBundle(relay: "http://127.0.0.1:1"))
     }
 }

@@ -4,12 +4,11 @@ import CryptoKit
 import Security
 
 /// Pulshade's notification helper. iOS runs it for a few seconds whenever a message push arrives, even with the
-/// phone locked or the app swiped away. It confirms to friends that their messages reached this phone (see
-/// `LockedDelivery`), then shows the notification exactly as it came: "New message", nothing more.
+/// phone locked or the app swiped away. It hands the push's one-time code back to the relay, so the friend who sent
+/// the message gets their second tick (see `LockedDelivery`), then shows the notification exactly as it came:
+/// "New message", nothing more.
 ///
-/// It never opens a message. Short mail (texts, receipts, reactions) it takes off the relay into a sealed inbox on the
-/// phone, so it's gone from the server within seconds; Pulshade reads it from there. Photos, videos and story pieces
-/// stay on the relay for Pulshade itself: they're too big for the few seconds and little memory the helper gets.
+/// It holds no keys and opens, collects and sends nothing else: the message itself stays on the relay for Pulshade.
 final class NotificationService: UNNotificationServiceExtension {
     private let lock = NSLock()
     private var content: UNNotificationContent?
@@ -21,8 +20,9 @@ final class NotificationService: UNNotificationServiceExtension {
             content = request.content
             finish = contentHandler
         }
+        let code = LockedDelivery.wakeCode(in: request.content.userInfo)
         work = Task { [weak self] in
-            await Helper.confirm()
+            if let code { await Helper.handBack(code) }
             self?.done()
         }
     }
@@ -43,10 +43,10 @@ final class NotificationService: UNNotificationServiceExtension {
 }
 
 private enum Helper {
-    /// Collects what's new (leaving it on the relay), works out the notes and sends them. Quietly does nothing when
-    /// there's no bundle: the feature is off, or Pulshade hasn't been opened since it was installed.
-    static func confirm() async {
-        guard let bundle = HelperStore.load(), let base = URL(string: bundle.relay), !bundle.friends.isEmpty else { return }
+    /// Tells the relay the wake-up reached this phone. Quietly does nothing when there's no bundle: the setting is off
+    /// (Tor, or turned off by hand), or Pulshade hasn't been opened since it was installed.
+    static func handBack(_ code: String) async {
+        guard let bundle = HelperStore.load(), let base = URL(string: bundle.relay) else { return }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 8
         config.timeoutIntervalForResource = 20
@@ -55,82 +55,15 @@ private enum Helper {
         config.urlCache = nil
         // The same constant the app sends, so helper traffic doesn't stand out as a different client.
         config.httpAdditionalHeaders = ["User-Agent": "pulshade", "Accept-Language": "en"]
-        let session = URLSession(configuration: config, delegate: Pinning(host: base.host()), delegateQueue: nil)
+        let pinning = Pinning(host: base.host())
+        let session = URLSession(configuration: config, delegate: pinning, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-
-        let fetched = await fetch(bundle.receiveKeys, from: base, in: session)
-        guard !fetched.isEmpty, !Task.isCancelled else { return }
-        let mail = fetched.map(\.mail)
-
-        // Short mail into the inbox first, and only what was kept comes off the relay: saved, then acknowledged,
-        // so nothing can be lost in between. A full inbox (Pulshade not opened for days) leaves the rest where it is.
-        let kept = LockedDelivery.keepShortMail(fetched)
-        if !kept.isEmpty, !Task.isCancelled { await acknowledge(kept, at: base, in: session) }
-
-        let notes = LockedDelivery.notes(for: mail, bundle: bundle, confirmed: Set(HelperStore.confirmed().keys))
-        var sent: [Data] = []
-        for note in notes where !Task.isCancelled {
-            if await deposit(note.blob, to: note.sendID, at: base, in: session) { sent += note.digests }
-        }
-        if !sent.isEmpty { HelperStore.remember(sent) }
-    }
-
-    typealias Fetched = LockedDelivery.Fetched
-
-    /// What's waiting in these mailboxes. Nothing comes off the relay here.
-    private static func fetch(_ keys: [Data], from base: URL, in session: URLSession) async -> [Fetched] {
-        struct Item: Decodable { var k: Int; var id: UInt64; var blob: String; var age: Double? }
-        struct Answer: Decodable { var items: [Item] }
-        var mail: [Fetched] = []
-        let now = Date()
-        for start in stride(from: 0, to: keys.count, by: 256) {
-            let chunk = Array(keys[start..<min(start + 256, keys.count)])
-            var request = URLRequest(url: base.appending(path: "v1/fetch"))
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            let body: [String: Any] = ["keys": chunk.map(hex), "wait": 0]
-            guard let json = try? JSONSerialization.data(withJSONObject: body),
-                  let (data, response) = await send(request, json, in: session, limit: 6 * 1024 * 1024),
-                  (response as? HTTPURLResponse)?.statusCode == 200,
-                  let answer = try? JSONDecoder().decode(Answer.self, from: data) else { continue }
-            for item in answer.items where chunk.indices.contains(item.k) {
-                guard let blob = Data(base64Encoded: item.blob) else { continue }
-                mail.append(Fetched(mail: .init(receiveKey: chunk[item.k], blob: blob), id: item.id,
-                                    deposited: item.age.map { now.addingTimeInterval(-max(0, $0)) }))
-            }
-        }
-        return mail
-    }
-
-    /// Takes what the inbox now holds off the relay.
-    private static func acknowledge(_ items: [Fetched], at base: URL, in session: URLSession) async {
-        let grouped = Dictionary(grouping: items, by: \.mail.receiveKey)
-        let acks: [[String: Any]] = grouped.map { ["key": hex($0.key), "ids": $0.value.map(\.id)] }
-        var request = URLRequest(url: base.appending(path: "v1/ack"))
+        var request = URLRequest(url: base.appending(path: "v1/rang"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        guard let json = try? JSONSerialization.data(withJSONObject: ["acks": acks]) else { return }
-        _ = await send(request, json, in: session, limit: 64 * 1024)
+        guard let json = try? JSONSerialization.data(withJSONObject: ["code": code]) else { return }
+        _ = try? await pinning.collect(request, body: json, in: session, limit: 4 * 1024)
     }
-
-    /// Hands a note to the relay without waking anyone: it's only a tick.
-    private static func deposit(_ blob: Data, to sendID: Data, at base: URL, in session: URLSession) async -> Bool {
-        var request = URLRequest(url: base.appending(path: "v1/q/\(hex(sendID))"))
-        request.httpMethod = "PUT"
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        request.setValue("0", forHTTPHeaderField: "X-Pulshade-Wake")
-        guard let (_, response) = await send(request, blob, in: session, limit: 64 * 1024) else { return false }
-        return (response as? HTTPURLResponse)?.statusCode == 202
-    }
-
-    /// The request and its answer, read only up to `limit` bytes: the helper has very little memory, and a relay
-    /// that sends more is dropped mid-answer instead of being buffered.
-    private static func send(_ request: URLRequest, _ body: Data, in session: URLSession, limit: Int) async -> (Data, URLResponse)? {
-        guard let pinning = session.delegate as? Pinning else { return nil }
-        return try? await pinning.collect(request, body: body, in: session, limit: limit)
-    }
-
-    private static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
 }
 
 /// The same certificate pin the app uses (`RelayPinning`): when the build names the relay certificate's hashes,
@@ -263,7 +196,7 @@ private final class Pinning: NSObject, URLSessionDataDelegate {
         return Data(header) + point
     }
 
-    /// The relay address is the relay: a redirect would only take mailbox keys somewhere else.
+    /// The relay address is the relay: a redirect is never followed.
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)

@@ -1151,7 +1151,7 @@ struct ChatRow: View {
                     Spacer(minLength: 4)
                     // Like Telegram: your own last message's ticks sit beside the time, top right.
                     if let last = c.messages.last, last.isMine {
-                        StatusTicks(status: last.status).foregroundStyle(Ink.faint)
+                        StatusTicks(status: last.shownStatus).foregroundStyle(Ink.faint)
                     }
                     Text(c.lastActivity.chatStamp)
                         .font(.system(size: stampSize))

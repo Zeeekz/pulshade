@@ -1445,7 +1445,7 @@ fileprivate struct Bubble: View, Equatable {
             if message.expiresAt != nil { Image(systemName: "timer") }
             Text(message.date.formatted(date: .omitted, time: .shortened))
             if message.isMine {
-                StatusTicks(status: message.status, on: backdrop).animation(.snappy(duration: 0.2), value: message.status)
+                StatusTicks(status: message.shownStatus, on: backdrop).animation(.snappy(duration: 0.2), value: message.shownStatus)
             }
         }
         .font(.system(size: 11, weight: .medium))

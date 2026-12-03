@@ -749,6 +749,15 @@ struct Message: Codable, Identifiable, Equatable {
     var sentAt: Date? = nil
     var deliveredAt: Date? = nil
     var readAt: Date? = nil
+    /// When the relay said it reached their phone (`AppModel.askCollected`): picked up, or woken for while locked. Shown as
+    /// two ticks, but `status` stays where it is: only their app's own receipt says it could be opened, and until then it
+    /// is still sent again when due.
+    var reachedAt: Date? = nil
+
+    /// What the ticks show: delivered once the relay said it reached their phone, even before their app's receipt.
+    var shownStatus: MessageStatus { status == .sent && reachedAt != nil ? .delivered : status }
+    /// When it was delivered, the earlier of the relay's word and their app's receipt.
+    var shownDeliveredAt: Date? { [deliveredAt, reachedAt].compactMap { $0 }.min() }
 
     /// Moves a message of yours on to `status`, noting when each step was first reached. Never moves it back.
     mutating func advance(to new: MessageStatus, at now: Date = Date()) {
@@ -812,6 +821,7 @@ struct Message: Codable, Identifiable, Equatable {
         sentAt = try? c.decodeIfPresent(Date.self, forKey: .sentAt)
         deliveredAt = try? c.decodeIfPresent(Date.self, forKey: .deliveredAt)
         readAt = try? c.decodeIfPresent(Date.self, forKey: .readAt)
+        reachedAt = try? c.decodeIfPresent(Date.self, forKey: .reachedAt)
     }
 }
 
@@ -1389,6 +1399,15 @@ struct SentDigest: Codable, Equatable {
     var at: Date
 }
 
+/// One of your messages the relay has taken, waiting to hear that it reached their phone: the relay is asked by the
+/// hash in the envelope's recall stamp (`RelayClient.collected`), which only it and this phone know.
+struct CollectWatch: Codable, Equatable {
+    var message: UUID
+    /// The relay it was left at; nil is the default one.
+    var relay: String?
+    var at: Date
+}
+
 /// A sealed envelope waiting to go out. Kept in the vault so restarts don't lose it.
 struct Outgoing: Codable, Identifiable {
     var id = UUID()
@@ -1589,15 +1608,13 @@ struct SecuritySettings: Codable, Equatable {
     static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
         value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : range.upperBound
     }
-    /// Let the notification helper take short mail off the relay while this iPhone is locked, and give friends their
-    /// second tick when delivery receipts are on (see `LockedDelivery`). Off unless chosen by hand: the helper
-    /// keeps this account's signing and agreement keys in the Keychain, which a phone that has been unlocked once
-    /// since it started doesn't protect from someone who can extract it. Nil, as in vaults written before this was
-    /// a plain choice, counts as off. It can't run on Tor either: the helper connects directly for those few seconds.
+    /// Let the notification helper tell the relay a wake-up reached this iPhone while it's locked, so friends get their
+    /// second tick (see `LockedDelivery`). It holds no keys (from build 24), so nil (never chosen) means on with the
+    /// fast connection. It can't run on Tor: the helper connects directly for those few seconds.
     var lockedDelivery: Bool?
     /// `lockedDelivery` as it stands, for the switch.
     var lockedDeliveryChosen: Bool {
-        get { lockedDelivery ?? false }
+        get { lockedDelivery ?? !tor }
         set { lockedDelivery = newValue }
     }
 
@@ -1741,6 +1758,8 @@ struct AppData: Codable {
     /// references waiting to be fetched (`SharedGroup.settingsUploads`, `settingsFetches`), posts waiting for an upload
     /// (`GroupOutgoing.waits`, `settings`), and invites waiting for theirs (`inviteFetches`).
     /// Also in 31: mail from a friend that came before their keys did, kept sealed until it can be read (`awaitingKeys`).
+    /// Also in 31: your messages waiting to hear from the relay that they reached their phone (`collectWatch`), and when
+    /// each of your messages was sent, delivered and read (`Message.sentAt`, `deliveredAt`, `readAt`, `reachedAt`).
     static let currentFormat = 31
     var profile = Profile()
     var contacts: [Contact] = []
@@ -1790,6 +1809,9 @@ struct AppData: Codable {
     /// Your messages' envelopes the relay took, by `LockedDelivery.digest(of:)`, so a friend's phone can confirm one
     /// while locked (`Payload.collected`). Kept as long as `seenEnvelopes`.
     var sentDigests: [String: SentDigest] = [:]
+    /// Your messages the relay has, by their stamp's hash in hex, until it says they reached their phone or a week
+    /// passes (`CollectWatch`). Nil when there are none.
+    var collectWatch: [String: CollectWatch]?
     /// Leftover handles from older versions have been looked for. Done once, not at every unlock.
     var handlesTidied = false
     /// Which profile fields have been sent to contacts once since they started travelling with profiles: 1 bios,
@@ -1980,6 +2002,7 @@ struct AppData: Codable {
         facade = (try? c.decodeIfPresent(Facade.self, forKey: .facade)) ?? Facade()
         seenEnvelopes = (try? c.decodeIfPresent([String: Date].self, forKey: .seenEnvelopes)) ?? [:]
         sentDigests = (try? c.decodeIfPresent([String: SentDigest].self, forKey: .sentDigests)) ?? [:]
+        collectWatch = try? c.decodeIfPresent([String: CollectWatch].self, forKey: .collectWatch)
         handlesTidied = (try? c.decodeIfPresent(Bool.self, forKey: .handlesTidied)) ?? false
         profileShared = (try? c.decodeIfPresent(Int.self, forKey: .profileShared)) ?? 0
         storyChoices = (try? c.decodeIfPresent([String: StoryChoice].self, forKey: .storyChoices)) ?? [:]

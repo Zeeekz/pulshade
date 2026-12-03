@@ -90,8 +90,8 @@ struct AppDataFormatTests {
 
     /// `setAside` and `setAsideUnseen` came without a format bump on purpose (see `AppData.setAside`): a build before
     /// them only drops pieces it couldn't read anyway, and a bump would lock out anyone who ends up back on that build.
-    /// `awaitingKeys` joined in 31 before that format shipped, so no bump.
-    static let appKeys = ["activePersona", "announcementsSeen", "autoJoins", "awaitingKeys", "backupDigest", "backupSavedAt", "backupStamp", "blobSpends", "blobWipes", "blocked", "blockedNames", "bornAt", "chatBackground", "chatCodes", "clipParts", "collectibleList", "collectibleListTag", "collectiblePictures", "collectibles", "contacts", "conversations", "decoySeed", "deviceID", "deviceKey", "deviceVouch",
+    /// `awaitingKeys` and `collectWatch` joined in 31 before that format shipped, so no bump.
+    static let appKeys = ["activePersona", "announcementsSeen", "autoJoins", "awaitingKeys", "backupDigest", "backupSavedAt", "backupStamp", "blobSpends", "blobWipes", "blocked", "blockedNames", "bornAt", "chatBackground", "chatCodes", "clipParts", "collectWatch", "collectibleList", "collectibleListTag", "collectiblePictures", "collectibles", "contacts", "conversations", "decoySeed", "deviceID", "deviceKey", "deviceVouch",
                           "facade", "followsAsked", "format", "friendInvites", "gifts", "groupOffers", "groupRenewAfter", "groupSecret", "handlesTidied", "hideCollection", "inviteFetches", "inviteRelay", "invites", "joinAsks", "mediaFillers", "namesToRelease", "outbox", "panicSeed", "partingPosts", "pendingBackupForget", "personas", "profile",
                           "profileShared", "publicNames", "relay", "requests", "security", "seenEnvelopes", "sentDigests", "setAside", "setAsideUnseen", "shortLinks", "stories", "storyChoices", "theme"]
     /// `nameBadge` joined in 30 before that format shipped, so no bump.

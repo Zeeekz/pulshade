@@ -1,8 +1,8 @@
 import Foundation
 import Security
 
-/// Where the app leaves `HelperBundle` for the notification helper, where the helper remembers which envelopes it
-/// has already confirmed, and the inbox it keeps short mail in until Pulshade reads it. Keychain items in a group only
+/// Where the app leaves `HelperBundle` for the notification helper (the relay's address, nothing else), and where builds
+/// before 24 kept the envelopes their helper confirmed and the short mail it took off the relay until Pulshade read it. Keychain items in a group only
 /// the app and its helper share, readable after the phone's first unlock since it was switched on (the helper runs
 /// while it's locked), kept on this device and never synced or backed up: iOS keeps them encrypted, and Burn and
 /// Detach remove every one. The macOS test build has no helper; its tests use memory instead.
@@ -33,6 +33,35 @@ enum HelperStore {
     static func load() -> HelperBundle? {
         read(service: service, account: bundleAccount).flatMap { try? JSONDecoder().decode(HelperBundle.self, from: $0) }
     }
+
+    /// Builds before 24 left this account's signing and agreement keys (and friends' mailbox keys) in the bundle for the
+    /// helper to confirm with. The helper needs none of it now: the bundle is overwritten in place with the relay's address
+    /// alone, or removed if it can't be read, and the list of what the old helper confirmed goes too. Run at every launch,
+    /// before the vault is opened; does nothing once done. True when nothing with keys is left.
+    @discardableResult
+    static func forgetOldKeys() -> Bool {
+        guard let raw = read(service: service, account: bundleAccount) else {
+            delete(service: service, account: confirmedAccount)
+            return true
+        }
+        let object = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any]
+        guard object.map({ $0.keys.contains { $0 != "relay" } }) ?? true else { return true }
+        if let bundle = try? JSONDecoder().decode(HelperBundle.self, from: raw), save(bundle),
+           let again = read(service: service, account: bundleAccount),
+           ((try? JSONSerialization.jsonObject(with: again)) as? [String: Any])?.keys.allSatisfy({ $0 == "relay" }) == true {
+            delete(service: service, account: confirmedAccount)
+            return true
+        }
+        delete(service: service, account: bundleAccount)
+        delete(service: service, account: confirmedAccount)
+        return read(service: service, account: bundleAccount) == nil
+    }
+
+    #if DEBUG
+    /// Tests: a bundle exactly as an older build wrote it.
+    static func saveRaw(_ data: Data) { write(data, service: service, account: bundleAccount) }
+    static func loadRaw() -> Data? { read(service: service, account: bundleAccount) }
+    #endif
 
     /// The envelopes already confirmed, by digest, with when.
     static func confirmed() -> [Data: Date] {
