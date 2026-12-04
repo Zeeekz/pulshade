@@ -366,8 +366,10 @@ import CryptoKit
         #expect(noted.settings == c.base, "nothing at once: the owner's phone may still do it")
         model.tendSharedGroups()
         #expect(model.conversation(c.id)?.shared?.settings == c.base, "not before this admin's turn")
-        // This device is the second admin listed: its turn comes after two steps.
+        // This device is the second admin listed: its turn comes after two steps. (It acts only once it has read the
+        // group to the end, which this test's device, with no relay, says it has.)
         model.data.conversations[i].shared?.leaving = [c.plain.publicKey.hex: Date().addingTimeInterval(-2 * AppModel.leaveStepIn - 1)]
+        model.groupFetchedAt["\(c.id)|\(c.base.epoch)"] = Date()
         model.tendSharedGroups()
         let after = try #require(model.conversation(c.id)?.shared)
         #expect(!after.settings.isMember(c.plain.publicKey) && after.settings.signer == c.me.publicKey)

@@ -2617,30 +2617,10 @@ struct ConversationInfo: View {
                             .toggleStyle(GlowToggleStyle())
                     }
                 }
-                if c.amAdmin && !c.isOldFormat, let shared = c.shared, !shared.gone,
-                   ChannelHistory.canTurnOff || !shared.settings.showsHistory {
-                    Divider().overlay(Ink.line).padding(.leading, 52)
-                    HStack(spacing: 12) {
-                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(theme.accent).frame(width: 26)
-                        Text("Show earlier messages to new members").font(.system(size: 15)).foregroundStyle(Ink.text)
-                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        Toggle("", isOn: Binding(get: { shared.settings.showsHistory }, set: { model.setShowsHistory(c.id, $0) }))
-                            .labelsHidden()
-                            .toggleStyle(GlowToggleStyle())
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .frame(minHeight: 50)
-                }
             }
             Text((c.kind == .channel && c.amAdmin
                   ? "Followers' apps won't offer Copy, Forward or Save on new posts. Screenshots still work."
-                  : c.amOwner ? "Only you can change who can post in this \(noun)." : "The owner decides who can post in this \(noun).")
-                 + (c.amAdmin && c.shared != nil && !c.isOldFormat && (ChannelHistory.canTurnOff || c.shared?.settings.showsHistory == false)
-                    ? " New \(c.kind == .channel ? "followers" : "members") see up to \(ChannelHistory.maxPosts) earlier messages while this is on."
-                    : ""))
+                  : c.amOwner ? "Only you can change who can post in this \(noun)." : "The owner decides who can post in this \(noun)."))
                 .font(.system(size: 11)).foregroundStyle(Ink.faint)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -92,11 +92,6 @@ struct SignedHistoryPost: Codable, Equatable {
 }
 
 enum ChannelHistory {
-    /// Whether an admin may turn "Show earlier messages to new members" off. Apps before build 24 can't check settings
-    /// that say it's off, and stop taking any later settings of that group until they update; an admin can't tell which
-    /// members are on such an app. So until those apps are gone it can only be turned back on, never off.
-    /// (Tests turn it on to check what happens once it's allowed.)
-    nonisolated(unsafe) static var canTurnOff = false
     /// The most earlier posts a newcomer is handed.
     static let maxPosts = 100
     /// Posts in one hand-over message, and about how many bytes, so each fits easily in an envelope.
@@ -329,6 +324,15 @@ enum Payload: Codable, Equatable {
     /// The old `channelHistory`, which rested on the inviter's word alone, is no longer taken. Only sent to apps that say
     /// they read it (`Envelope.readsMore` bit 1), and only while the group's settings allow it (`GroupSettings.history`).
     case groupHistory(group: UUID, posts: [SignedHistoryPost])
+    /// "I missed versions of this group's settings: everything after `since`, please." Posted directly in the group's
+    /// mailbox by a member who sees a version it can't take (more than one on from what it holds), or over the 1:1 chat
+    /// to the staff member who invited a channel's follower. Answered with `groupSettingsChain`. Apps from before ignore it.
+    case groupSettingsWanted(group: UUID, since: Int)
+    /// Versions of a group's settings, oldest first, as the sender kept them (`SharedGroup.earlier`): an answer to
+    /// `groupSettingsWanted`, or to a member seen posting a version from a branch the group left. Each signed by whoever
+    /// made it, and taken only as the next step from the version held, exactly as if it had been posted then. In the
+    /// mailbox (a direct post) or over a 1:1 chat. Apps from before ignore it.
+    case groupSettingsChain(group: UUID, versions: [GroupSettings])
     /// The sender logged out of the device this came from: stop sending to it.
     case deviceRemoved
     /// The sender unlinked these devices of theirs (ids as this account knows them), said by one of their devices still

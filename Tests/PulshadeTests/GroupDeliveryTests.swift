@@ -205,6 +205,8 @@ struct GroupDeliveryTests {
         let shared = try #require(wiped.conversations.first { $0.id == id }?.shared)
         #expect(shared.kept == nil && shared.lastFetch == nil && shared.catchUpSince == nil && shared.catchUpAsked == nil,
                 "nothing sealed is left to be posted again after a Detach")
+        #expect(shared.peers == nil && shared.reader == GroupReader() && shared.chainStarts == nil && shared.chainMarks == nil
+                && shared.candidates.isEmpty && shared.heldMail == nil, "nor the keys of what members said")
     }
 
     @Test func aCatchUpRequestDoesNotGiveAwayWhenThePhoneLastRead() async throws {

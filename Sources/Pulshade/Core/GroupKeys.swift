@@ -375,6 +375,28 @@ struct GroupSettings: Codable, Equatable {
         return plain.count <= SettingsRef.maxSize
     }
 
+    /// How many versions before the one held a device keeps, and about how many bytes of them at most, to hand to a member
+    /// who missed some (`SharedGroup.earlier`, `Payload.groupSettingsChain`). A group of a few hundred keeps only the last
+    /// few; one whose settings go through the blob store keeps none.
+    static let keptVersions = 32
+    static let keptBytes = 512 * 1024
+
+    /// About how big these settings are once encoded (a card with its ML-KEM key is about 1.9 KB), without encoding them.
+    var roughSize: Int { 2_048 + members.count * 2_048 + (avatar?.count ?? 0) * 4 / 3 + (about?.utf8.count ?? 0) + title.utf8.count }
+
+    /// Whether `target` follows from this version through `chain`: each step the next version its signer may make (or a
+    /// later one the owner signed), ending at `target`. Versions in `chain` not on the way (older, or competing) are
+    /// passed over. Checks only the settings, not their epochs' keys: a member back after the relay let go of the mail
+    /// in between has none of those, and needs only the newest (`GroupInvite.chain`).
+    func reaches(_ target: GroupSettings, through chain: [GroupSettings]) -> Bool {
+        var at = self
+        for next in chain.sorted(by: { $0.version < $1.version }) where next.version > at.version && next.version < target.version {
+            guard at.accepts(next) || at.acceptsJump(next) else { return false }
+            at = next
+        }
+        return at == target || at.accepts(target) || at.acceptsJump(target)
+    }
+
     /// A version further on than the next, signed by the owner: the owner may change anything (but who owns it), so a
     /// member who missed versions in between can catch up on it.
     func acceptsJump(_ next: GroupSettings) -> Bool {
@@ -1139,6 +1161,10 @@ struct GroupInvite: Codable, Equatable {
     /// this account doesn't follow yet is only taken from an invite that carries one naming its sender, so nobody but staff
     /// becomes the account the channel is followed through. Apps from before send none, and their invites are refused.
     var vouch: StaffVouch?
+    /// Versions of the settings before `settings`, oldest first, as the sender kept them: someone back after the relay let
+    /// go of the versions they missed takes `settings` only if it follows from what they hold through these
+    /// (`GroupSettings.reaches`). Apps from before ignore it.
+    var chain: [GroupSettings]?
 }
 
 /// A staff member's signature, with their group key in the channel, over the channel and the signing key of the account
@@ -1369,6 +1395,12 @@ struct SharedGroup: Codable, Equatable {
     var candidates: [GroupEpoch] = []
     /// The version before the one held, to judge a competing version of the same number against.
     var previous: GroupSettings?
+    /// Versions this device took before the one held, oldest first (the newest is `previous`): a member who missed some
+    /// is handed them (`Payload.groupSettingsChain`), and checks each as the next step from what it holds. At most
+    /// `GroupSettings.keptVersions`, and about `keptBytes`. Nil from before build 25.
+    var earlier: [GroupSettings]?
+    /// When this device last asked the others for versions it missed (`Payload.groupSettingsWanted`).
+    var settingsAskedAt: Date?
     /// As an admin: people this device took out (by group key, in hex), and when; watched for ten minutes, and done
     /// again if another admin's competing change won and they're back in.
     var wantRemoved: [String: Date] = [:]
@@ -1441,6 +1473,22 @@ struct SharedGroup: Codable, Equatable {
     var settingsUploads: [SettingsUpload]?
     /// Settings read from the mailbox as references, waiting to be fetched, in the order they were posted (`SettingsFetch`).
     var settingsFetches: [SettingsFetch]?
+
+    /// Moves on from `held` to a later version: it becomes `previous`, and is kept among the earlier versions.
+    mutating func movedOn(from held: GroupSettings) {
+        previous = held
+        var kept = (earlier ?? []).filter { $0.version < held.version } + [held]
+        if kept.count > GroupSettings.keptVersions { kept.removeFirst(kept.count - GroupSettings.keptVersions) }
+        while !kept.isEmpty, kept.reduce(0, { $0 + $1.roughSize }) > GroupSettings.keptBytes { kept.removeFirst() }
+        earlier = kept.isEmpty ? nil : kept
+    }
+
+    /// The version numbered `version` this device took, if it still has it.
+    func kept(_ version: Int) -> GroupSettings? {
+        if settings.version == version { return settings }
+        if previous?.version == version { return previous }
+        return earlier?.last { $0.version == version }
+    }
 
     /// Notes who `next`, taken in place of `base`, brought in.
     mutating func noteAdded(from base: GroupSettings, to next: GroupSettings) {

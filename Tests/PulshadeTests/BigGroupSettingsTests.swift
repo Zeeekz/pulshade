@@ -303,6 +303,7 @@ struct BigGroupSettingsRelayTests {
         await settle(bob, rounds: 4)
         await until([bob], seconds: 40) { bob.conversation(group.id)?.shared?.settingsFetches?.isEmpty ?? true }
         #expect(bob.conversation(group.id)?.shared?.settingsFetches?.isEmpty ?? true, "let go of")
+        #expect(bob.conversation(group.id)?.shared?.missedKey == true, "a newer version may have moved to a new key: asked for")
         #expect(bob.conversation(group.id)?.title == "Crew" && bob.conversation(group.id)?.shared?.gone == false)
 
         alice.updateDetails(group.id, title: "Found", about: "", avatar: nil)
@@ -311,5 +312,37 @@ struct BigGroupSettingsRelayTests {
         bob.send("still here", in: group.id)
         await until([alice, bob]) { alice.conversation(group.id)?.messages.contains { $0.text == "still here" } == true }
         #expect(alice.conversation(group.id)?.messages.contains { $0.text == "still here" } == true)
+    }
+
+    /// A removal whose settings can't be uploaded is given up: the phone that made it goes back to the version and epoch
+    /// before (nobody else ever saw the new ones), so it still reads and is read, and makes the removal again later.
+    @Test func aChangeWhoseUploadIsGivenUpIsRolledBack() async throws {
+        let (alice, bob, cara, bobFP, caraFP) = try await trio()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        alice.settingsInlineLimit = 0
+        let group = alice.startConversation(kind: .group, title: "Crew", members: [bobFP, caraFP])
+        await until([alice, bob, cara], seconds: 30) {
+            bob.conversation(group.id)?.members.count == 2 && cara.conversation(group.id)?.members.count == 2
+                && bob.conversation(group.id)?.shared?.joining == false && cara.conversation(group.id)?.shared?.joining == false
+        }
+        let held = try #require(alice.conversation(group.id)?.shared?.settings)
+        let epoch = try #require(alice.conversation(group.id)?.shared?.current?.number)
+        alice.failsSettingsUploadsForTests = true
+        let caraInGroup = try #require(alice.conversation(group.id)?.members.first { alice.displayName($0) == "Cara" })
+        alice.removeMember(group.id, caraInGroup)
+        #expect(alice.conversation(group.id)?.shared?.current?.number == epoch + 1)
+        await until([alice], seconds: 10) { alice.conversation(group.id)?.shared?.settings == held }
+        #expect(alice.conversation(group.id)?.shared?.settings == held, "back on the version before")
+        #expect(alice.conversation(group.id)?.shared?.current?.number == epoch, "and its epoch")
+        alice.failsSettingsUploadsForTests = false
+        // Tried again, and this time it goes up: everyone moves on without Cara.
+        await until([alice, bob, cara], seconds: 60) {
+            cara.conversation(group.id)?.shared?.gone == true && bob.conversation(group.id)?.shared?.current?.number == epoch + 1
+                && alice.conversation(group.id)?.shared?.current?.number == epoch + 1
+        }
+        #expect(bob.conversation(group.id)?.shared?.current?.number == epoch + 1)
+        alice.send("just us", in: group.id)
+        await until([alice, bob]) { bob.conversation(group.id)?.messages.contains { $0.text == "just us" } == true }
+        #expect(bob.conversation(group.id)?.messages.contains { $0.text == "just us" } == true)
     }
 }

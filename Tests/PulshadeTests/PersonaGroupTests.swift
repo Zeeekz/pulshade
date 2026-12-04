@@ -84,6 +84,48 @@ struct PersonaGroupTests {
         #expect(laptop.conversation(maskCopy.id)?.messages.first { $0.text == "from mask" }?.isMine == true)
     }
 
+    /// A burner in a group that burns (its time ran out, or it was burned by hand) leaves the group the usual way: the
+    /// others take it out, rather than go on listing it and sealing new keys to it.
+    @Test func aBurnerThatBurnsLeavesItsGroups() async throws {
+        let phone = try await makeUser("Phone")
+        let laptop = try await makeUser("Laptop")
+        defer { for m in [phone, laptop] { m.lock() } }
+        let burner = laptop.createBurner(lasting: 3600)
+        let main = try #require(phone.addContact(code: laptop.makeInviteCode(persona: .some(nil)), nickname: ""))
+        let masked = try #require(phone.addContact(code: laptop.makeInviteCode(persona: .some(burner)), nickname: ""))
+        await until([phone, laptop]) { laptop.data.contacts.filter { !$0.hidden }.count == 2 }
+        for fp in [main.fingerprint, masked.fingerprint] {
+            let chat = phone.startConversation(kind: .direct, title: "", members: [fp])
+            phone.send("hi", in: chat.id)
+        }
+        await until([phone, laptop]) { laptop.data.conversations.filter { $0.kind == .direct }.count == 2 }
+        for chat in laptop.data.conversations where chat.kind == .direct { laptop.send("hey", in: chat.id) }
+        await until([phone, laptop]) { phone.data.conversations.filter { $0.kind == .direct }.allSatisfy { $0.messages.count == 2 } }
+
+        let group = phone.startConversation(kind: .group, title: "Both", members: [main.fingerprint, masked.fingerprint])
+        #expect(group.shared != nil)
+        await until([phone, laptop]) {
+            laptop.data.conversations.filter { $0.kind == .group && $0.shared?.joining == false }.count == 2
+                && phone.conversation(group.id)?.members.count == 2
+        }
+        let burnerKey = try #require(laptop.memberKeys(burner, group: group.id)).publicKey
+        #expect(phone.conversation(group.id)?.shared?.settings.isMember(burnerKey) == true)
+        let epoch = try #require(phone.conversation(group.id)?.shared?.current?.number)
+
+        laptop.burn(burner)
+        #expect(!laptop.data.conversations.contains { $0.persona == burner })
+        await until([phone, laptop], seconds: 30) {
+            phone.conversation(group.id)?.shared?.settings.isMember(burnerKey) == false
+                && laptop.data.conversations.first { $0.wireID == group.id && $0.persona == nil }?.shared?.current?.number == epoch + 1
+        }
+        #expect(phone.conversation(group.id)?.shared?.settings.isMember(burnerKey) == false, "taken out, with a new epoch")
+        #expect(phone.conversation(group.id)?.members.count == 1)
+        let mainCopy = try #require(laptop.data.conversations.first { $0.wireID == group.id && $0.persona == nil })
+        laptop.send("still here", in: mainCopy.id)
+        await until([phone, laptop]) { phone.conversation(group.id)?.messages.contains { $0.text == "still here" } == true }
+        #expect(phone.conversation(group.id)?.messages.contains { $0.text == "still here" } == true)
+    }
+
     private static func bigPhoto(side: Int = 400) -> Data {
         let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!

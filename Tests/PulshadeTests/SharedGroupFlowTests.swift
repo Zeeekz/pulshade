@@ -431,36 +431,32 @@ struct SharedGroupFlowTests {
         #expect(bob.conversation(group.id)?.shared?.current?.number == epoch + 1)
     }
 
-    /// With "Show earlier messages to new members" off (an admin's choice, in the signed settings), someone added sees
-    /// nothing from before; a member who isn't an admin can't turn it back on.
-    @Test func noEarlierMessagesWhenAnAdminTurnsThemOff() async throws {
+    /// Earlier messages for newcomers are always on. Settings from when an admin could turn them off may still say off:
+    /// an admin's device turns them back on by itself, and someone added after that sees what was said before.
+    @Test func earlierMessagesTurnedOffAreTurnedBackOnByAnAdmin() async throws {
         let (alice, bob, cara, bobFP, caraFP) = try await trio()
         defer { for m in [alice, bob, cara] { m.lock() } }
         let group = alice.startConversation(kind: .group, title: "Crew", members: [bobFP])
         await until([alice, bob]) { bob.conversation(group.id)?.shared?.joining == false }
+
+        // Settings from before, saying off.
+        let before = try #require(alice.conversation(group.id)?.shared?.settings.version)
+        #expect(alice.publishSettingsForTests(group.id) { $0.history = false })
+        #expect(alice.conversation(group.id)?.shared?.settings.version == before + 1)
+        // Bob isn't an admin: his device leaves them as they are; Alice's turns them back on.
+        await until([alice, bob]) {
+            bob.conversation(group.id)?.shared?.settings.version == before + 2
+                && bob.conversation(group.id)?.shared?.settings.showsHistory == true
+        }
+        #expect(bob.conversation(group.id)?.shared?.settings.showsHistory == true, "turned back on, for everyone")
+        #expect(bob.conversation(group.id)?.shared?.settings.signer == alice.memberKeys(nil, group: group.id)?.publicKey)
+        #expect(alice.conversation(group.id)?.shared?.settings.history == nil)
+
         bob.send("before cara", in: group.id)
-        await until([alice, bob]) { alice.conversation(group.id)?.messages.contains { $0.text == "before cara" } == true }
-        #expect(alice.conversation(group.id)?.messages.first { $0.text == "before cara" }?.signedPost != nil, "kept as Bob signed it")
-
-        alice.setShowsHistory(group.id, false)
-        #expect(alice.conversation(group.id)?.shared?.settings.showsHistory == true, "can't be turned off while older apps may be in it")
-        ChannelHistory.canTurnOff = true
-        defer { ChannelHistory.canTurnOff = false }
-        alice.setShowsHistory(group.id, false)
-        #expect(alice.conversation(group.id)?.shared?.settings.showsHistory == false)
-        await until([alice, bob]) { bob.conversation(group.id)?.shared?.settings.showsHistory == false }
-        #expect(bob.conversation(group.id)?.shared?.settings.showsHistory == false, "everyone holds it")
-        #expect(alice.conversation(group.id)?.messages.allSatisfy { $0.signedPost == nil } == true, "nothing kept to hand on")
-        bob.setShowsHistory(group.id, true)
-        #expect(bob.conversation(group.id)?.shared?.settings.showsHistory == false, "not Bob's to change")
-
+        await until([alice, bob]) { alice.conversation(group.id)?.messages.contains { $0.text == "before cara" && $0.signedPost != nil } == true }
         alice.addMembers(group.id, [caraFP])
-        await until([alice, bob, cara]) { cara.conversation(group.id)?.shared?.joining == false }
-        await settle(alice, cara)
-        #expect(cara.conversation(group.id)?.messages.contains { $0.text == "before cara" } == false, "nothing from before")
-        bob.send("welcome", in: group.id)
-        await until([alice, bob, cara]) { cara.conversation(group.id)?.messages.contains { $0.text == "welcome" } == true }
-        #expect(cara.conversation(group.id)?.messages.filter { !$0.isSystem }.map(\.text) == ["welcome"])
+        await until([alice, bob, cara], seconds: 30) { cara.conversation(group.id)?.messages.contains { $0.text == "before cara" } == true }
+        #expect(cara.conversation(group.id)?.messages.contains { $0.text == "before cara" } == true, "earlier messages reach the newcomer")
     }
 
     /// The owner deleting a group removes it for everyone; a member deleting it only leaves.
@@ -867,9 +863,199 @@ struct SharedGroupFlowTests {
         }
         #expect(cara.conversation(group.id)?.title == "Crew")
         bob.updateDetails(group.id, title: "Three", about: "", avatar: nil)
-        await until([alice, bob, cara]) { cara.conversation(group.id)?.title == "Three" }
+        await until([alice, bob, cara]) {
+            cara.conversation(group.id)?.title == "Three"
+                && cara.conversation(group.id)?.shared?.settings.signer == alice.memberKeys(nil, group: group.id)?.publicKey
+        }
         #expect(cara.conversation(group.id)?.title == "Three")
         #expect(cara.conversation(group.id)?.shared?.settings.signer == alice.memberKeys(nil, group: group.id)?.publicKey,
                 "caught up on the owner's copy")
+    }
+
+    /// The index of a group's copy on a device.
+    private func at(_ m: AppModel, _ id: UUID) throws -> Int { try #require(m.data.conversations.firstIndex { $0.id == id }) }
+
+    /// A member whose phone never got one version of the settings can't take the next from an admin (only one on from what
+    /// it holds, or a later one the owner signed): it asks the others for what it missed, takes it a step at a time, and
+    /// reads the group again, here in the new epoch the next version moved to.
+    @Test(arguments: [false, true])
+    func aMemberWhoMissedAVersionAsksForItAndCatchesUp(_ theOwnerMissedIt: Bool) async throws {
+        let (alice, bob, cara, bobFP, caraFP) = try await trio()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        let group = alice.startConversation(kind: .group, title: "Crew", members: [bobFP, caraFP])
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.shared?.joining == false && cara.conversation(group.id)?.shared?.joining == false
+        }
+        // Bob is an admin: when the owner is the one who misses a version, he makes the changes.
+        let bobMember = try #require(alice.conversation(group.id)?.members.first { alice.displayName($0) == "Bob" })
+        alice.setAdmin(group.id, bobMember, true)
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.amAdmin == true
+                && cara.conversation(group.id)?.shared?.settings == alice.conversation(group.id)?.shared?.settings
+                && bob.conversation(group.id)?.shared?.settings == alice.conversation(group.id)?.shared?.settings
+        }
+        // Bob makes the changes. When Cara is the one who misses one, Alice's phone is off, so it doesn't sign Bob's
+        // changes again (a later version from the owner could be taken without the one missed).
+        let misser = theOwnerMissedIt ? alice : cara
+        let open = theOwnerMissedIt ? [alice, bob, cara] : [bob, cara]
+        let held = try #require(misser.conversation(group.id)?.shared?.settings)
+        let epoch = try #require(misser.conversation(group.id)?.shared?.current?.number)
+        misser.missesSettingsForTests = [held.version + 1]
+        bob.updateDetails(group.id, title: "Missed", about: "", avatar: nil)
+        await until(open) { bob.conversation(group.id)?.shared?.outbox.isEmpty == true }
+        for m in open { for _ in 0..<2 { await m.syncOnceFully() } }
+        #expect(misser.conversation(group.id)?.shared?.settings == held, "never got it")
+        // The next version moves to a new epoch: with the one before missing, it can't be taken as it comes.
+        bob.startNewEpoch(group.id)
+        await until(open, seconds: 30) {
+            misser.conversation(group.id)?.shared?.settings.version ?? 0 >= held.version + 2
+                && misser.conversation(group.id)?.shared?.current?.number == epoch + 1
+        }
+        #expect(misser.conversation(group.id)?.title == "Missed", "the version it missed came, from the others")
+        #expect(misser.conversation(group.id)?.shared?.current?.number == epoch + 1, "and the epoch the next one moved to")
+        #expect(misser.conversation(group.id)?.shared?.missedKey == false)
+        misser.missesSettingsForTests = []
+        // Reads, and is read, in the new epoch.
+        for (who, text) in [(alice, "from alice"), (bob, "from bob"), (cara, "from cara")] { who.send(text, in: group.id) }
+        await until([alice, bob, cara], seconds: 30) {
+            [alice, bob, cara].allSatisfy { m in ["from alice", "from bob", "from cara"].allSatisfy { t in m.conversation(group.id)?.messages.contains { $0.text == t } == true } }
+        }
+        for m in [alice, bob, cara] {
+            #expect(["from alice", "from bob", "from cara"].allSatisfy { t in m.conversation(group.id)?.messages.contains { $0.text == t } == true })
+        }
+    }
+
+    /// The owner's phone is away for days while an admin changes the group twice and starts a new epoch, and its epoch is
+    /// old enough for a new one. Back, it reads what it missed before it does anything on its own (no new epoch on the
+    /// settings from before, no version signed on them), so everyone ends on the same settings and talks again.
+    @Test func anOwnerBackAfterDaysCatchesUpBeforeChangingAnything() async throws {
+        let (alice, bob, cara, bobFP, caraFP) = try await trio()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        let group = alice.startConversation(kind: .group, title: "Crew", members: [bobFP, caraFP])
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.shared?.joining == false && cara.conversation(group.id)?.shared?.joining == false
+        }
+        let bobMember = try #require(alice.conversation(group.id)?.members.first { alice.displayName($0) == "Bob" })
+        alice.setAdmin(group.id, bobMember, true)
+        cara.send("before", in: group.id)
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.amAdmin == true && alice.conversation(group.id)?.messages.contains { $0.text == "before" } == true
+                && bob.conversation(group.id)?.shared?.settings == alice.conversation(group.id)?.shared?.settings
+                && cara.conversation(group.id)?.shared?.settings == alice.conversation(group.id)?.shared?.settings
+        }
+        let start = try #require(alice.conversation(group.id)?.shared?.settings.version)
+        // Alice's phone is off. Bob changes the name twice and starts a new epoch; Cara talks.
+        bob.updateDetails(group.id, title: "Moved once", about: "", avatar: nil)
+        await settle(bob, cara, rounds: 2)
+        bob.updateDetails(group.id, title: "Moved twice", about: "", avatar: nil)
+        await settle(bob, cara, rounds: 2)
+        bob.startNewEpoch(group.id)
+        await until([bob, cara]) { cara.conversation(group.id)?.shared?.settings.version == start + 3 }
+        cara.send("while you were away", in: group.id)
+        await until([bob, cara]) { bob.conversation(group.id)?.messages.contains { $0.text == "while you were away" } == true }
+        // Days on: her epoch is old enough for a new one, and it has been days since she read the group.
+        let a = try at(alice, group.id)
+        if let last = alice.data.conversations[a].shared?.epochs.indices.last {
+            alice.data.conversations[a].shared?.epochs[last].started = Date().addingTimeInterval(-4 * 86_400)
+        }
+        alice.data.conversations[a].shared?.chatInEpoch = true
+        alice.groupFetchedAt = [:]
+        await until([alice, bob, cara], seconds: 40) {
+            let s = alice.conversation(group.id)?.shared?.settings
+            return s != nil && s?.version ?? 0 >= start + 3 && bob.conversation(group.id)?.shared?.settings == s
+                && cara.conversation(group.id)?.shared?.settings == s
+                && alice.conversation(group.id)?.messages.contains { $0.text == "while you were away" } == true
+        }
+        let settings = try #require(alice.conversation(group.id)?.shared?.settings)
+        #expect(bob.conversation(group.id)?.shared?.settings == settings && cara.conversation(group.id)?.shared?.settings == settings,
+                "everyone on the same settings")
+        #expect(settings.title == "Moved twice")
+        #expect(alice.conversation(group.id)?.messages.contains { $0.text == "while you were away" } == true)
+        alice.send("back", in: group.id)
+        cara.send("welcome back", in: group.id)
+        await until([alice, bob, cara], seconds: 30) {
+            bob.conversation(group.id)?.messages.contains { $0.text == "back" } == true
+                && cara.conversation(group.id)?.messages.contains { $0.text == "back" } == true
+                && alice.conversation(group.id)?.messages.contains { $0.text == "welcome back" } == true
+        }
+        #expect(bob.conversation(group.id)?.messages.contains { $0.text == "back" } == true)
+        #expect(cara.conversation(group.id)?.messages.contains { $0.text == "back" } == true)
+        #expect(alice.conversation(group.id)?.messages.contains { $0.text == "welcome back" } == true)
+    }
+
+    /// A member away longer than the relay keeps mail asks the admin who added them for the key. The newest settings were
+    /// signed by an admin, not the owner, so on their own they couldn't be taken (more than one on from what the member
+    /// holds); the answer carries the versions before, and the member comes back through them.
+    @Test func aMemberAwayAWeekComesBackThroughTheVersionsBefore() async throws {
+        let (alice, bob, cara, bobFP, caraFP) = try await trio()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        _ = bobFP
+        // Bob owns it; Alice is an admin, and adds Cara.
+        let aliceOnBob = try #require(bob.visibleContacts.first { $0.name == "Alice" }).fingerprint
+        let group = bob.startConversation(kind: .group, title: "Bob's", members: [aliceOnBob])
+        await until([alice, bob]) { alice.conversation(group.id)?.shared?.joining == false }
+        let aliceMember = try #require(bob.conversation(group.id)?.members.first { bob.displayName($0) == "Alice" })
+        bob.setAdmin(group.id, aliceMember, true)
+        await until([alice, bob]) { alice.conversation(group.id)?.amAdmin == true }
+        _ = alice.addMembers(group.id, [caraFP])
+        await until([alice, bob, cara], seconds: 30) {
+            cara.conversation(group.id)?.shared?.joining == false
+                && cara.conversation(group.id)?.shared?.settings == alice.conversation(group.id)?.shared?.settings
+                && bob.conversation(group.id)?.shared?.settings == alice.conversation(group.id)?.shared?.settings
+        }
+        let held = try #require(cara.conversation(group.id)?.shared?.settings.version)
+        // Cara is away, and the relay lets go of the group's mail before she's back; Bob's phone is off too. Alice starts a
+        // new epoch and renames the group.
+        cara.ignoresGroupMailForTests = true
+        alice.startNewEpoch(group.id)
+        alice.updateDetails(group.id, title: "Renamed", about: "", avatar: nil)
+        await settle(alice, cara, rounds: 3)
+        #expect(cara.conversation(group.id)?.shared?.settings.version == held)
+        let newest = try #require(alice.conversation(group.id)?.shared?.settings)
+        #expect(newest.version == held + 2 && newest.signer != newest.owner, "not something the owner signed")
+        // Back: no new key came, so she asks Alice over their chat.
+        cara.data.conversations[try at(cara, group.id)].shared?.missedKey = true
+        await until([alice, cara], seconds: 30) { cara.conversation(group.id)?.shared?.settings == newest }
+        #expect(cara.conversation(group.id)?.shared?.settings == newest)
+        #expect(cara.conversation(group.id)?.title == "Renamed")
+        cara.ignoresGroupMailForTests = false
+        alice.send("welcome back", in: group.id)
+        await until([alice, cara], seconds: 30) { cara.conversation(group.id)?.messages.contains { $0.text == "welcome back" } == true }
+        #expect(cara.conversation(group.id)?.messages.contains { $0.text == "welcome back" } == true)
+        cara.send("thanks", in: group.id)
+        await until([alice, cara], seconds: 30) { alice.conversation(group.id)?.messages.contains { $0.text == "thanks" } == true }
+        #expect(alice.conversation(group.id)?.messages.contains { $0.text == "thanks" } == true)
+    }
+
+    /// Removals this device can't make (or that a more senior member undid) don't wait forever: they would hold up every
+    /// new epoch.
+    @Test func removalsThisDeviceCantMakeAreLetGo() async throws {
+        let (alice, bob, cara, bobFP, caraFP) = try await trio()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        let group = alice.startConversation(kind: .group, title: "Crew", members: [bobFP])
+        await until([alice, bob]) { bob.conversation(group.id)?.shared?.joining == false }
+        let bobMember = try #require(alice.conversation(group.id)?.members.first { alice.displayName($0) == "Bob" })
+        alice.setAdmin(group.id, bobMember, true)
+        await until([alice, bob]) { bob.conversation(group.id)?.amAdmin == true }
+        // Bob's phone is still watching a removal of Cara it made (she had been in the group), when Alice, the owner, adds
+        // her: it leaves her be, rather than take her out again over the owner's choice.
+        let caraKey = try #require(cara.memberKeys(nil, group: group.id)).publicKey
+        bob.data.conversations[try at(bob, group.id)].shared?.wantRemoved[caraKey.hex] = Date()
+        _ = alice.addMembers(group.id, [caraFP])
+        await until([alice, bob, cara], seconds: 30) {
+            bob.conversation(group.id)?.shared?.settings.isMember(caraKey) == true && cara.conversation(group.id)?.shared?.joining == false
+        }
+        #expect(bob.conversation(group.id)?.shared?.wantRemoved.isEmpty == true, "let go once the owner added her")
+        await settle(alice, bob, cara)
+        #expect(alice.conversation(group.id)?.shared?.settings.isMember(caraKey) == true, "Cara is still in")
+
+        // A removal left over from before Cara was made an admin, which Bob may not do: let go too.
+        let caraMember = try #require(alice.conversation(group.id)?.members.first { alice.displayName($0) == "Cara" })
+        alice.setAdmin(group.id, caraMember, true)
+        await until([alice, bob]) { bob.conversation(group.id)?.shared?.settings.admins.contains(caraKey) == true }
+        bob.data.conversations[try at(bob, group.id)].shared?.wantRemoved[caraKey.hex] = Date()
+        await settle(bob, rounds: 2)
+        #expect(bob.conversation(group.id)?.shared?.wantRemoved.isEmpty == true)
+        #expect(alice.conversation(group.id)?.shared?.settings.isMember(caraKey) == true)
     }
 }
