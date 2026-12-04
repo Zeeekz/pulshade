@@ -380,7 +380,7 @@ struct ChannelLeaveAndKeyTests {
         #expect(shared(alice, id)?.settings.epoch == epoch + 1, "and no second one")
         // The mark of the leaves is cleared by the next maintenance pass. A manual `syncOnce` does nothing while the model's own
         // background sync is in the middle of a round (it holds `syncing`), so all eight above can be skipped: run the pass itself.
-        alice.tendSharedGroups()
+        alice.tendGroups()
         #expect(shared(alice, id)?.rekeyAfter == nil)
 
         alice.send("after", in: id)

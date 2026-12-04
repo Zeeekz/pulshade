@@ -20,7 +20,7 @@ extension AppModel {
     /// Says something to a shared group: sealed once, posted once. False when this isn't a shared group (the caller
     /// sends to each member as before).
     @discardableResult
-    func postIfShared(_ payload: Payload, in id: Conversation.ID, message: UUID? = nil) -> Bool {
+    func postIfGroup(_ payload: Payload, in id: Conversation.ID, message: UUID? = nil) -> Bool {
         guard let i = index(of: id), data.conversations[i].shared != nil else { return false }
         post(payload, at: i, message: message)
         return true
@@ -109,7 +109,7 @@ extension AppModel {
     }
 
     /// Posts what's waiting in every shared group's outbox, oldest first, one group at a time each.
-    func flushSharedGroups() async {
+    func flushGroups() async {
         for convo in data.conversations where !(convo.shared?.outbox.isEmpty ?? true) && !groupFlushing.contains(convo.id) {
             // Over Tor each group is posted to on a lane of its own, apart from the persona's one-to-one sending and from
             // its other groups, on a circuit that lasts one burst of posting (`SendLanes`).
@@ -165,7 +165,7 @@ extension AppModel {
     }
 
     /// A chat video in a shared group: the clip goes up once, sealed, and everyone gets one pointer to it.
-    func sendSharedClip(_ clip: Data, id: UUID, in convoID: UUID) {
+    func sendGroupClip(_ clip: Data, id: UUID, in convoID: UUID) {
         guard let relay = blobClient(),
               let prepared = try? BlobTransfer.prepare(data: clip, kind: .video, lifetime: 7 * 86_400) else { return }
         Task { [weak self] in
@@ -187,7 +187,7 @@ extension AppModel {
                                in convoID: UUID, message: UUID) {
         guard let relay = blobClient(),
               let prepared = try? BlobTransfer.prepare(data: light.bytes, kind: light.kind, lifetime: 7 * 86_400) else {
-            postIfShared(.message(full), in: convoID, message: message)
+            postIfGroup(.message(full), in: convoID, message: message)
             return
         }
         Task { [weak self] in
@@ -441,7 +441,7 @@ extension AppModel {
 
     /// Housekeeping for shared groups: removals that didn't stick are done again, unanswered invites run out, reading
     /// state for epochs no longer read is let go, and this device's picture is posted where members haven't got it.
-    func tendSharedGroups() {
+    func tendGroups() {
         let now = Date()
         tendGroupSecret()
         for i in data.conversations.indices {

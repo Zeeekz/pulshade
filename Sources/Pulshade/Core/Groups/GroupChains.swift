@@ -442,7 +442,7 @@ extension AppModel {
         }.compactMap { n in myChain(epoch: n, from: shared.chains[String(n)]?.index ?? 0, at: i) }
     }
 
-    // MARK: A channel's followers
+    // MARK: Passing chains on to a channel's followers
 
     /// The followers this staff device's account invited, by account, still following.
     private func myFollowers(at i: Int) -> [Contact] {

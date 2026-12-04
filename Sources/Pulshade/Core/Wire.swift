@@ -74,7 +74,8 @@ struct WireMessage: Codable, Equatable {
 }
 
 /// One earlier post of a channel, as apps before build 24 handed it to a newcomer (`Payload.channelHistory`), on the
-/// word of the staff member who let them in. No longer taken: it could be made up.
+/// word of the staff member who let them in. No longer taken: it could be made up. Kept so that payload still decodes
+/// when an older app sends it.
 struct ChannelHistoryPost: Codable, Equatable {
     /// The staff member who posted it, by their group key in the channel.
     var author: Data
@@ -314,10 +315,8 @@ enum Payload: Codable, Equatable {
     /// Over a 1:1 chat, from the staff member who invited a follower: where staff devices' chains are, so the follower
     /// can read their posts in the channel. Followers never post, so this is how they get every chain.
     case groupChainKeys(group: UUID, keys: [GroupChainKey])
-    /// Over a 1:1 chat, from the staff member who let a follower into a channel: the channel's newest posts from before
-    /// (`ChannelHistory.maxPosts` at most, in a few of these), so a newcomer sees what was said. The follower takes them
-    /// only from the staff member it follows the channel through, and only posts that name a staff author. Big photos,
-    /// voice notes and videos follow as `clipBlob`. Apps from before ignore it.
+    /// What apps before build 24 sent a follower they let into a channel: its earlier posts on their word alone. Received
+    /// and ignored, since they could be made up (`groupHistory` replaced it); the case stays so it still decodes.
     case channelHistory(group: UUID, posts: [ChannelHistoryPost])
     /// The same from build 24 on, for a group or a channel: each earlier post as its author signed it in the mailbox
     /// (`SignedHistoryPost`), checked by the newcomer against the author's key; anything that doesn't check is dropped.

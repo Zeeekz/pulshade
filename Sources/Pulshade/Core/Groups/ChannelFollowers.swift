@@ -92,7 +92,7 @@ extension AppModel {
     /// something was said in it, and an admin's device is on), so someone who got hold of a group key is locked out again
     /// within days. Three days, not less: a new epoch's key is posted in the one before, and a member away for longer than
     /// the relay keeps that (7 days) has to be added again. Old keys go a week after the next epoch begins
-    /// (`SharedGroup.readable`, erased in `tendSharedGroups`).
+    /// (`SharedGroup.readable`, erased in `tendGroups`).
     static var epochMaxAge: TimeInterval = 3 * 86_400
     static var epochMaxChats = 300
     /// An admin device whose attempt didn't take waits this long before another.
@@ -120,7 +120,7 @@ extension AppModel {
         }
         data.conversations[i].shared = shared
         publishRoster(at: i)
-        applySharedSettings(at: i)
+        applyGroupSettings(at: i)
         save()
     }
 
@@ -216,7 +216,7 @@ extension AppModel {
         shared.roster = next
         data.conversations[i].shared = shared
         publishRoster(at: i)
-        applySharedSettings(at: i)
+        applyGroupSettings(at: i)
         save()
     }
 
@@ -246,13 +246,13 @@ extension AppModel {
         shared.roster = merged
         data.conversations[i].shared = shared
         if merged != body.merged(with: body, group: gid) { publishRoster(at: i) }
-        applySharedSettings(at: i)
+        applyGroupSettings(at: i)
     }
 
     /// Asks a follower to join the staff: they answer with a card with their name, and go in the settings as an admin.
     func promoteFollower(_ fingerprint: String, at i: Int) {
         guard var shared = data.conversations[i].shared, let epoch = shared.current,
-              let target = contact(fingerprint, in: data.conversations[i].persona), takesChannels(target) else { return }
+              let target = contact(fingerprint, in: data.conversations[i].persona), takes(target, .channel) else { return }
         shared.staffInvited = (shared.staffInvited ?? [:]).merging([fingerprint: Date()]) { _, new in new }
         data.conversations[i].shared = shared
         enqueue(.groupInvite(vouched(GroupInvite(settings: shared.settings, epoch: epoch, staff: true, staffKey: shared.staffKey), at: i)), to: target)

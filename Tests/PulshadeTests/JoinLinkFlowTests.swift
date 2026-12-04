@@ -53,7 +53,7 @@ struct JoinLinkFlowTests {
         await settle(alice, bob)
         if let back = bob.data.conversations.first(where: { $0.kind == .direct }) { bob.send("hey", in: back.id) }
         // Alice has heard from Bob's app, so she knows it takes part in groups that share one mailbox.
-        await until([alice, bob]) { alice.contact(b.fingerprint, in: nil).map(alice.takesSharedGroups) == true }
+        await until([alice, bob]) { alice.contact(b.fingerprint, in: nil).map { alice.takes($0, .group) } == true }
         let group = alice.startConversation(kind: .group, title: "Night owls", members: [b.fingerprint])
         #expect(group.shared != nil)
         await until([alice, bob]) { bob.conversation(group.id)?.shared?.joining == false }

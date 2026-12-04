@@ -227,10 +227,10 @@ extension AppModel {
             // later than the one listed before it, so two rarely compete (if they do, the settings settle it). Only an
             // ordinary member: an admin's or a mod's place is the owner's to change.
             // A device that hasn't read the group to the end since it came back may be reading this days late, on settings
-            // that are behind: it notes it, and acts once it has caught up (`tendSharedGroups`).
+            // that are behind: it notes it, and acts once it has caught up (`tendGroups`).
             if shared.settings.owner == keys.publicKey {
                 if hasReadThrough(at: i) {
-                    removeSharedMember(fp, at: i)
+                    removeGroupMember(fp, at: i)
                 } else if shared.settings.isMember(outer.sender), outer.sender != keys.publicKey {
                     data.conversations[i].shared?.leaving = (shared.leaving ?? [:]).merging([outer.sender.hex: Date()]) { old, _ in old }
                 }
@@ -408,7 +408,7 @@ extension AppModel {
                 // Not being listed means being removed in a group, but a channel's followers are never listed: for them a key
                 // that doesn't come is all there is to go on.
                 if !listed(next) && next.kind != .channel {
-                    leftShared(at: i, note: "You were removed from this group")
+                    leftGroup(at: i, note: "You were removed from this group")
                 } else if next.epoch > (shared.current?.number ?? 0) {
                     // Its key may still be on the way (read out of order): wait for it. If it never comes, this device
                     // missed it and needs adding again.
@@ -474,14 +474,14 @@ extension AppModel {
         if !next.isMember(keys.publicKey) && !shared.joining && next.kind != .channel {
             // This account's own keys moved to keys this device can't make: another device holding them did it.
             if let (old, _) = base?.renewal(to: next), old == keys.publicKey {
-                leftShared(at: i, note: "Another device signed in to your account moved your place in this group to keys this one can't make. "
+                leftGroup(at: i, note: "Another device signed in to your account moved your place in this group to keys this one can't make. "
                            + "If it isn't one of yours, unlink it in Devices.")
             } else {
-                leftShared(at: i, note: "You were removed from this group")
+                leftGroup(at: i, note: "You were removed from this group")
             }
             return
         }
-        applySharedSettings(at: i)
+        applyGroupSettings(at: i)
         rereadHeldMail(at: i)
         // What this device posted in an epoch that lost goes again in the one these settings name, if nobody new reads it.
         repostLost(lost, at: i, writtenFor: held)
@@ -525,19 +525,19 @@ extension AppModel {
         let brought = s.members.map(\.signingKey).filter { suspects.contains($0) && $0 != holder }
         let renewed = renewedKeys(at: i)?.publicKey
         if disputed.contains(mine.publicKey) || renewed.map(disputed.contains) == true {
-            leftShared(at: i, note: "A device you unlinked tried to keep your place in this group, so the members can't tell which is you. "
+            leftGroup(at: i, note: "A device you unlinked tried to keep your place in this group, so the members can't tell which is you. "
                        + "Ask an admin to add you again.")
             save()
             return
         }
         if suspects.contains(mine.publicKey) || renewed.map(suspects.contains) == true {
-            leftShared(at: i, note: "You were added to this group under keys two devices fought over, so the members no longer read you. "
+            leftGroup(at: i, note: "You were added to this group under keys two devices fought over, so the members no longer read you. "
                        + "Ask an admin to add you again.")
             save()
             return
         }
         if holder == s.owner || brought.contains(s.owner) {
-            leftShared(at: i, note: "Two devices each claimed the owner's place in this group (one of the owner's devices was likely taken), "
+            leftGroup(at: i, note: "Two devices each claimed the owner's place in this group (one of the owner's devices was likely taken), "
                        + "so it can't go on safely. Ask the owner to start a new one.")
             save()
             return
@@ -566,7 +566,7 @@ extension AppModel {
     }
 
     /// This device is out of a shared group: it stops reading and posting, and keeps the history.
-    func leftShared(at i: Int, note: String) {
+    func leftGroup(at i: Int, note: String) {
         data.conversations[i].shared?.gone = true
         data.conversations[i].shared?.outbox = []
         data.conversations[i].shared?.kept = nil

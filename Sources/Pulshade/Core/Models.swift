@@ -479,8 +479,6 @@ struct GroupFriendInvite: Codable, Identifiable, Equatable {
     static let max = 50
 }
 
-/// Someone invited you to a group or channel you aren't in. Nothing is joined, no card goes back, and nobody becomes the
-/// one a channel is followed through, until you say yes.
 /// A channel code you followed: its tag (`Invite.codeTag`), which that channel's invite carries, and when. `channel` is
 /// the code's commitment to its channel (`Invite.channelCommit`); codes from before have none.
 struct FollowedCode: Codable, Equatable {
@@ -489,6 +487,8 @@ struct FollowedCode: Codable, Equatable {
     var channel: Data? = nil
 }
 
+/// Someone invited you to a group or channel you aren't in. Nothing is joined, no card goes back, and nobody becomes the
+/// one a channel is followed through, until you say yes.
 struct GroupOffer: Codable, Identifiable, Equatable {
     var id = UUID()
     var persona: UUID?
@@ -545,6 +545,9 @@ enum ConversationKind: String, Codable, CaseIterable, Identifiable {
         case .broadcast: "Broadcast"
         }
     }
+
+    /// The word for it in a sentence ("this channel", "the group"): anything that isn't a channel is called a group.
+    var noun: String { self == .channel ? "channel" : "group" }
 }
 
 enum MessageStatus: String, Codable {
@@ -1029,7 +1032,8 @@ struct Conversation: Codable, Identifiable, Equatable {
     /// ordinary members out, nothing else.
     var mods: [String] = []
     var postPolicy: PostPolicy = .everyone
-    /// Bumped on every change to details or membership, so stale updates are ignored.
+    /// The version of the group's settings this conversation was last set from (`GroupSettings.version`). Kept in saved
+    /// data, but nothing reads it: the version that counts is the one in `shared`.
     var version = 0
     /// Set for a group or channel that shares one mailbox on the relay (see docs/groups-design.md). Nil for a direct chat,
     /// a broadcast list, Announcements, and a group saved from before groups shared a mailbox (see `isOldFormat`).

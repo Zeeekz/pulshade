@@ -162,7 +162,7 @@ struct SharedGroupFlowTests {
         }
         setStarted(Date().addingTimeInterval(-30 * 86_400))
         alice.data.conversations[ai].shared?.chatInEpoch = false
-        alice.tendSharedGroups()
+        alice.tendGroups()
         #expect(alice.conversation(group.id)?.shared?.current?.number == first)
 
         // Said enough: a new epoch by count.
@@ -172,7 +172,7 @@ struct SharedGroupFlowTests {
         await until([alice, bob, cara]) { alice.conversation(group.id)?.messages.contains { $0.text == "three" } == true
             && cara.conversation(group.id)?.messages.contains { $0.text == "three" } == true }
         setStarted(Date())
-        alice.tendSharedGroups()
+        alice.tendGroups()
         await until([alice, bob, cara]) { [alice, bob, cara].allSatisfy { $0.conversation(group.id)?.shared?.current?.number == first + 1 } }
         for m in [alice, bob, cara] { #expect(m.conversation(group.id)?.shared?.current?.number == first + 1) }
         #expect(alice.conversation(group.id)?.shared?.chatsInEpoch == nil, "The count starts again")
@@ -185,7 +185,7 @@ struct SharedGroupFlowTests {
         // Cara is taken out: a newer epoch, which she doesn't get.
         AppModel.epochMaxChats = 1_000
         let removed = try #require(alice.conversation(group.id)?.members.first { alice.displayName($0) == "Cara" })
-        alice.removeSharedMember(removed, at: ai)
+        alice.removeGroupMember(removed, at: ai)
         await until([alice, bob]) { bob.conversation(group.id)?.shared?.current?.number == first + 2 }
         bob.send("secret after removal", in: group.id)
         await until([alice, bob, cara], seconds: 6) { cara.conversation(group.id)?.messages.contains { $0.text == "secret after removal" } == true }
@@ -204,7 +204,7 @@ struct SharedGroupFlowTests {
         for k in shared.epochs.indices.dropLast() { shared.epochs[k].started = Date().addingTimeInterval(-40 * 86_400) }
         shared.epochs[shared.epochs.count - 1].started = Date().addingTimeInterval(-20 * 86_400)
         bob.data.conversations[bi].shared = shared
-        bob.tendSharedGroups()
+        bob.tendGroups()
         let kept = try #require(bob.conversation(group.id)?.shared)
         #expect(kept.epochs.map(\.number) == [first + 2], "only the current epoch's key is left")
         #expect(!kept.chains.keys.contains(String(first)), "and no chain in an erased one")
@@ -245,7 +245,7 @@ struct SharedGroupFlowTests {
 
         bob.send("in the new epoch", in: group.id)
         // Cara's phone asks, Alice's phone answers.
-        cara.tendSharedGroups()
+        cara.tendGroups()
         await until([alice, bob, cara], seconds: 25) {
             cara.conversation(group.id)?.messages.contains { $0.text == "in the new epoch" } == true
         }

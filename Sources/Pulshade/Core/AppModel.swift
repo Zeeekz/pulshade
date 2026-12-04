@@ -1781,7 +1781,7 @@ final class AppModel {
             guard !mine.isEmpty else { continue }
             guard convo.shared != nil else { continue }
             for start in stride(from: 0, to: mine.count, by: 200) {
-                postIfShared(.unsend(ids: Array(mine[start..<min(start + 200, mine.count)])), in: convo.id)
+                postIfGroup(.unsend(ids: Array(mine[start..<min(start + 200, mine.count)])), in: convo.id)
             }
         }
     }
@@ -2238,7 +2238,7 @@ final class AppModel {
         // Groups and channels always share one mailbox (a channel keeps its followers out of its settings, see GroupRoster).
         // Whoever's app can't take part is refused before this is called (see `membersNeedingUpdate`), never put in an older format.
         if kind == .group || kind == .channel,
-           let shared = startSharedGroup(title: name, members: members, avatar: avatar, persona: owner, kind: kind) {
+           let shared = startGroup(title: name, members: members, avatar: avatar, persona: owner, kind: kind) {
             return shared
         }
         // No account to make a group with: nothing is made, and what comes back isn't kept anywhere.
@@ -2295,7 +2295,7 @@ final class AppModel {
             save()
             return true
         }
-        if postIfShared(.message(wire), in: id, message: message.id) {
+        if postIfGroup(.message(wire), in: id, message: message.id) {
             lastTypingSent[id] = nil
             save()
             return true
@@ -3049,7 +3049,7 @@ final class AppModel {
                                                                    snippet: $0.snippet, picture: $0.picture) },
                                preview: nil, attachment: a, noForward: message.noForward)
         // A shared group gets one pointer, without tokens: the file stays until it's deleted or runs out.
-        if postIfShared(.message(wire), in: id, message: message.id) { save(); return }
+        if postIfGroup(.message(wire), in: id, message: message.id) { save(); return }
         let recipients = audience(convo)
         if recipients.isEmpty { setStatus(.sent, for: [message.id]); save(); return }
         // The file is erased from the relay once everyone it goes to has it: each person gets a pointer with a token
@@ -3208,8 +3208,8 @@ final class AppModel {
                                preview: nil, clip: ClipInfo(seconds: seconds))
         wire.noForward = message.noForward
         wire.forwarded = message.forwarded
-        if postIfShared(.message(wire), in: id, message: message.id) {
-            sendSharedClip(clip, id: message.id, in: id)
+        if postIfGroup(.message(wire), in: id, message: message.id) {
+            sendGroupClip(clip, id: message.id, in: id)
             lastTypingSent[id] = nil
             save()
             return
@@ -3918,7 +3918,7 @@ final class AppModel {
         giftMessageRemoved(messageID)
         eraseFiles(in: convo.messages.filter { $0.id == messageID })
         withAnimation(.easeOut(duration: 0.38)) { data.conversations[i].messages.removeAll { $0.id == messageID } }
-        if !postIfShared(.unsend(ids: [messageID]), in: id) {
+        if !postIfGroup(.unsend(ids: [messageID]), in: id) {
             for member in audience(convo) { enqueue(.unsend(ids: [messageID]), to: member) }
         }
         save()
@@ -3931,7 +3931,7 @@ final class AppModel {
         withAnimation(.snappy) { data.conversations[i].messages[m].reactions["me"] = next }
         let convo = data.conversations[i]
         if convo.kind != .broadcast {
-            if !postIfShared(.reaction(message: messageID, emoji: next), in: id) {
+            if !postIfGroup(.reaction(message: messageID, emoji: next), in: id) {
                 for member in audience(convo) { enqueue(.reaction(message: messageID, emoji: next), to: member) }
             }
         }
@@ -3944,7 +3944,7 @@ final class AppModel {
               convo.isRequest != true else { return }
         if let last = lastTypingSent[id], Date().timeIntervalSince(last) < 3 { return }
         lastTypingSent[id] = Date()
-        if postIfShared(.typing(conversation: sharedID(convo)), in: id) { return }
+        if postIfGroup(.typing(conversation: sharedID(convo)), in: id) { return }
         for member in audience(convo) { enqueue(.typing(conversation: sharedID(convo)), to: member) }
     }
 
@@ -4030,7 +4030,7 @@ final class AppModel {
             // In a shared group the timer is part of its settings, which only admins change.
             guard data.conversations[i].amAdmin else { return }
             applyTimer(seconds, at: i)
-            publishSharedChange(i)
+            publishGroupChange(i)
             save()
             return
         }
@@ -7201,7 +7201,7 @@ final class AppModel {
         let wire = wireForResend(message, in: convo)
         if convo.shared != nil {
             // Still waiting to go in the outbox: it goes from there. Otherwise posted again (members ignore a repeat).
-            if !(convo.shared?.outbox.contains { $0.message == id } ?? false) { postIfShared(.message(wire), in: conversation, message: id) }
+            if !(convo.shared?.outbox.contains { $0.message == id } ?? false) { postIfGroup(.message(wire), in: conversation, message: id) }
         } else if !convo.isOldFormat {
             for member in audience(convo) { enqueue(.message(wire), to: member, message: id) }
         }
@@ -8051,7 +8051,7 @@ final class AppModel {
     private func housekeep() async {
         drainHelperInbox()
         retryAwaitingKeys()
-        tendSharedGroups()
+        tendGroups()
         tendSettingsTransfers()
         tendJoinLinks()
         tendPublicNamesNow()
@@ -8585,7 +8585,7 @@ final class AppModel {
     /// that fails (a slow upload, not a relay that's gone) doesn't stop the small ones behind it.
     private func flush() async {
         guard await stateIsOnDiskBeforeSending() else { return }
-        await flushSharedGroups()
+        await flushGroups()
         await flushPartingPosts()
         let owner = identity?.fingerprint
         var down: Set<String> = []
@@ -10041,7 +10041,7 @@ final class AppModel {
         min(RelayClock.local(sent), deposited ?? Date(), Date())
     }
 
-    /// `history`: an earlier post of a channel handed to this newcomer (`takeChannelHistory`): put in its place by date,
+    /// `history`: an earlier post of a group or channel handed to this newcomer (`takeGroupHistory`): put in its place by date,
     /// with no notification and not counted as unread.
     func deliver(_ wire: WireMessage, from sender: Contact, history: Bool = false) {
         guard let i = conversationIndex(wire.conversation, from: sender, create: !history) else { return }

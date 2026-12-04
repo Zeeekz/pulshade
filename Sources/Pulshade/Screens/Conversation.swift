@@ -1072,9 +1072,9 @@ private struct ReadOnlyBar: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "lock")
-            Text(needsUpdate.map { "\($0) needs to update Pulshade first." } ?? reason ?? (oldFormat ? "This \(kind == .channel ? "channel" : "group") is on an old format and can't be used. Ask the owner to start it again."
+            Text(needsUpdate.map { "\($0) needs to update Pulshade first." } ?? reason ?? (oldFormat ? "This \(kind.noun) is on an old format and can't be used. Ask the owner to start it again."
                  : announcements ? "Only PULSHADE can post here"
-                 : kind == .channel ? "Only admins can post in this channel" : "Only admins can post in this group"))
+                 : "Only admins can post in this \(kind.noun)"))
                 .multilineTextAlignment(.center)
         }
         .font(.system(size: 12))

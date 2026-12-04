@@ -148,7 +148,7 @@ import CryptoKit
         if let i = model.data.conversations.firstIndex(where: { $0.id == id }) {
             model.data.conversations[i].messages.append(Message(id: mid, sender: "me", text: text, date: Date()))
         }
-        _ = model.postIfShared(.message(WireMessage(id: mid, conversation: id, kind: .group, text: text, date: Date())), in: id, message: mid)
+        _ = model.postIfGroup(.message(WireMessage(id: mid, conversation: id, kind: .group, text: text, date: Date())), in: id, message: mid)
         return mid
     }
 
@@ -179,7 +179,7 @@ import CryptoKit
         #expect(model.conversation(c.id)?.shared?.current?.key == losing.key)
         let lost1 = say("one", in: c.id, model: model), lost2 = say("two", in: c.id, model: model)
         // A housekeeping post in the same epoch doesn't go again.
-        _ = model.postIfShared(.groupChainWanted(group: c.id, wants: []), in: c.id)
+        _ = model.postIfGroup(.groupChainWanted(group: c.id, wants: []), in: c.id)
         #expect(try outgoingMessages(model, c, to: losing) == [lost1, lost2])
         let (winning, won) = try newEpoch(from: c.base, by: c.owner, in: c.first, to: model) { $0.title = "By owner" }
         let shared = try #require(model.conversation(c.id)?.shared)
@@ -315,7 +315,7 @@ import CryptoKit
             HeldGroupMail(epoch: 1, seq: 1, blob: Data([1]), at: old, from: c.plain.publicKey, device: Data([1]), chain: true),
             HeldGroupMail(epoch: 1, seq: 2, blob: Data([2]), at: old, from: c.plain.publicKey, device: Data([1]), chain: nil),
             HeldGroupMail(epoch: 1, seq: 3, blob: Data([3]), at: Date(), from: c.plain.publicKey, device: Data([1]), chain: true)]
-        model.tendSharedGroups()
+        model.tendGroups()
         let held = model.data.conversations[i].shared?.heldMail ?? []
         #expect(held.map(\.seq).sorted() == [2, 3], "the chain one past three days went, the one waiting for settings stays")
         #expect(HeldGroupMail.chainWait <= SharedGroup.ownChainKeptFor && HeldGroupMail.settingsWait == 8 * 86_400)
@@ -340,12 +340,12 @@ import CryptoKit
             HeldGroupMail(epoch: 1, seq: 1, blob: Data([1]), at: fourDays, from: c.plain.publicKey, device: Data([1]), chain: true),
             HeldGroupMail(epoch: 1, seq: 2, blob: Data([2]), at: fourDays, from: stranger.publicKey, device: Data([2]), chain: true),
             HeldGroupMail(epoch: 1, seq: 3, blob: Data([3]), at: nineDays, from: c.plain.publicKey, device: Data([1]), chain: true)]
-        model.tendSharedGroups()
+        model.tendGroups()
         let held = model.data.conversations[i].shared?.heldMail ?? []
         #expect(held.map(\.seq).sorted() == [1, 2], "four days on, posts from an older app or an unknown sender still wait; past eight they go")
         // Once the sender's device says it is from build 24 on, three days is all it waits.
         model.data.contacts[model.data.contacts.count - 1].devices[0].readsSignedHistory = true
-        model.tendSharedGroups()
+        model.tendGroups()
         #expect((model.data.conversations[i].shared?.heldMail ?? []).map(\.seq) == [2])
     }
 
@@ -364,13 +364,13 @@ import CryptoKit
         let noted = try #require(model.conversation(c.id)?.shared)
         #expect(noted.leaving?.keys.sorted() == [c.plain.publicKey.hex], "only the ordinary member is noted")
         #expect(noted.settings == c.base, "nothing at once: the owner's phone may still do it")
-        model.tendSharedGroups()
+        model.tendGroups()
         #expect(model.conversation(c.id)?.shared?.settings == c.base, "not before this admin's turn")
         // This device is the second admin listed: its turn comes after two steps. (It acts only once it has read the
         // group to the end, which this test's device, with no relay, says it has.)
         model.data.conversations[i].shared?.leaving = [c.plain.publicKey.hex: Date().addingTimeInterval(-2 * AppModel.leaveStepIn - 1)]
         model.groupFetchedAt["\(c.id)|\(c.base.epoch)"] = Date()
-        model.tendSharedGroups()
+        model.tendGroups()
         let after = try #require(model.conversation(c.id)?.shared)
         #expect(!after.settings.isMember(c.plain.publicKey) && after.settings.signer == c.me.publicKey)
         #expect(after.settings.epoch == c.base.epoch + 1, "with a new epoch they don't get")
@@ -404,7 +404,7 @@ import CryptoKit
         try deliverDirect(.groupSettings(back), by: c.owner, in: out, to: model, group: c.id)
         let after = try #require(model.conversation(c.id)?.shared)
         #expect(after.settings == back && after.leaving == nil)
-        model.tendSharedGroups()
+        model.tendGroups()
         #expect(model.conversation(c.id)?.shared?.settings.isMember(c.plain.publicKey) == true, "not taken out again")
     }
 
@@ -414,7 +414,7 @@ import CryptoKit
         let c = try crew(model, meAdmin: false)
         try deliverDirect(.left(conversation: c.id), by: c.plain, in: c.first, to: model, group: c.id)
         #expect(model.conversation(c.id)?.shared?.leaving == nil)
-        model.tendSharedGroups()
+        model.tendGroups()
         #expect(model.conversation(c.id)?.shared?.settings == c.base)
     }
 }

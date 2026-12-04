@@ -23,9 +23,10 @@ struct GroupSettings: Codable, Equatable {
     var members: [MemberCard]
     /// The check of the current epoch's key (`GroupEpoch.check`).
     var epochCheck: Data?
-    /// "Show earlier messages to new members": false when an admin turned it off, and then nobody hands a newcomer the
-    /// newest posts from before they joined (`Payload.groupHistory`). Nil is on, and leaves the signed bytes of settings
-    /// made before it as they were. Apps before build 24 can't check a version that says false (they don't know the field).
+    /// "Show earlier messages to new members". Always on now (nil, which leaves the signed bytes of settings made before
+    /// the field as they were). False only in settings signed while there was a switch for it: then nobody hands a newcomer
+    /// the newest posts from before they joined (`Payload.groupHistory`), and an admin's device signs a version turning it
+    /// back on (`tendGroups`). Apps before build 24 can't check a version that says false (they don't know the field).
     var history: Bool?
     /// Who signed this version, and the signature.
     var signer = Data()

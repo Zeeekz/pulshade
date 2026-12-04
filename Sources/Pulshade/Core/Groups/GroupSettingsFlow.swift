@@ -30,7 +30,7 @@ extension AppModel {
         data.conversations[i].shared?.movedOn(from: shared.settings)
         data.conversations[i].shared?.noteAdded(from: shared.settings, to: next)
         data.conversations[i].shared?.settings = next
-        applySharedSettings(at: i)
+        applyGroupSettings(at: i)
         post(.groupSettings(next), at: i)
         // Posts held because their sender wasn't listed yet (a newcomer asking for chains before its card was in) are
         // read again now that it may be, as they are when someone else's settings arrive.
@@ -40,7 +40,7 @@ extension AppModel {
     }
 
     /// The settings as this conversation shows them: names, roles and who is in it, with this account as "me".
-    func applySharedSettings(at i: Int) {
+    func applyGroupSettings(at i: Int) {
         guard let shared = data.conversations[i].shared, let keys = memberKeys(data.conversations[i].persona, group: data.conversations[i].wireID) else { return }
         let s = shared.settings
         let persona = data.conversations[i].persona
@@ -120,10 +120,10 @@ extension AppModel {
     }
 
     /// An admin's change to a group's details or roles.
-    func publishSharedChange(_ i: Int) {
+    func publishGroupChange(_ i: Int) {
         guard let next = proposedSettings(at: i), !publishSettings(next, at: i) else { return }
         // Not one this account may make: put the conversation back as the settings say.
-        applySharedSettings(at: i)
+        applyGroupSettings(at: i)
     }
 }
 

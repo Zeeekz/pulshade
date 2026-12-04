@@ -32,11 +32,14 @@ extension AppModel {
         conversation(id)?.shared.map { link.code(owner: $0.settings.owner) }
     }
 
+    /// This account's keys in the group if the signed settings name it the owner, and it is neither gone nor still
+    /// joining. Unlike `Conversation.amOwner` (the conversation's own view), it gives the keys to sign with.
     private func amGroupOwner(at i: Int) -> GroupMemberKeys? {
         guard let keys = amGroupAdmin(at: i), data.conversations[i].shared?.settings.owner == keys.publicKey else { return nil }
         return keys
     }
 
+    /// The same for an admin (or the owner): see `amGroupOwner`.
     private func amGroupAdmin(at i: Int) -> GroupMemberKeys? {
         guard let shared = data.conversations[i].shared, !shared.gone, !shared.joining,
               let keys = memberKeys(data.conversations[i].persona, group: data.conversations[i].wireID),
@@ -102,7 +105,7 @@ extension AppModel {
         guard let i = index(of: id), amGroupAdmin(at: i) != nil, let target = contact(fingerprint, in: data.conversations[i].persona),
               ban(target.signingKey, at: i) else { return false }
         if data.conversations[i].shared?.settings.isMember(target.signingKey) == true, data.conversations[i].canRemove(fingerprint, by: "me") {
-            removeSharedMember(fingerprint, at: i)
+            removeGroupMember(fingerprint, at: i)
         }
         return true
     }
@@ -900,7 +903,7 @@ extension AppModel {
                 data.conversations[i].shared = SharedGroup(settings: s, epochs: [invite.epoch])
                 withAnimation(.snappy) { data.conversations[i].messages.append(Message(sender: "system", text: "You joined again", date: Date())) }
             }
-            applySharedSettings(at: i)
+            applyGroupSettings(at: i)
         } else {
             let place = newGroupPlace(s.group, persona: persona)
             var convo = Conversation(id: place.id, kind: .group, title: String(s.title.prefix(80)), avatar: s.avatar, members: [])
@@ -909,7 +912,7 @@ extension AppModel {
             convo.shared = SharedGroup(settings: s, epochs: [invite.epoch])
             withAnimation(.snappy) { data.conversations.insert(convo, at: 0) }
             if let i = groupIndex(s.group, persona: persona) {
-                applySharedSettings(at: i)
+                applyGroupSettings(at: i)
             }
         }
         return true

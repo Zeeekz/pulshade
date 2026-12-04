@@ -52,7 +52,7 @@ extension AppModel {
         shared.chatInEpoch = false
         shared.chatsInEpoch = nil
         data.conversations[i].shared = shared
-        applySharedSettings(at: i)
+        applyGroupSettings(at: i)
         rereadHeldMail(at: i)
         save()
     }
@@ -74,7 +74,7 @@ extension AppModel {
 
     /// Takes someone out of a shared group: a new epoch they don't get. Remembered until it has stuck, so a competing
     /// change that wins doesn't quietly undo it.
-    func removeSharedMember(_ fingerprint: String, at i: Int) {
+    func removeGroupMember(_ fingerprint: String, at i: Int) {
         // A channel's follower is known to staff only by the account that was invited, and held in the roster.
         if let shared = data.conversations[i].shared, shared.settings.kind == .channel,
            let key = shared.roster?.live.first(where: { Identity.fingerprint(of: $0.signingKey) == shared.knownAs[fingerprint] })?.signingKey {
@@ -177,7 +177,7 @@ extension AppModel {
         shared.chainAsked = nil
         shared.cardPostedEpoch = nil
         data.conversations[i].shared = shared
-        applySharedSettings(at: i)
+        applyGroupSettings(at: i)
         if channel {
             // The staff mailbox's key and the roster: the old key opens neither from now on.
             if next.owner == new.publicKey { rotateStaffKey(at: i) } else { publishRoster(at: i) }
@@ -264,7 +264,7 @@ extension AppModel {
         data.conversations[i].shared?.foreignMove = nil
         data.conversations[i].shared?.foreignMoveAt = nil
         defer { if !data.partingPosts.isEmpty { kick() } }
-        leftShared(at: i, note: "A device holding your account's old keys moved your place in this group, so the members can't tell which is you. "
+        leftGroup(at: i, note: "A device holding your account's old keys moved your place in this group, so the members can't tell which is you. "
                    + "If it isn't one of yours, unlink it in Devices, and ask an admin to add you again.")
         save()
     }

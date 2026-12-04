@@ -42,19 +42,11 @@ extension AppModel {
         return "\(Self.list(names)) \(names.count == 1 ? "needs" : "need") to update Pulshade first."
     }
 
-    /// Whether a contact's app takes part in groups that share one mailbox (every device of theirs says so).
-    func takesSharedGroups(_ contact: Contact) -> Bool {
-        !contact.devices.isEmpty && contact.devices.allSatisfy { $0.readsSharedGroups == true }
-    }
-
-    /// Whether a contact's app takes part in channels that share one mailbox, as a follower or as staff.
-    func takesChannels(_ contact: Contact) -> Bool {
-        !contact.devices.isEmpty && contact.devices.allSatisfy { $0.readsChannels == true }
-    }
-
-    /// Whether a contact's app can be in a shared mailbox of this kind.
+    /// Whether a contact's app can be in a group (or, for `.channel`, a channel, as a follower or as staff) that shares
+    /// one mailbox: every device of theirs says so.
     func takes(_ contact: Contact, _ kind: ConversationKind) -> Bool {
-        kind == .channel ? takesChannels(contact) : takesSharedGroups(contact)
+        !contact.devices.isEmpty
+            && contact.devices.allSatisfy { kind == .channel ? $0.readsChannels == true : $0.readsSharedGroups == true }
     }
 
     /// Your contacts invited to a shared group whose app hasn't answered yet, oldest first.
@@ -119,10 +111,10 @@ extension AppModel {
 
     /// Makes a group that shares one mailbox, and invites `members` over your chats with them. Each joins once their
     /// app answers with its card.
-    func startSharedGroup(title: String, members: [String], avatar: Data?, persona: UUID?, kind: ConversationKind = .group) -> Conversation? {
+    func startGroup(title: String, members: [String], avatar: Data?, persona: UUID?, kind: ConversationKind = .group) -> Conversation? {
         var convo = Conversation(kind: kind, title: title, avatar: avatar, members: [])
         convo.persona = persona
-        guard let shared = freshSharedGroup(id: convo.id, persona: persona, title: title, about: nil, avatar: avatar,
+        guard let shared = freshGroup(id: convo.id, persona: persona, title: title, about: nil, avatar: avatar,
                                             postPolicy: kind == .channel ? .admins : .everyone, disappearAfter: nil, kind: kind) else { return nil }
         convo.shared = shared
         convo.owner = "me"
@@ -134,7 +126,7 @@ extension AppModel {
     }
 
     /// Version 1 of a group with only this account in it, as owner, in a fresh first epoch.
-    private func freshSharedGroup(id: UUID, persona: UUID?, title: String, about: String?, avatar: Data?,
+    private func freshGroup(id: UUID, persona: UUID?, title: String, about: String?, avatar: Data?,
                                   postPolicy: PostPolicy, disappearAfter: TimeInterval?, kind: ConversationKind = .group) -> SharedGroup? {
         guard let keys = memberKeys(persona, group: id), let card = myCard(persona, group: id) else { return nil }
         let epoch = GroupEpoch.fresh(number: 1)
@@ -150,7 +142,7 @@ extension AppModel {
     /// Sends each of `fingerprints` (contacts of the group's persona whose apps take part) what they need to join.
     /// Whoever adds someone to a group starts a new epoch first, so a newcomer can't read the group's mailbox from before
     /// they joined (a channel, only when something was said in this one); the admin who added them hands over recent
-    /// messages instead, once they're in (`sendChannelHistory`). Gives back the ones whose app is too old to take part: they are not invited, and
+    /// messages instead, once they're in (`sendGroupHistory`). Gives back the ones whose app is too old to take part: they are not invited, and
     /// nothing is kept to invite them later.
     @discardableResult
     func invite(_ fingerprints: [String], at i: Int, announced: Set<String> = []) -> [String] {
@@ -294,7 +286,7 @@ extension AppModel {
                 // it over any more, so the owner starts the group again.
                 return
             }
-            applySharedSettings(at: i)
+            applyGroupSettings(at: i)
             if let writtenFor { repostLost(lostPosts, at: i, writtenFor: writtenFor) }
         } else {
             // A new group comes from a friend. Someone known only through another group or a channel can't put this
@@ -349,7 +341,7 @@ extension AppModel {
                 convo.shared?.historyWindow = ChannelHistoryWindow(opened: Date(), inviter: vouch.key)
             }
             withAnimation(.snappy) { data.conversations.insert(convo, at: 0) }
-            if let i = groupIndex(s.group, persona: sender.persona) { applySharedSettings(at: i) }
+            if let i = groupIndex(s.group, persona: sender.persona) { applyGroupSettings(at: i) }
         }
         // The staff mailbox's key, from the account the channel first came from and nobody else: a follower can't hand
         // someone a key of their own and cut them off from the roster.
@@ -536,7 +528,7 @@ extension AppModel {
             addFollower(card, replacing: previousKnown, at: i)
             // Newly in (not the same account coming back under another key): what was said before, so they aren't
             // looking at an empty channel.
-            if previousKnown == nil { sendChannelHistory(to: sender, at: i) }
+            if previousKnown == nil { sendGroupHistory(to: sender, at: i) }
             return
         }
         guard !shared.settings.isMember(card.signingKey), shared.settings.members.count < GroupSettings.maxMembers else { save(); return }
@@ -549,7 +541,7 @@ extension AppModel {
             // never hands them what was said while they were out.
             let returning = data.conversations[i].messages.contains { $0.sender == card.fingerprint }
                 || shared.wantRemoved[card.signingKey.hex] != nil
-            if previousKnown == nil, !returning { sendChannelHistory(to: sender, at: i) }
+            if previousKnown == nil, !returning { sendGroupHistory(to: sender, at: i) }
         }
     }
 }

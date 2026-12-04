@@ -50,7 +50,7 @@ extension ConversationInfo {
                 HStack(spacing: 8) {
                     Label(c.kind.label, systemImage: c.kind.symbol)
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.dim)
-                    Text(roleName(c))
+                    Text(model.role(of: "me", in: c) ?? (c.kind == .channel ? "Follower" : "Member"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(theme.accent)
                         .padding(.horizontal, 8).padding(.vertical, 3)
@@ -104,10 +104,6 @@ extension ConversationInfo {
         }
     }
 
-    private func roleName(_ c: Conversation) -> String {
-        c.amOwner ? "Owner" : c.amAdmin ? "Admin" : c.amMod ? "Mod" : c.kind == .channel ? "Follower" : "Member"
-    }
-
     /// Members (or followers, for a channel's staff), admins, messages, and when it started.
     private func groupFacts(_ c: Conversation) -> [ProfileFact] {
         var facts: [ProfileFact] = []
@@ -148,7 +144,7 @@ extension ConversationInfo {
 
     /// Who can post, and for a channel you post in, whether followers can copy what you post.
     private func settingsCard(_ c: Conversation) -> some View {
-        let noun = c.kind == .channel ? "channel" : "group"
+        let noun = c.kind.noun
         return VStack(spacing: 6) {
             ProfileSectionTitle(title: "Settings")
             ProfileCard {
@@ -196,7 +192,7 @@ extension ConversationInfo {
         return ProfileCard {
             Button { confirmDelete = true } label: {
                 manageRow(deletes ? "trash" : "rectangle.portrait.and.arrow.right",
-                          deletes ? "Delete \(c.kind == .channel ? "channel" : "group")" : c.kind == .channel ? "Leave channel" : "Leave group",
+                          deletes ? "Delete \(c.kind.noun)" : "Leave \(c.kind.noun)",
                           tint: .red) { EmptyView() }
             }
             .buttonStyle(.plain)
@@ -373,11 +369,11 @@ extension ConversationInfo {
                         }
                     }
                     if c.canRemove(fp, by: "me") {
-                        Button("Remove from \(c.kind == .channel ? "channel" : "group")", role: .destructive) {
+                        Button("Remove from \(c.kind.noun)", role: .destructive) {
                             // A removed member still knows every open link, so they're told they can come back that way
                             // unless banned.
                             let openLinks = c.kind == .group && c.shared?.links?.links.contains(where: { $0.isOpen() }) == true
-                            let title = "Remove \(name) from the \(c.kind == .channel ? "channel" : "group")?"
+                            let title = "Remove \(name) from the \(c.kind.noun)?"
                                 + (openLinks ? " They can still ask to join again through your open links. Use Remove and ban to stop that." : "")
                             pending = Pending(title: title, confirm: "Remove") {
                                 model.removeMember(c.id, fp)
@@ -423,7 +419,7 @@ struct AddPeopleSheet: View {
                 // Only the contacts of the identity the chat belongs to can be added, and the contacts list shows the
                 // identity in use now.
                 if c.persona != model.activePersona {
-                    Text("This \(c.kind == .channel ? "channel" : "group") belongs to your identity \(model.profile(for: c.persona).displayName), so its contacts are the ones listed.")
+                    Text("This \(c.kind.noun) belongs to your identity \(model.profile(for: c.persona).displayName), so its contacts are the ones listed.")
                         .font(.system(size: 13)).foregroundStyle(Ink.dim)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 4)
@@ -437,10 +433,10 @@ struct AddPeopleSheet: View {
         let fp = person.fingerprint
         let invited = c.shared?.invited[fp] != nil
         if already.contains(fp) && !invited {
-            return PickState(note: c.kind == .channel ? "Already in this channel" : "Already in this group", pickable: false)
+            return PickState(note: "Already in this \(c.kind.noun)", pickable: false)
         }
         // A group that shares one mailbox can only take people whose app can.
-        if c.shared != nil, !model.takesSharedGroups(person) { return PickState(note: "Needs a newer Pulshade", pickable: false) }
+        if c.shared != nil, !model.takes(person, .group) { return PickState(note: "Needs a newer Pulshade", pickable: false) }
         if invited { return PickState(note: picked.contains(fp) ? "Will be sent again" : "Being added · tap to send again") }
         return PickState()
     }

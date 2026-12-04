@@ -30,7 +30,6 @@ struct GroupInvite: Codable, Equatable {
     var chain: [GroupSettings]?
 }
 
-/// A post waiting to go into a group's mailbox, already sealed (its chain has moved on, so it must go as it is).
 /// A post of a group that is gone from this device, still to reach the group's mailbox (`AppData.partingPosts`).
 struct PartingPost: Codable, Equatable {
     var post: GroupOutgoing
@@ -40,6 +39,7 @@ struct PartingPost: Codable, Equatable {
     var known: Bool
 }
 
+/// A post waiting to go into a group's mailbox, already sealed (its chain has moved on, so it must go as it is).
 struct GroupOutgoing: Codable, Equatable {
     var id = UUID()
     var sendID: Data
@@ -158,7 +158,7 @@ struct SharedGroup: Codable, Equatable {
 
     var settings: GroupSettings
     /// The epochs this device knows, oldest first. Earlier ones are kept until a week after the next began, for mail
-    /// that was late, then erased (`AppModel.tendSharedGroups`).
+    /// that was late, then erased (`AppModel.tendGroups`).
     var epochs: [GroupEpoch]
     /// This device's sending chain in each epoch, by epoch number (as text, for the vault's JSON).
     var chains: [String: SenderChain] = [:]
@@ -194,7 +194,7 @@ struct SharedGroup: Codable, Equatable {
     var staffKey: Data?
     /// The account the channel's first invite came from: the only one whose later invites may give or change `staffKey`.
     var ownerAccount: String?
-    /// As a follower newly let in: the channel's earlier posts the inviter may still hand over (`takeChannelHistory`).
+    /// As a follower newly let in: the channel's earlier posts the inviter may still hand over (`takeGroupHistory`).
     var historyWindow: ChannelHistoryWindow?
     /// After a follower was taken out: the epoch then, until a newer one exists without them (tried again until it does).
     var rekeyAfter: Int?

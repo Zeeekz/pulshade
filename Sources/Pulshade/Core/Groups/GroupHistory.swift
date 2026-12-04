@@ -68,12 +68,12 @@ extension AppModel {
     /// (`SignedHistoryPost`). Only posts kept that way go (none from before build 24), only to an app that checks them, and
     /// only while the settings allow it. Big photos and voice notes, and videos, follow from the relay, named by their
     /// author's signed pointer. Done a post at a time, letting the screen draw in between.
-    func sendChannelHistory(to follower: Contact, at i: Int) {
+    func sendGroupHistory(to follower: Contact, at i: Int) {
         let id = data.conversations[i].id
-        Task { @MainActor [weak self] in await self?.sendChannelHistory(to: follower, id: id) }
+        Task { @MainActor [weak self] in await self?.sendGroupHistory(to: follower, id: id) }
     }
 
-    func sendChannelHistory(to follower: Contact, id: Conversation.ID) async {
+    func sendGroupHistory(to follower: Contact, id: Conversation.ID) async {
         guard let i = index(of: id) else { return }
         let convo = data.conversations[i]
         let kind = convo.shared?.settings.kind

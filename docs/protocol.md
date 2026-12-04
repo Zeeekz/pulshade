@@ -486,7 +486,7 @@ up. Wake-up registrations share one Apple token across everything they cover (se
 
 ## 7. Groups
 
-*Code: `GroupKeys.swift` and the group handling in `Wire.swift` and `AppModel.swift`.*
+*Code: `Sources/Pulshade/Core/Groups/` (`GroupKeys.swift` and the files next to it) and the group payloads in `Wire.swift`.*
 
 Groups and channels have **one format** since build 15: the shared mailbox of 7a below. Before it, a group was a
 roster held on each phone and every message went as one envelope per member through each pair's ratchet (`Payload.group`
@@ -511,7 +511,7 @@ is dropped, and a message that names a group, arriving one to one, is ignored.
 
 ### 7a. Groups that share one mailbox
 
-*Code: `GroupKeys.swift`, and the "Groups that share one mailbox" section of `AppModel.swift`. Design:
+*Code: `GroupKeys.swift`, `GroupMembership.swift`, `GroupPosting.swift` and `GroupReading.swift` in `Sources/Pulshade/Core/Groups/`. Design:
 `docs/groups-design.md`.*
 
 Every group uses this format, and every member's app has to take part (bit 4 of the `caps` byte). Channels use it too
@@ -610,7 +610,7 @@ What it changes, honestly:
 
 ### 7a-i. Channels in the shared-mailbox format
 
-*Code: `GroupKeys.swift` (`GroupRoster`, tagged rekeys) and the "A channel's followers" section of `AppModel.swift`.
+*Code: `GroupKeys.swift` (`GroupRoster`, tagged rekeys) and `ChannelFollowers.swift` in `Sources/Pulshade/Core/Groups/`.
 Design: `docs/groups-design.md` section 17.*
 
 A follower's app has to say it reads channels that share one mailbox (bit 6 of the `caps` byte, `Envelope.reads` is 255 with bit 7, which every current app sets).
@@ -672,7 +672,7 @@ Someone on an older app is refused until they update.
 
 ### 7b. Join links
 
-*Code: `Sources/Pulshade/Core/JoinLinks.swift`, and the "Join links" section of `AppModel.swift`.*
+*Code: `Sources/Pulshade/Core/Groups/JoinLinks.swift` and `JoinLinkFlow.swift`.*
 
 An admin of a group that shares one mailbox can make links that let people join without being anyone's contact.
 

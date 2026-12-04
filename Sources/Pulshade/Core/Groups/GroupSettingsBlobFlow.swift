@@ -231,7 +231,7 @@ extension AppModel {
         let earlier = (shared.earlier ?? []).filter { $0.version < before.version }
         shared.earlier = earlier.isEmpty ? nil : earlier
         data.conversations[i].shared = shared
-        applySharedSettings(at: i)
+        applyGroupSettings(at: i)
         repostLost(lost, at: i, writtenFor: dropped)
         save()
     }

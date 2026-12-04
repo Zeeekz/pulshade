@@ -466,7 +466,7 @@ struct PublicNameSection: View {
     @State private var copied = false
     @State private var confirmRemove = false
 
-    private var noun: String { kind == .channel ? "channel" : "group" }
+    private var noun: String { kind.noun }
 
     var body: some View {
         let name = model.publicName(id)
