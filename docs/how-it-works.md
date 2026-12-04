@@ -347,8 +347,8 @@ Pulshade Admin's reports key and go only to a mailbox signed by the admin key bu
 without your handle unless you add it, so the server can't read them. Nothing in the admin tools can read anyone's
 messages.
 
-**Onion service.** The server is reached as a Tor onion service, hosted by Arti inside the server itself, so nobody
-learns where it runs and no exit relay sees the traffic. Onion connections carry no IP address, so the server makes
+**Onion service.** The server is reached as a Tor onion service, hosted by Arti inside the server itself, so the
+traffic never leaves Tor and no exit relay sees it. Onion connections carry no IP address, so the server makes
 one up per circuit, and rate limits count each circuit as its own sender. So that building new circuits doesn't buy
 new allowances, a rate-limited request (looking up or claiming a handle, backups, joining a call) carries a proof of
 work: a fraction of a second's hashing, tied to that request and used once. Requests without one, from older apps,
