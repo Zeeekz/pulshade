@@ -343,6 +343,78 @@ struct JoinLinkFlowTests {
         await until([alice], seconds: 4) { alice.conversation(group.id)?.shared?.settings.isMember(danaKey) == true }
         #expect(alice.conversation(group.id)?.shared?.settings.isMember(danaKey) == false, "not added again")
     }
+
+    /// A request someone sealed `age` ago through `link`, as their app would have, put in the link's mailbox. Returns the
+    /// asker's key in the group.
+    @discardableResult
+    private func ask(through link: JoinLink, in group: UUID, sealedAgo age: TimeInterval, name: String = "Asker") async throws -> Data {
+        let keys = GroupMemberKeys(seed: .random(32), group: group)
+        let card = MemberCard.make(keys, group: group, name: name, avatar: nil, color: nil)
+        let request = JoinRequest(group: group, link: link.id, card: card, reply: .random(32), note: nil, at: Date().addingTimeInterval(-age))
+        let body = try JSONEncoder.pulshade.encode(JoinMail.request(request))
+        let blob = try EnvelopeCore.seal(body: body, framed: true, signing: keys.signing, agreement: keys.agreement, device: Data(),
+                                         caps: 0, at: Date().addingTimeInterval(-age), to: link.requestPublic)
+        let relay = RelayClient(base: try #require(URL(string: AppData.defaultRelay)), lane: "asker")
+        try await relay.deposit(blob, to: link.mailboxSendID)
+        return keys.publicKey
+    }
+
+    /// A request that waited for a yes is still there after the admin's phone restarts more than a day after it was sent,
+    /// and can be let in; one that reached the relay late (two days after it was sealed) is taken too, but even through an
+    /// open link only with a yes. One past a week goes.
+    @Test func aWaitingRequestOutlastsADayAndARestart() async throws {
+        let (alice, bob, dana, group) = try await group()
+        defer { for m in [alice, bob, dana] { m.lock() } }
+        let link = try #require(alice.makeJoinLink(in: group.id, label: "", approval: true))
+        await until([alice, bob]) { bob.joinLinks(group.id)?.link(link.id) != nil }
+        let late = try await ask(through: link, in: group.id, sealedAgo: 2 * 86_400, name: "Late")
+        try await ask(through: link, in: group.id, sealedAgo: 8 * 86_400, name: "Too late")
+        await until([alice]) { alice.heldJoins(group.id).count == 1 }
+        #expect(alice.heldJoins(group.id).map(\.request.card.name) == ["Late"], "two days old is taken, eight is not")
+        let held = try #require(alice.heldJoins(group.id).first)
+        #expect(held.digest != nil && held.sent != nil)
+        // The phone restarts (nothing opened is remembered in memory): the request is known by its hash, not judged afresh.
+        alice.joinOpened = [:]
+        for _ in 0..<3 { alice.tendJoinLinks(force: true); try? await Task.sleep(for: .milliseconds(400)) }
+        #expect(alice.heldJoins(group.id).count == 1, "still waiting after a restart")
+        alice.approveJoin(held.id, in: group.id)
+        await until([alice, bob]) { alice.conversation(group.id)?.shared?.settings.isMember(late) == true }
+        #expect(alice.conversation(group.id)?.shared?.settings.isMember(late) == true)
+
+        // Through an open link a late request isn't let in on its own: it waits for a yes.
+        let open = try #require(alice.makeJoinLink(in: group.id, label: "Open", approval: false))
+        await until([alice, bob]) { bob.joinLinks(group.id)?.link(open.id) != nil }
+        let lateOpen = try await ask(through: open, in: group.id, sealedAgo: 30 * 3600, name: "Late open")
+        await until([alice]) { alice.heldJoins(group.id).count == 1 }
+        #expect(alice.heldJoins(group.id).first?.request.card.signingKey == lateOpen)
+        #expect(alice.conversation(group.id)?.shared?.settings.isMember(lateOpen) == false)
+    }
+
+    /// More requests than the relay hands over from one mailbox at a time (64) are all seen, by every admin: past that the
+    /// admin's phone moves them to the link's held box. "Decline all" by one admin clears them for the other too.
+    @Test func moreThan64RequestsAreAllSeenAndCanBeDeclinedAtOnce() async throws {
+        let (alice, bob, dana, group) = try await group()
+        defer { for m in [alice, bob, dana] { m.lock() } }
+        let bobInAlice = try #require(alice.conversation(group.id)?.members.first)
+        alice.setAdmin(group.id, bobInAlice, true)
+        await until([alice, bob]) { bob.conversation(group.id)?.amAdmin == true }
+        let link = try #require(alice.makeJoinLink(in: group.id, label: "", approval: true))
+        await until([alice, bob]) { bob.conversation(group.id)?.shared?.linkSecrets?[link.id.uuidString] != nil }
+        let count = 70
+        for n in 0..<count { try await ask(through: link, in: group.id, sealedAgo: 60, name: "Asker \(n)") }
+        await until([alice, bob], seconds: 60) { alice.heldJoins(group.id).count == count && bob.heldJoins(group.id).count == count }
+        #expect(alice.heldJoins(group.id).count == count, "every request, not only the first 64")
+        #expect(bob.heldJoins(group.id).count == count, "and another admin sees them all too")
+        #expect(alice.heldJoins(group.id).contains { $0.boxed == true }, "some went to the held box")
+
+        bob.declineAllJoins(link: link.id, in: group.id)
+        #expect(bob.heldJoins(group.id).isEmpty)
+        await until([alice, bob], seconds: 30) { alice.heldJoins(group.id).isEmpty }
+        #expect(alice.heldJoins(group.id).isEmpty, "declined by one admin, gone for the other")
+        // And they don't come back.
+        for _ in 0..<3 { alice.tendJoinLinks(force: true); bob.tendJoinLinks(force: true); try? await Task.sleep(for: .milliseconds(400)) }
+        #expect(alice.heldJoins(group.id).isEmpty && bob.heldJoins(group.id).isEmpty)
+    }
 }
 
 /// Links, previews and requests on their own, without a relay.

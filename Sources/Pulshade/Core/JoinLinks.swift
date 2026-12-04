@@ -354,9 +354,17 @@ enum JoinMail: Codable, Equatable {
 /// A request to join waiting for an admin's yes, as this device last read it from the link's mailbox.
 struct HeldJoin: Codable, Equatable, Identifiable {
     var request: JoinRequest
-    /// Where it waits on the relay, to let go of it once someone decides.
+    /// Where it waits on the relay, to let go of it once someone decides (its number in the link's mailbox; in the held
+    /// box, `boxed`, its number there, which is never acknowledged).
     var envelope: UInt64
     var seen: Date
+    /// The hash of the sealed request as it came (the same as `handledJoins` keeps), so the request is known again after a
+    /// relaunch without being judged afresh by its age. Nil from before build 25.
+    var digest: Data?
+    /// When the sender sealed it: it is kept no longer than `JoinAsk.life` after. Nil from before build 25.
+    var sent: Date?
+    /// It waits in the link's held box (`JoinHeldBox`) rather than the link's own mailbox.
+    var boxed: Bool?
 
     /// The same person can ask through two links: each request is kept on its own.
     var id: Data { withUnsafeBytes(of: request.link.uuid) { Data($0) } + request.card.signingKey }
@@ -364,6 +372,52 @@ struct HeldJoin: Codable, Equatable, Identifiable {
 
     /// The most requests kept waiting per link: past it the oldest go, and admins are told there are too many.
     static let maxPerLink = 100
+    /// A request sealed longer ago than this goes, read for the first time or held already (the asker's app gives up then).
+    static let maxAge = JoinAsk.life
+    /// One first read later than this after it was sealed is never let in without an admin's yes, even through an open link:
+    /// the requests already dealt with are remembered only so far back (`handledJoins`), so an old one sent again (by the
+    /// relay, say) must not put someone back on its own.
+    static let freshFor: TimeInterval = 86_400
+}
+
+/// A link's held box: a group mailbox (kept by the relay for a week and read from any point, with no limit of 64 at a
+/// time as a link's own mailbox has) where an admin's phone moves requests waiting for a yes once the link's mailbox has
+/// more than one fetch shows. Its key comes from the link's mailbox key, which only admins hold. The requests go in as they
+/// came (sealed to the link's request key); an admin who decides one there posts a note naming it (`decided`), sealed with
+/// a key from the same place, so the other admins' phones drop it too.
+enum JoinHeldBox {
+    static func receiveKey(_ secrets: LinkSecrets) -> Data { derive(secrets.mailbox, "held.box") }
+    static func sendID(_ secrets: LinkSecrets) -> Data { Mailbox.sendID(for: receiveKey(secrets)) }
+    /// How long the relay keeps what is put in it, in days (as long as a request lives).
+    static let days = 7
+    /// The most requests one note names.
+    static let maxPerNote = 200
+
+    /// A note that these requests (by `HeldJoin.digest`) were decided, padded to the next kilobyte.
+    static func decided(_ digests: [Data], _ secrets: LinkSecrets) -> Data? {
+        var plain = Data("pulshade.held.decided.v1".utf8)
+        for digest in digests.prefix(maxPerNote) where digest.count == 16 { plain.append(digest) }
+        let size = (plain.count / 1024 + 1) * 1024
+        var padded = Data()
+        withUnsafeBytes(of: UInt32(plain.count).bigEndian) { padded.append(contentsOf: $0) }
+        padded.append(plain)
+        padded.append(Data(count: size - plain.count))
+        return try? ChaChaPoly.seal(padded, using: SymmetricKey(data: derive(secrets.mailbox, "held.decided"))).combined
+    }
+
+    /// The requests a note names, or nil if it isn't one (a request, say).
+    static func openDecided(_ blob: Data, _ secrets: LinkSecrets) -> [Data]? {
+        guard blob.count <= 8 * 1024, let box = try? ChaChaPoly.SealedBox(combined: blob),
+              let padded = try? ChaChaPoly.open(box, using: SymmetricKey(data: derive(secrets.mailbox, "held.decided"))),
+              padded.count >= 4 else { return nil }
+        let length = Int(padded.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+        let label = Data("pulshade.held.decided.v1".utf8)
+        guard length <= padded.count - 4 else { return nil }
+        let plain = padded.dropFirst(4).prefix(length)
+        guard plain.starts(with: label), (plain.count - label.count) % 16 == 0 else { return nil }
+        let rest = Data(plain.dropFirst(label.count))
+        return stride(from: 0, to: rest.count, by: 16).map { rest.subdata(in: $0..<($0 + 16)) }
+    }
 }
 
 /// When this device last wrote a link's preview, and what it said.

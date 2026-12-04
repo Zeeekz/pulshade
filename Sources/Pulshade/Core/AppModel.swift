@@ -2499,10 +2499,13 @@ final class AppModel {
     @ObservationIgnored var lastJoinPoll = Date.distantPast
     @ObservationIgnored var joinPolling: Set<String> = []
     @ObservationIgnored var joinSending: Set<UUID> = []
-    /// Join requests already opened, by mailbox and envelope, so a waiting one isn't opened again at every look.
-    @ObservationIgnored var joinOpened: [String: JoinRequest] = [:]
+    /// Join requests already opened, by the hash of the sealed request, with when they were sealed, so a waiting one isn't
+    /// opened again at every look.
+    @ObservationIgnored var joinOpened: [String: (request: JoinRequest, at: Date)] = [:]
     /// When a request through someone else's link was first seen, for stepping in if their phone is away.
     @ObservationIgnored var joinFirstSeen: [String: Date] = [:]
+    /// Held boxes (`JoinHeldBox`) this device has posted to since it started (a first post to one carries a proof of work).
+    @ObservationIgnored var joinBoxesStarted: Set<Data> = []
     /// When each requester was last answered, and when admins were last told of a waiting request, by group.
     @ObservationIgnored var joinAnswered: [String: Date] = [:]
     @ObservationIgnored var joinNotified: [UUID: Date] = [:]
@@ -15070,27 +15073,76 @@ extension AppModel {
         for ask in data.joinAsks where ask.sent && !ask.declined { readAnswers(ask) }
     }
 
+    /// Reads a group's link mailboxes, and each link's held box (`JoinHeldBox`) where requests waiting for a yes go once a
+    /// link's mailbox holds more than one fetch shows (the relay hands over at most 64 from a mailbox at a time, and
+    /// requests waiting for a yes are not taken off it, so the 65th and later were never seen).
     private func readJoinMailboxes(_ group: UUID, _ served: [(JoinLink, LinkSecrets)]) {
         let lane = "joins|\(group.uuidString)"
         guard !joinPolling.contains(lane), let client = client(nil, lane: lane) else { return }
         joinPolling.insert(lane)
         let byMailbox = Dictionary(served.map { ($0.1.mailbox, $0) }, uniquingKeysWith: { a, _ in a })
+        let byBox = Dictionary(served.map { (JoinHeldBox.receiveKey($0.1), $0) }, uniquingKeysWith: { a, _ in a })
         Task { [weak self] in
-            let fetched = try? await client.fetch(Array(byMailbox.keys))
+            // Every held box is read from the start each time (what is in it is kept a week), a few answers' worth at most.
+            var envelopes: [RelayEnvelope] = []
+            var boxMail: [RelayClient.GroupMail] = []
+            var boxesRead = true
+            do {
+                var cursors = Dictionary(byBox.keys.map { ($0, UInt64(0)) }, uniquingKeysWith: { a, _ in a })
+                var first = true
+                for _ in 0..<8 {
+                    let answer = try await client.fetch(first ? Array(byMailbox.keys) : [], groups: cursors.map { ($0.key, $0.value) })
+                    if first { envelopes = answer.envelopes }
+                    first = false
+                    boxMail += answer.groups
+                    for mail in answer.groups { cursors[mail.receiveKey] = max(cursors[mail.receiveKey] ?? 0, mail.seq) }
+                    boxesRead = !answer.more
+                    if !answer.more { break }
+                }
+            } catch {
+                // A fetch that failed says nothing about what's waiting: the held list stays as it is.
+                self?.joinPolling.remove(lane)
+                return
+            }
             guard let self else { return }
             self.joinPolling.remove(lane)
-            // A fetch that failed says nothing about what's waiting: the held list stays as it is.
-            guard let envelopes = fetched else { return }
             var done: [RelayEnvelope] = []
             var seen: [UUID: Set<Data>] = [:]
             var admitting: [(JoinRequest, UUID, RelayEnvelope)] = []
             var perMailbox: [Data: Int] = [:]
+            var toBox: [(RelayEnvelope, LinkSecrets)] = []
+            // What the held boxes hold, by link: notes of requests another admin decided first, then the requests.
+            var boxed: [UUID: Set<Data>] = [:]
+            for mail in boxMail {
+                guard let (link, secrets) = byBox[mail.receiveKey], let decided = JoinHeldBox.openDecided(mail.blob, secrets),
+                      let i = self.index(of: group) else { continue }
+                for digest in decided { self.markHandled(digest, at: i) }
+                self.data.conversations[i].shared?.held?.removeAll { $0.request.link == link.id && $0.digest.map(decided.contains) == true }
+            }
+            for mail in boxMail {
+                guard let (link, secrets) = byBox[mail.receiveKey] else { continue }
+                let digest = Data(SHA256.hash(data: mail.blob).prefix(16))
+                boxed[link.id, default: []].insert(digest)
+                let envelope = RelayEnvelope(receiveKey: mail.receiveKey, id: mail.seq, blob: mail.blob, deposited: mail.deposited)
+                switch self.readRequest(envelope, link: link, secrets: secrets, group: group, boxed: true) {
+                case .done, .wait: break
+                case let .held(id): seen[link.id, default: []].insert(id)
+                case let .admit(request): admitting.append((request, link.id, envelope))
+                }
+            }
             for envelope in envelopes {
                 guard let (link, secrets) = byMailbox[envelope.receiveKey] else { continue }
                 perMailbox[envelope.receiveKey, default: 0] += 1
+                // Already moved to the held box (and not yet let go of here): only taken off.
+                if boxed[link.id]?.contains(Data(SHA256.hash(data: envelope.blob).prefix(16))) == true {
+                    done.append(envelope)
+                    continue
+                }
                 switch self.readRequest(envelope, link: link, secrets: secrets, group: group) {
                 case .done: done.append(envelope)
-                case let .held(id): seen[link.id, default: []].insert(id)
+                case let .held(id):
+                    seen[link.id, default: []].insert(id)
+                    toBox.append((envelope, secrets))
                 case .wait: break
                 case let .admit(request): admitting.append((request, link.id, envelope))
                 }
@@ -15100,17 +15152,38 @@ extension AppModel {
                self.admitAll(admitting.map { ($0.0, $0.1) }, at: i) {
                 done += admitting.map(\.2)
             }
+            // A link's mailbox that gave a full answer may hold more than it showed: the requests waiting for a yes move to
+            // its held box (the same sealed bytes), and come off the mailbox once they're there, so the next look shows
+            // the ones after them. (Apps from before build 25 read only the link's mailbox, so an admin on one sees only
+            // the requests that never had to move.)
+            let full = Set(perMailbox.filter { $0.value >= RelayClient.itemsPerMailbox }.map(\.key))
+            for (envelope, secrets) in toBox where full.contains(envelope.receiveKey) {
+                do {
+                    try await client.depositGroup(envelope.blob, to: JoinHeldBox.sendID(secrets), days: JoinHeldBox.days, wake: false,
+                                                  prove: !self.joinBoxesStarted.contains(JoinHeldBox.sendID(secrets)))
+                    self.joinBoxesStarted.insert(JoinHeldBox.sendID(secrets))
+                    done.append(envelope)
+                    if let i = self.index(of: group), let n = self.data.conversations[i].shared?.held?.firstIndex(where: {
+                        $0.digest == Data(SHA256.hash(data: envelope.blob).prefix(16)) }) {
+                        self.data.conversations[i].shared?.held?[n].boxed = true
+                    }
+                } catch {
+                    break
+                }
+            }
             // Held requests no longer on the relay were decided by another admin (or ran out, or this phone let them in
             // after they waited): they go here too. Open links as well as ones that need approval, since an open link's
-            // phone holds requests too once it has let in its hourly share. Only for a mailbox the relay returned in full
-            // (it gives at most 64 at a time).
-            if let i = self.index(of: group) {
-                for (link, secrets) in served where (perMailbox[secrets.mailbox] ?? 0) < 64 {
+            // phone holds requests too once it has let in its hourly share. Only for a mailbox the relay returned in full,
+            // and only once the held boxes were read to the end.
+            if let i = self.index(of: group), boxesRead {
+                for (link, secrets) in served where (perMailbox[secrets.mailbox] ?? 0) < RelayClient.itemsPerMailbox {
                     self.data.conversations[i].shared?.held?.removeAll { $0.request.link == link.id && !(seen[link.id] ?? []).contains($0.id) }
                 }
             }
+            // Only envelopes of the links' own mailboxes are taken off: a held box is a group mailbox, read by every admin.
+            done = done.filter { byMailbox[$0.receiveKey] != nil }
             if !done.isEmpty { try? await client.ack(done) }
-            if !done.isEmpty || !seen.isEmpty || !admitting.isEmpty { self.save() }
+            if !done.isEmpty || !seen.isEmpty || !admitting.isEmpty || !boxMail.isEmpty { self.save() }
         }
     }
 
@@ -15139,27 +15212,40 @@ extension AppModel {
     /// A request through one of the group's links. Through an open link the phone of the admin who made it lets them in at
     /// once (another admin's after a couple of minutes); through one that needs approval it's kept for a yes; a banned key,
     /// or a link that's used up or past its date, gets "no"; anything not genuine is dropped.
-    private func readRequest(_ envelope: RelayEnvelope, link: JoinLink, secrets: LinkSecrets, group: UUID) -> RequestOutcome {
+    private func readRequest(_ envelope: RelayEnvelope, link: JoinLink, secrets: LinkSecrets, group: UUID, boxed: Bool = false) -> RequestOutcome {
         guard let i = index(of: group), let keys = amGroupAdmin(at: i), let shared = data.conversations[i].shared,
               let current = shared.links?.link(link.id), current.mailboxSendID == link.mailboxSendID else { return .done }
         let gid = data.conversations[i].wireID
-        let cacheKey = "\(secrets.mailbox.hex)|\(envelope.id)"
+        // One already dealt with, sent again (by the relay, say): nothing more to do.
+        let digest = Data(SHA256.hash(data: envelope.blob).prefix(16))
+        if shared.handledJoins?.contains(digest) == true { return .done }
+        let cacheKey = digest.hex
         let request: JoinRequest
+        let sealedAt: Date
         if let known = joinOpened[cacheKey] {
-            request = known
+            (request, sealedAt) = known
+        } else if let kept = shared.held?.first(where: { $0.digest == digest && $0.request.link == link.id }) {
+            // Held already (before a relaunch, say): it was judged when it was first read, and isn't judged again by its age
+            // until it is past a request's life.
+            (request, sealedAt) = (kept.request, kept.sent ?? kept.seen)
         } else {
+            // A request is taken until it is a week old (`HeldJoin.maxAge`): one that waited on the relay, or went late
+            // from an asker's phone that was offline, still reaches the admins. One a day old or more is never let in on
+            // its own (`HeldJoin.freshFor`).
             guard let requestKey = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secrets.requestKey),
                   let opened = JoinSeal.open(envelope.blob, with: requestKey), case let .request(found) = opened.mail,
                   found.group == gid, found.link == link.id, found.wellFormed,
                   opened.signer == found.card.signingKey, opened.agreement == found.card.agreementKey,
-                  found.card.verified(group: gid), abs(opened.at.timeIntervalSinceNow) < 86_400 else { return .done }
-            request = found
+                  found.card.verified(group: gid), opened.at.timeIntervalSinceNow < 86_400,
+                  -opened.at.timeIntervalSinceNow < HeldJoin.maxAge else { return .done }
+            (request, sealedAt) = (found, opened.at)
             if joinOpened.count >= 500, let oldest = joinOpened.keys.first { joinOpened[oldest] = nil }
-            joinOpened[cacheKey] = found
+            joinOpened[cacheKey] = (found, opened.at)
         }
-        // One already dealt with, sent again (by the relay, say): nothing more to do.
-        let digest = Data(SHA256.hash(data: envelope.blob).prefix(16))
-        if shared.handledJoins?.contains(digest) == true { return .done }
+        if Date().timeIntervalSince(sealedAt) >= HeldJoin.maxAge {
+            data.conversations[i].shared?.held?.removeAll { $0.digest == digest }
+            return .done
+        }
         let key = request.card.signingKey
         if shared.links?.bans.contains(key) == true { answer(.declined(group: gid), to: request, at: i); markHandled(digest, at: i); return .done }
         if shared.settings.isMember(key) {
@@ -15177,13 +15263,25 @@ extension AppModel {
         }
         let recent = (joinAdmits[link.id] ?? []).filter { Date().timeIntervalSince($0) < 3600 }
         joinAdmits[link.id] = recent
-        if current.approval || recent.count >= Self.admitsPerHour {
+        let late = Date().timeIntervalSince(sealedAt) >= HeldJoin.freshFor
+        if current.approval || recent.count >= Self.admitsPerHour || late {
             var held = shared.held ?? []
             let id = HeldJoin(request: request, envelope: envelope.id, seen: Date()).id
             if let n = held.firstIndex(where: { $0.id == id }) {
-                held[n].envelope = envelope.id
+                if held[n].digest == digest {
+                    // The same request, moved to the held box since.
+                    if boxed, held[n].boxed != true { held[n].boxed = true; held[n].envelope = envelope.id }
+                } else if held[n].digest == nil || !boxed || held[n].boxed == true {
+                    // Another request from the same person through this link (or one held before build 25): this one is
+                    // the one decided on, unless it is in the held box and the other in the link's own mailbox.
+                    held[n].envelope = envelope.id
+                    held[n].digest = digest
+                    held[n].sent = sealedAt
+                    held[n].boxed = boxed ? true : nil
+                }
             } else {
-                held.append(HeldJoin(request: request, envelope: envelope.id, seen: Date()))
+                held.append(HeldJoin(request: request, envelope: envelope.id, seen: Date(), digest: digest, sent: sealedAt,
+                                     boxed: boxed ? true : nil))
                 noteJoinRequest(at: i)
             }
             // At most so many per link: the oldest go first.
@@ -15281,20 +15379,51 @@ extension AppModel {
     private func decide(_ heldID: Data, in id: Conversation.ID, yes: Bool) {
         guard let i = index(of: id), amGroupAdmin(at: i) != nil,
               let held = data.conversations[i].shared?.held?.first(where: { $0.id == heldID }),
-              let link = data.conversations[i].shared?.links?.link(held.request.link),
-              let secrets = heldSecrets(at: i)[link.id] else { return }
+              let link = data.conversations[i].shared?.links?.link(held.request.link) else { return }
         if yes, link.isOpen() {
             // Kept, and left on the relay, if they couldn't be added: nothing is lost.
             guard admitAll([(held.request, link.id)], at: i) else { return }
         } else {
             answer(.declined(group: data.conversations[i].wireID), to: held.request, at: i)
         }
-        data.conversations[i].shared?.held?.removeAll { $0.id == heldID }
+        letGo([held], at: i)
+    }
+
+    /// Says no to every request waiting through a link (or through every link, with nil), at once.
+    func declineAllJoins(link: UUID?, in id: Conversation.ID) {
+        guard let i = index(of: id), amGroupAdmin(at: i) != nil else { return }
+        let waiting = (data.conversations[i].shared?.held ?? []).filter { link == nil || $0.request.link == link }
+        guard !waiting.isEmpty else { return }
+        for held in waiting { answer(.declined(group: data.conversations[i].wireID), to: held.request, at: i) }
+        letGo(waiting, at: i)
+    }
+
+    /// Requests decided here go from the held list and are remembered as dealt with; on the relay they come off the link's
+    /// mailbox, and for those in a held box a note names them there, so the other admins' phones drop them too.
+    private func letGo(_ decided: [HeldJoin], at i: Int) {
+        let id = data.conversations[i].id
+        let ids = Set(decided.map(\.id))
+        data.conversations[i].shared?.held?.removeAll { ids.contains($0.id) }
+        for digest in decided.compactMap(\.digest) { markHandled(digest, at: i) }
         save()
-        // Let go of it on the relay, so the other admins' phones drop it too.
+        let secrets = heldSecrets(at: i)
         guard let client = client(nil, lane: "joins|\(id.uuidString)") else { return }
-        let envelope = RelayEnvelope(receiveKey: secrets.mailbox, id: held.envelope, blob: Data(), deposited: nil)
-        Task { try? await client.ack([envelope]) }
+        var acks: [RelayEnvelope] = []
+        var notes: [(Data, LinkSecrets)] = []
+        for (link, group) in Dictionary(grouping: decided, by: \.request.link) {
+            guard let secrets = secrets[link] else { continue }
+            acks += group.filter { $0.boxed != true }.map { RelayEnvelope(receiveKey: secrets.mailbox, id: $0.envelope, blob: Data(), deposited: nil) }
+            let boxed = group.filter { $0.boxed == true }.compactMap(\.digest)
+            for chunk in stride(from: 0, to: boxed.count, by: JoinHeldBox.maxPerNote).map({ Array(boxed[$0..<min($0 + JoinHeldBox.maxPerNote, boxed.count)]) }) {
+                if let note = JoinHeldBox.decided(chunk, secrets) { notes.append((note, secrets)) }
+            }
+        }
+        Task {
+            if !acks.isEmpty { try? await client.ack(acks) }
+            for (note, secrets) in notes {
+                _ = try? await client.depositGroup(note, to: JoinHeldBox.sendID(secrets), days: JoinHeldBox.days, wake: false)
+            }
+        }
     }
 
     /// Sends an answer to whoever asked, from this account's key in the group to theirs. It doesn't wake their phone (the

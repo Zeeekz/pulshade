@@ -180,6 +180,10 @@ struct GroupLinksSection: View {
                         if i > 0 { Divider().overlay(Ink.line) }
                         requestRow(request)
                     }
+                    if held.count > 1 {
+                        Divider().overlay(Ink.line)
+                        declineAll(held, links: list)
+                    }
                 }
             }
             Card(title: "Join links", footer: "Anyone with a link sees the group's name, picture, description and size, then joins or asks to join.") {
@@ -217,6 +221,36 @@ struct GroupLinksSection: View {
                             titleVisibility: .visible) {
             Button("Continue", role: .destructive) { confirm?.action(); confirm = nil }
         }
+    }
+
+    /// "Decline all": for the one link the requests came through, or a choice of link when they came through several.
+    @ViewBuilder
+    private func declineAll(_ held: [HeldJoin], links: [JoinLink]) -> some View {
+        let through = links.filter { link in held.contains { $0.request.link == link.id } }
+        let label = HStack(spacing: 8) {
+            Image(systemName: "xmark.circle").font(.system(size: 13))
+            Text("Decline all").font(.system(size: 14, weight: .semibold))
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(.red).contentShape(.rect)
+        if through.count > 1 {
+            Menu {
+                ForEach(through) { link in
+                    let count = held.count { $0.request.link == link.id }
+                    Button("\(linkName(link)) · \(count)") { askDeclineAll(link: link.id, count: count) }
+                }
+                Button("Every link · \(held.count)", role: .destructive) { askDeclineAll(link: nil, count: held.count) }
+            } label: { label }
+        } else {
+            Button { askDeclineAll(link: through.first?.id, count: held.count) } label: { label }
+                .buttonStyle(.plain)
+        }
+    }
+
+    private func linkName(_ link: JoinLink) -> String { link.label.isEmpty ? "Join link" : link.label }
+
+    private func askDeclineAll(link: UUID?, count: Int) {
+        confirm = ("Decline \(count) request\(count == 1 ? "" : "s")? They'll be told no.", { model.declineAllJoins(link: link, in: id) })
     }
 
     private func requestRow(_ held: HeldJoin) -> some View {
