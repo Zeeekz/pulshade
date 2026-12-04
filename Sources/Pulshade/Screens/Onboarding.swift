@@ -122,13 +122,13 @@ enum ConnectionTerms {
         tor ? ["The server never sees your IP address or roughly where you are, and can't tie your personas together by it.",
                "Your internet provider sees Tor, not PULSHADE."]
             : ["Messages, photos and videos send and arrive quicker.",
-               "Friends get their second tick while your phone is locked.",
+               "Messages sent to you show as delivered even while your phone is locked.",
                "Link previews, if you turn them on."]
     }
 
     static func costs(tor: Bool) -> [String] {
         tor ? ["Slower: messages can arrive late, and some networks block Tor (Bridges in Settings can help).",
-               "Friends only get their second tick once you open PULSHADE, not while your phone is locked.",
+               "Messages sent to you only show as delivered once you open PULSHADE.",
                "No link previews."]
             : ["The server sees your IP address and roughly where you are, and can tie your personas together by it.",
                "Your internet provider sees you use PULSHADE.",
