@@ -436,7 +436,7 @@ struct AddPeopleSheet: View {
             return PickState(note: "Already in this \(c.kind.noun)", pickable: false)
         }
         // A group that shares one mailbox can only take people whose app can.
-        if c.shared != nil, !model.takes(person, .group) { return PickState(note: "Needs a newer Pulshade", pickable: false) }
+        if c.shared != nil, !model.takes(person, c.kind) { return PickState(note: "Needs a newer Pulshade", pickable: false) }
         if invited { return PickState(note: picked.contains(fp) ? "Will be sent again" : "Being added · tap to send again") }
         return PickState()
     }
