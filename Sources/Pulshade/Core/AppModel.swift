@@ -4884,15 +4884,6 @@ final class AppModel {
         }
     }
 
-    /// How many of the people a story of yours is for have said it reached them (with its video, for a video). Only
-    /// people with delivery receipts on can say so, so this can be lower than the truth.
-    func storyReceipt(of story: Story) -> (have: Int, of: Int)? {
-        guard story.author == "me", let delivery = story.delivery else { return nil }
-        let people = audience(of: story)
-        guard !people.isEmpty else { return nil }
-        return (people.filter { delivery.confirmed.contains($0.fingerprint) }.count, people.count)
-    }
-
     /// Who viewed one of your stories, most recent first.
     func viewers(of id: Story.ID) -> [(fingerprint: String, at: Date)] {
         guard let story = data.stories.first(where: { $0.id == id && $0.author == "me" }) else { return [] }

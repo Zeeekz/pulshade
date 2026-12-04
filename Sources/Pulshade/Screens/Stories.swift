@@ -1398,12 +1398,6 @@ struct StoryViewers: View {
                     SettingRow("Shared with", symbol: "person.2") {
                         Text(model.summary(of: story.shownTo)).font(.system(size: 14)).foregroundStyle(Ink.faint)
                     }
-                    if let got = model.storyReceipt(of: story) {
-                        RowDivider(inset: 52)
-                        SettingRow("Has it", symbol: "checkmark.circle") {
-                            Text("\(got.have) of \(got.of)").font(.system(size: 14)).foregroundStyle(Ink.faint)
-                        }
-                    }
                     RowDivider(inset: 52)
                     SettingRow("Disappears", symbol: "clock") {
                         Text(story.expires.formatted(.relative(presentation: .named))).font(.system(size: 14)).foregroundStyle(Ink.faint)
