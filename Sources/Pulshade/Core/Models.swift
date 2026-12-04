@@ -964,19 +964,43 @@ struct NoteCard: Codable, Equatable {
     var fallbackText: String { "📄 \(title)" }
 }
 
-/// Disappearing-message timers on offer.
+/// Disappearing-message timers on offer. Apps before build 25 know only 5m, 1h, 1d and 1w: a chat set to another length
+/// isn't switched on their side, and a message they get with a longer one is cut to a week (the cap there).
 enum Disappear: TimeInterval, CaseIterable, Identifiable {
-    case fiveMinutes = 300, hour = 3600, day = 86_400, week = 604_800
+    case thirtySeconds = 30, minute = 60, fiveMinutes = 300, hour = 3600, eightHours = 28_800
+    case day = 86_400, week = 604_800, month = 2_592_000
     var id: TimeInterval { rawValue }
 
+    /// In the chat's header.
     var short: String {
         switch self {
+        case .thirtySeconds: "30s"
+        case .minute: "1m"
         case .fiveMinutes: "5m"
         case .hour: "1h"
+        case .eightHours: "8h"
         case .day: "1d"
         case .week: "1w"
+        case .month: "30d"
         }
     }
+
+    /// In the menu.
+    var label: String {
+        switch self {
+        case .thirtySeconds: "30 seconds"
+        case .minute: "1 minute"
+        case .fiveMinutes: "5 minutes"
+        case .hour: "1 hour"
+        case .eightHours: "8 hours"
+        case .day: "1 day"
+        case .week: "1 week"
+        case .month: "30 days"
+        }
+    }
+
+    /// The longest on offer: what a message's own timer is held to.
+    static let longest = Disappear.allCases.map(\.rawValue).max()!
 
     static func short(_ seconds: TimeInterval?) -> String {
         seconds.flatMap(Disappear.init(rawValue:))?.short ?? "Off"

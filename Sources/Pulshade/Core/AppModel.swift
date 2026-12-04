@@ -4056,7 +4056,7 @@ final class AppModel {
 
     func applyTimer(_ seconds: TimeInterval?, at i: Int) {
         data.conversations[i].disappearAfter = seconds
-        let note = Message(sender: "system", text: "⏱ \(Disappear.short(seconds))", status: .delivered)
+        let note = Message(sender: "system", text: "⏱ " + (seconds.flatMap(Disappear.init(rawValue:)).map { "Messages disappear after \($0.label)" } ?? "Disappearing messages off"), status: .delivered)
         withAnimation(.snappy) { data.conversations[i].messages.append(note) }
     }
 
@@ -10055,7 +10055,7 @@ final class AppModel {
             return
         }
         let date = dated(wire.date)
-        let expires = wire.expiresIn.map { date.addingTimeInterval(min($0, Disappear.week.rawValue)) }
+        let expires = wire.expiresIn.map { date.addingTimeInterval(min($0, Disappear.longest)) }
         if let expires, expires <= Date() { return }
         let mine = myFingerprint(in: data.conversations[i])
         let reply = wire.reply.map { quoted in

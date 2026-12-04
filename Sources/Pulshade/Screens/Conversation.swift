@@ -2065,7 +2065,7 @@ private struct TimerMenu: View {
             }
             ForEach(Disappear.allCases) { d in
                 Button { model.setDisappearing(d.rawValue, in: conversation.id) } label: {
-                    Label(d.short, systemImage: conversation.disappearAfter == d.rawValue ? "checkmark.circle.fill" : "circle")
+                    Label(d.label, systemImage: conversation.disappearAfter == d.rawValue ? "checkmark.circle.fill" : "circle")
                 }
             }
         } label: {
