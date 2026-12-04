@@ -476,9 +476,6 @@ final class AppModel {
             data.security.torSince = on ? Date() : nil
             data.security.torFromStart = false
         }
-        // The locked-delivery helper can't run Tor: with Tor on it would connect directly and show the server this
-        // phone's address. Whatever a backup or another device said, it stays off here.
-        if on { data.security.lockedDelivery = false }
     }
 
     func create(identity: Identity, profile: Profile, passcode: String) async throws {
@@ -1318,8 +1315,6 @@ final class AppModel {
         // Unused contact invites die with the relay's 7-day retention.
         data.invites.removeAll { $0.channel == nil && !$0.isPublic && $0.createdAt < Date().addingTimeInterval(-7 * 24 * 3600) }
         data.invites.removeAll { ($0.retiresAt ?? .distantFuture) < Date() }
-        // A choice saved before Tor was turned on can't take effect: the helper would connect directly.
-        if data.security.tor { data.security.lockedDelivery = false }
         UserDefaults.standard.set(data.theme, forKey: "pulshade.theme")
         // Contacts from before post-quantum keys are introduced to them, once.
         introducePQToContacts()
@@ -6128,9 +6123,6 @@ final class AppModel {
                 helperWritten = nil
             }
         }
-        // Collecting while locked can't be used over Tor: it would connect directly and show the server this
-        // phone's address. Turning it on while Tor is on leaves it off.
-        if data.security.tor { data.security.lockedDelivery = false }
         if data.security.notifications && !before.notifications { Notifier.shared.start() }
         if pushWanted != (before.pushWake && before.notifications) { refreshPush(turningOff: !pushWanted) }
         // A new tone or sound setting goes to the relay, which names the sound in a locked phone's wake-up.
@@ -7155,7 +7147,8 @@ final class AppModel {
         let bundle = lockedDeliveryOn ? helperBundle(identity) : nil
         guard !helperKnown || bundle != helperWritten else { return }
         if let bundle {
-            HelperStore.save(bundle)
+            // Not written (the Keychain refused it): tried again at the next pass rather than taken as done.
+            guard HelperStore.save(bundle) else { return }
         } else {
             // Turned off: what the helper took off the relay is read first, so none of it goes unread. Only the
             // bundle goes: mail still waiting in the inbox stays for the next drain.

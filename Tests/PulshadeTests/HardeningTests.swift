@@ -144,11 +144,11 @@ import PulshadeShared
     @Test func maximumPrivacyTurnsOffEveryOutboundLever() {
         let s = SecuritySettings.strictest
         #expect(!s.notifications && !s.readReceipts)
-        #expect(!s.typingIndicators && !s.onlineStatus && !s.linkPreviews && !s.allowForwarding && s.lockedDelivery == false)
+        #expect(!s.typingIndicators && !s.onlineStatus && !s.linkPreviews && !s.allowForwarding && s.lockedDeliveryChoice == false)
         var adopted = SecuritySettings()
         adopted.adopt(s)
         #expect(!adopted.notifications && !adopted.allowForwarding)
-        #expect(adopted.lockedDelivery == false)
+        #expect(adopted.lockedDeliveryChoice == false)
     }
 
     @Test func confirmingDeliveryWhileLockedIsOnWithFastAndOffWithTor() throws {
@@ -160,12 +160,17 @@ import PulshadeShared
         #expect(!tor.lockedDeliveryChosen, "nothing chosen, Tor: off")
         // A vault from when nothing was saved reads the same way.
         let old = try JSONDecoder().decode(SecuritySettings.self, from: try JSONEncoder().encode(fast))
-        #expect(old.lockedDelivery == nil && old.lockedDeliveryChosen)
+        #expect(old.lockedDeliveryChoice == nil && old.lockedDeliveryChosen)
         // Someone who turned it off keeps that.
         var chosen = fast
         chosen.lockedDeliveryChosen = false
         let off = try JSONDecoder().decode(SecuritySettings.self, from: try JSONEncoder().encode(chosen))
         #expect(!off.lockedDeliveryChosen)
+        // The "off" builds before 25 saved (after Tor had been on, or by default before 24) no longer counts.
+        var saved = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(fast)) as! [String: Any]
+        saved["lockedDelivery"] = false
+        let earlier = try JSONDecoder().decode(SecuritySettings.self, from: try JSONSerialization.data(withJSONObject: saved))
+        #expect(earlier.lockedDeliveryChoice == nil && earlier.lockedDeliveryChosen)
         #expect(!LockedDeliveryWarning.short.contains("keys where"), "nothing to warn about: no keys are kept")
     }
 }

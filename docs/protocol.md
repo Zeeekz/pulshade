@@ -1085,7 +1085,7 @@ the apps.
 - **Your IP address in Fast mode.** The relay sees it while you are connected. We do not record it, and nothing on the
   server keeps an access log, but that is our promise, not something the code can prove.
 - **The locked-phone helper connects directly**, not over Tor, for a moment each time, when locked-phone collection is
-  on. It is only possible in Fast mode: turning Tor on turns it off.
+  on. It is only possible in Fast mode: it is off whenever Tor is on.
 - **The 180-day backup.** A sealed backup stays on the relay until you switch it off, Burn, or 180 days without an
   update. It holds no session keys (see section 8) but does hold your contacts and settings. It is sealed with a key only your recovery code makes. If that code
   leaks and a copy of the stored backup exists, it can be opened.

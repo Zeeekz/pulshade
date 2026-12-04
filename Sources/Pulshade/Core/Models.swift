@@ -1503,7 +1503,7 @@ extension SecuritySettings {
         keepBackup = c.keepBackup
         allowForwarding = c.allowForwarding
         holdNewDevices = c.holdNewDevices
-        lockedDelivery = c.lockedDelivery
+        lockedDeliveryChoice = c.lockedDeliveryChoice
     }
 
     /// The strictest choice for each, short of turning off the backup that makes Detach and recovery work.
@@ -1521,7 +1521,7 @@ extension SecuritySettings {
         s.blurWhenInactive = true
         s.allowForwarding = false
         s.holdNewDevices = true
-        s.lockedDelivery = false
+        s.lockedDeliveryChoice = false
         return s
     }
 }
@@ -1614,12 +1614,15 @@ struct SecuritySettings: Codable, Equatable {
     }
     /// Let the notification helper tell the relay a wake-up reached this iPhone while it's locked, so friends get their
     /// second tick (see `LockedDelivery`). It holds no keys (from build 24), so nil (never chosen) means on with the
-    /// fast connection. It can't run on Tor: the helper connects directly for those few seconds.
-    var lockedDelivery: Bool?
-    /// `lockedDelivery` as it stands, for the switch.
+    /// fast connection. It never runs on Tor (`AppModel.lockedDeliveryOn` checks), whatever is chosen here, and turning
+    /// Tor on doesn't change the choice: turned off again, the setting is as it was.
+    /// Saved under a new name from build 25: builds before it saved "off" whenever Tor had been on, and before 24 (when
+    /// the helper held keys) by default, so nearly every phone that had used either kept it off without anyone choosing.
+    var lockedDeliveryChoice: Bool?
+    /// `lockedDeliveryChoice` as it stands, for the switch.
     var lockedDeliveryChosen: Bool {
-        get { lockedDelivery ?? !tor }
-        set { lockedDelivery = newValue }
+        get { lockedDeliveryChoice ?? !tor }
+        set { lockedDeliveryChoice = newValue }
     }
 
     /// A new account's settings.
@@ -1639,7 +1642,7 @@ struct SecuritySettings: Codable, Equatable {
         autoLockMinutes = try c.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? d.autoLockMinutes
         lockImmediately = try c.decodeIfPresent(Bool.self, forKey: .lockImmediately) ?? d.lockImmediately
         fullLock = try c.decodeIfPresent(Bool.self, forKey: .fullLock) ?? d.fullLock
-        lockedDelivery = try? c.decodeIfPresent(Bool.self, forKey: .lockedDelivery)
+        lockedDeliveryChoice = try? c.decodeIfPresent(Bool.self, forKey: .lockedDeliveryChoice)
         blockCapture = try c.decodeIfPresent(Bool.self, forKey: .blockCapture) ?? d.blockCapture
         blurWhenInactive = try c.decodeIfPresent(Bool.self, forKey: .blurWhenInactive) ?? d.blurWhenInactive
         notifications = try c.decodeIfPresent(Bool.self, forKey: .notifications) ?? d.notifications
