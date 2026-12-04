@@ -857,7 +857,7 @@ struct ConversationView: View {
     /// suggested word or the ".com" key doesn't count), or typed and followed by a space or a new line. A link still being typed is never fetched (each half-typed address would be visited along the way).
     private func refreshPreview(for text: String, pasted: Bool) {
         previewTask?.cancel()
-        guard model.data.security.linkPreviews, let url = LinkPreviews.firstLink(in: text) else {
+        guard model.data.security.linkPreviews, LinkPreviews.available, let url = LinkPreviews.firstLink(in: text) else {
             if draftPreview != nil { draftPreview = nil }
             return
         }
@@ -2617,7 +2617,8 @@ struct ConversationInfo: View {
                             .toggleStyle(GlowToggleStyle())
                     }
                 }
-                if c.amAdmin && !c.isOldFormat, let shared = c.shared, !shared.gone {
+                if c.amAdmin && !c.isOldFormat, let shared = c.shared, !shared.gone,
+                   ChannelHistory.canTurnOff || !shared.settings.showsHistory {
                     Divider().overlay(Ink.line).padding(.leading, 52)
                     HStack(spacing: 12) {
                         Image(systemName: "clock.arrow.circlepath").font(.system(size: 15, weight: .semibold))
@@ -2637,7 +2638,7 @@ struct ConversationInfo: View {
             Text((c.kind == .channel && c.amAdmin
                   ? "Followers' apps won't offer Copy, Forward or Save on new posts. Screenshots still work."
                   : c.amOwner ? "Only you can change who can post in this \(noun)." : "The owner decides who can post in this \(noun).")
-                 + (c.amAdmin && c.shared != nil && !c.isOldFormat
+                 + (c.amAdmin && c.shared != nil && !c.isOldFormat && (ChannelHistory.canTurnOff || c.shared?.settings.showsHistory == false)
                     ? " New \(c.kind == .channel ? "followers" : "members") see up to \(ChannelHistory.maxPosts) earlier messages while this is on."
                     : ""))
                 .font(.system(size: 11)).foregroundStyle(Ink.faint)

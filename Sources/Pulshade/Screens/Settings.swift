@@ -283,6 +283,22 @@ private struct SecurityToggle: View {
     }
 }
 
+/// Link previews are never built with Tor on, so the switch shows off and can't be turned on until Tor is.
+private struct LinkPreviewsRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let tor = model.data.security.tor
+        SettingRow("Link previews") {
+            Toggle("Link previews", isOn: Binding(
+                get: { model.data.security.linkPreviews && !tor },
+                set: { v in withAnimation(.snappy) { model.updateSecurity { $0.linkPreviews = v } } }))
+                .toggleStyle(GlowToggleStyle())
+                .disabled(tor)
+        }
+    }
+}
+
 /// The switch for confirming delivery while locked. Nothing that can open or send messages is kept for it, so it needs
 /// no warning; it can't be on with Tor (the helper connects directly).
 private struct LockedDeliveryRow: View {
@@ -1084,7 +1100,7 @@ private struct MessagePrivacySettings: View {
     var body: some View {
         SettingsScreen(title: "What others see", back: "Privacy") {
             SettingsGroup("Messages", footer: "Turn one off and you stop seeing theirs too.") {
-                SecurityToggle(title: "Link previews", key: \.linkPreviews)
+                LinkPreviewsRow()
                 RowDivider()
                 SecurityToggle(title: "Read receipts", key: \.readReceipts)
                 RowDivider()

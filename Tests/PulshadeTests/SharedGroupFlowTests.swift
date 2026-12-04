@@ -443,6 +443,10 @@ struct SharedGroupFlowTests {
         #expect(alice.conversation(group.id)?.messages.first { $0.text == "before cara" }?.signedPost != nil, "kept as Bob signed it")
 
         alice.setShowsHistory(group.id, false)
+        #expect(alice.conversation(group.id)?.shared?.settings.showsHistory == true, "can't be turned off while older apps may be in it")
+        ChannelHistory.canTurnOff = true
+        defer { ChannelHistory.canTurnOff = false }
+        alice.setShowsHistory(group.id, false)
         #expect(alice.conversation(group.id)?.shared?.settings.showsHistory == false)
         await until([alice, bob]) { bob.conversation(group.id)?.shared?.settings.showsHistory == false }
         #expect(bob.conversation(group.id)?.shared?.settings.showsHistory == false, "everyone holds it")

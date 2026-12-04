@@ -92,6 +92,11 @@ struct SignedHistoryPost: Codable, Equatable {
 }
 
 enum ChannelHistory {
+    /// Whether an admin may turn "Show earlier messages to new members" off. Apps before build 24 can't check settings
+    /// that say it's off, and stop taking any later settings of that group until they update; an admin can't tell which
+    /// members are on such an app. So until those apps are gone it can only be turned back on, never off.
+    /// (Tests turn it on to check what happens once it's allowed.)
+    nonisolated(unsafe) static var canTurnOff = false
     /// The most earlier posts a newcomer is handed.
     static let maxPosts = 100
     /// Posts in one hand-over message, and about how many bytes, so each fits easily in an envelope.

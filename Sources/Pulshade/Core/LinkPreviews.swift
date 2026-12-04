@@ -80,15 +80,13 @@ enum LinkPreviews {
         return out
     }
 
-    /// Fetches the page over Tor (unless Tor is turned off) on a lane of its own, so the site sees a Tor exit
-    /// rather than you, and can't be matched to your relay traffic. Only the page and one picture are fetched.
+    /// Previews are never built with Tor on (or for an onion link): visiting a site from a Tor user's phone is a risk
+    /// not worth a picture. Only the page and one picture are fetched.
+    static var available: Bool { !Tor.enabled }
+
     static func fetch(_ url: URL) async -> LinkPreview? {
-        guard let session = session(for: url), await isPublic(url) else { return nil }
-        defer {
-            session.invalidateAndCancel()
-            // The next preview gets new circuits, so one site can't tie your previews together.
-            if Tor.uses(url) { Tor.renew(lane: "preview") }
-        }
+        guard available, !Tor.uses(url), let session = session(for: url), await isPublic(url) else { return nil }
+        defer { session.invalidateAndCancel() }
         guard let (data, response) = await get(url, in: session, limit: 512 * 1024),
               (response.mimeType ?? "text/html").contains("html") else { return nil }
         let page = response.url ?? url
@@ -105,12 +103,10 @@ enum LinkPreviews {
         return LinkPreview(url: url.absoluteString, title: meta.title.map { String($0.prefix(200)) }, site: site, image: image)
     }
 
-    /// With Tor off the connection is made from here, so a name that points into your own network (or this
-    /// machine) is refused too, not only an address that says so. Over Tor the exit does the looking up, and a
-    /// private address is out of its reach.
+    /// The connection is made from here, so a name that points into your own network (or this machine) is refused
+    /// too, not only an address that says so.
     static func isPublic(_ url: URL) async -> Bool {
-        guard let host = url.host()?.lowercased(), !Invite.isLocal(host) else { return false }
-        if Tor.uses(url) { return true }
+        guard let host = url.host()?.lowercased(), !Invite.isLocal(host), !Tor.uses(url) else { return false }
         return await Task.detached { resolvesToPublicAddresses(host) }.value
     }
 
@@ -135,7 +131,7 @@ enum LinkPreviews {
         return any
     }
 
-    /// Over Tor when it's on, like everything else. Nil when the link points into your own network.
+    /// Nil when the link points into your own network.
     private static func session(for url: URL) -> URLSession? {
         guard let host = url.host()?.lowercased(), !Invite.isLocal(host) else { return nil }
         let config = URLSessionConfiguration.ephemeral
@@ -144,11 +140,7 @@ enum LinkPreviews {
         config.urlCache = nil
         // Constant headers, so a previewed site learns neither the app's version nor the user's locale.
         config.httpAdditionalHeaders = ["Accept": "text/html,image/*", "User-Agent": "pulshade", "Accept-Language": "en"]
-        // A lane of its own, so previews never share circuits with your relay traffic.
-        if Tor.uses(url) {
-            guard (try? Tor.route(config, to: url, lane: "preview")) != nil else { return nil }
-        }
-        config.timeoutIntervalForRequest = Tor.uses(url) ? 30 : 8
+        config.timeoutIntervalForRequest = 8
         return URLSession(configuration: config, delegate: Redirects.shared, delegateQueue: nil)
     }
 

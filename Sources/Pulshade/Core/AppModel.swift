@@ -12200,7 +12200,7 @@ extension AppModel {
     /// An admin turning "Show earlier messages to new members" on or off, in the group's signed settings.
     func setShowsHistory(_ id: Conversation.ID, _ on: Bool) {
         guard let i = index(of: id), let shared = data.conversations[i].shared, !shared.gone, !data.conversations[i].isOldFormat,
-              data.conversations[i].amAdmin else { return }
+              data.conversations[i].amAdmin, on || ChannelHistory.canTurnOff else { return }
         var next = shared.settings
         next.history = on ? nil : false
         guard next != shared.settings else { return }

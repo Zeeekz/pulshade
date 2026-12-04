@@ -174,10 +174,10 @@ struct AnonymityReport: View {
                       : "Personas use separate connections, but all from the same IP address."),
             Check(ok: true, title: "Random timing",
                   detail: "Fetches, receipts and call joins wait random moments, so the relay can't line them up."),
-            Check(ok: !security.linkPreviews || tor, title: security.linkPreviews ? "Link previews are on" : "Link previews are off",
-                  detail: !security.linkPreviews ? "Links you send don't make your device visit the website."
-                      : tor ? "Previews are fetched over a Tor circuit of their own, so the website never sees your IP address."
-                      : "With Tor off, building a preview visits the website directly."),
+            Check(ok: !security.linkPreviews || tor, title: security.linkPreviews && !tor ? "Link previews are on" : "Link previews are off",
+                  detail: tor ? "With Tor on, links you send never make your device visit the website."
+                      : !security.linkPreviews ? "Links you send don't make your device visit the website."
+                      : "Building a preview visits the website directly."),
             Check(ok: security.notificationContent == .hidden || !security.notifications,
                   title: "Notification text",
                   detail: security.notificationContent == .hidden || !security.notifications

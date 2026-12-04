@@ -179,8 +179,8 @@ word it for each region.]
   disk, linked to your mailboxes (including your public @handle's request mailbox, if you have one) while
   notifications are on. Pulshade recommends turning notifications off if you need the strongest anonymity.
 - Link previews are off by default. When you turn them on, your device fetches the page you link to (and its picture)
-  from that site, over Tor if Tor is on, otherwise directly, so the site sees that fetch. The people you send the preview
-  to never contact it.
+  from that site directly, so the site sees that fetch. With Tor on, no previews are made at all. The people you send
+  the preview to never contact it.
 - If you choose the Snowflake bridge, the app reaches the bridge through a content-delivery network's front and uses
   public STUN servers to set up the connection, and those see your IP address (Tor itself still carries your traffic).
 - A link you tap in a message opens in your browser or another app, which has its own policy.

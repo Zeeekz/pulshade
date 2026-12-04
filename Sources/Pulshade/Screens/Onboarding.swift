@@ -1107,7 +1107,7 @@ struct PrivacyChoice: View {
                 toggle("Online status", $s.onlineStatus, "Shows accepted contacts when PULSHADE is open.")
             }
             group("Links & backup") {
-                toggle("Link previews", $s.linkPreviews, "Builds a preview of a link before you send it, which visits the website (over Tor when Tor is on).")
+                toggle("Link previews", $s.linkPreviews, "Builds a preview of a link before you send it, which visits the website. Never with Tor on.")
                 toggle("Sealed backup", $s.keepBackup, "A sealed copy of your profile, contacts and groups (never messages) that only your recovery code opens.")
             }
             group("Notifications") {
