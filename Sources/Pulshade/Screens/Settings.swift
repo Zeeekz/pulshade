@@ -1123,7 +1123,7 @@ private struct MessagePrivacySettings: View {
                 SecurityToggle(title: "Ask before a friend's new device gets my messages", key: \.holdNewDevices)
             }
             LearnMore(title: "Link previews",
-                      text: "Fetched when you paste or type a link, before you send it. Over Tor, so the site never sees your IP (with Tor off, it does).")
+                      text: "Fetched when you paste or type a link, before you send it. The site sees your IP address, so previews are never made with Tor on.")
         }
     }
 }

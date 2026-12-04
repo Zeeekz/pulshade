@@ -1100,7 +1100,7 @@ the apps.
   by Apple's video code (AVFoundation) in Pulshade's paths, and this is one of the questions we ask auditors to check.
 - **Keychain items after first unlock** (section 10) when locked-phone collection is on.
 - **One operator.** The official app sends your messages and account traffic only to Pulshade's own servers. It also contacts Apple's push
-  service (while notifications are on, the default), the sites behind link previews you turn on (over Tor if Tor is on),
+  service (while notifications are on, the default), the sites behind link previews you turn on (never made with Tor on),
   and, if you pick the Snowflake bridge, its CDN front and public STUN servers; links you tap open in the browser. A modified app
   could point at other servers; the rate limits and the terms of use, not the code, hold that back.
 - **Disappearing messages** and **deleted stories** depend on the other person's app.
