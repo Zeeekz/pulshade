@@ -231,4 +231,38 @@ struct GroupDeliveryTests {
         await settle(alice, bob, cara)
         #expect(bob.conversation(id)?.shared?.kept?.contains { $0.about == mine.id } != true, "an unsent message isn't kept to be posted again")
     }
+
+    /// Typing is kept by the relay for a day, not the epoch's week, so it doesn't count against the mailbox's 20,000
+    /// envelopes all week; reactions and messages keep the epoch's life. Typing still arrives.
+    @Test func typingIsKeptADayAndReactionsTheEpochsLife() async throws {
+        let (alice, bob, cara, id) = try await group()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        bob.data.security.typingIndicators = true
+        alice.data.security.typingIndicators = true
+        let b = try #require(bob.data.conversations.firstIndex { $0.id == id })
+        bob.noteTyping(in: id)
+        let typing = try #require(bob.data.conversations[b].shared?.outbox.last)
+        #expect(typing.ephemeral && typing.days == 1)
+        bob.send("typed it", in: id)
+        let said = try #require(bob.data.conversations[b].shared?.outbox.last { !$0.ephemeral })
+        #expect(said.days == 7)
+        await until([alice, bob, cara]) { alice.conversation(id)?.messages.contains { $0.text == "typed it" } == true }
+        let message = try #require(alice.conversation(id)?.messages.last { $0.text == "typed it" })
+        alice.react("👍", to: message.id, in: id)
+        let a = try #require(alice.data.conversations.firstIndex { $0.id == id })
+        let reaction = try #require(alice.data.conversations[a].shared?.outbox.last)
+        #expect(!reaction.ephemeral && reaction.days == 7, "a reaction is kept as long as the messages")
+    }
+
+    /// Someone in more groups than one request reads (256 mailboxes) has every one of them read, in several requests,
+    /// and only the mailboxes that really were read to the end are said to be.
+    @Test func moreThan256GroupMailboxesAreAllRead() async throws {
+        let relay = RelayClient(base: try #require(URL(string: AppData.defaultRelay)), lane: "many-groups")
+        let keys = (0..<300).map { _ in Data.random(32) }
+        try await relay.depositGroup(Data("first".utf8), to: Mailbox.sendID(for: keys[0]), days: 1, wake: false, prove: true)
+        try await relay.depositGroup(Data("last".utf8), to: Mailbox.sendID(for: keys[299]), days: 1, wake: false, prove: true)
+        let answer = try await relay.fetch([Data.random(32)], groups: keys.map { ($0, 0) })
+        #expect(Set(answer.groups.map(\.receiveKey)) == [keys[0], keys[299]], "the mailbox past the 256th is read too")
+        #expect(!answer.more && answer.readToEnd == Set(keys))
+    }
 }

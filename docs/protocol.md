@@ -521,6 +521,11 @@ when every follower's app takes part (bit 6, see 7a-i below).
   every member reads it from there with a cursor ("everything after the last one I saw"). The relay keeps group mail
   sealed on disk for the epoch's life (7 days from build 16, 3 in builds 14 and 15; 1 to 7 allowed) and does not let it go when it is read, because it must not learn
   how many members there are or who has read what.
+  Typing in a group asks for a life of one day (build 25): it means nothing after a few seconds, and kept the epoch's
+  week it counted against the mailbox's 20,000 envelopes. The relay can tell those deposits from the rest by their life
+  (as it could already by their size and the wake flag); reactions and everything else people say keep the epoch's life.
+  A phone in more than 256 groups' mailboxes reads them in several requests (the relay takes 512 mailboxes a request),
+  every group's current epoch first.
 - **Member keys made for each group.** Each account's key in a group comes from its seed and the group's id, so it is
   the same on every device of the account and is linked to nothing outside the group. Members never hold each other's
   mailboxes or identity keys: only a **member card** (name, picture, group signing and agreement keys), signed by the

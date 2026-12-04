@@ -243,4 +243,41 @@ struct SharedChannelFlowTests {
         await settle(alice, bob, cara)
         #expect(bob.conversation(channel.id)?.shared?.roster?.live.isEmpty ?? true, "he never hears of the follower who came after")
     }
+
+    /// A roster the staff mailbox won't take (full for the day: rosters of a big channel are megabytes each) holds up
+    /// nothing else: the channel's posts still go. Only the newest roster waits, however many changes came meanwhile.
+    @Test func aRosterTheStaffMailboxRefusesDoesntHoldUpPosts() async throws {
+        let (alice, bob, _, bobFP, _) = try await trio()
+        defer { for m in [alice, bob] { m.lock() } }
+        let channel = alice.startConversation(kind: .channel, title: "Drops", members: [bobFP])
+        await until([alice, bob]) {
+            joined(channel.id, bob) && alice.conversation(channel.id)?.shared?.roster?.live.count == 1
+                && alice.conversation(channel.id)?.shared?.outbox.isEmpty == true
+        }
+        let staff = try #require(alice.conversation(channel.id)?.shared?.staffEpoch)
+        // Someone fills the staff mailbox for today.
+        let relay = RelayClient(base: try #require(URL(string: AppData.defaultRelay)), lane: "staff-filler")
+        // Big envelopes, then smaller ones into what is left, until not even a small one fits.
+        var full = false
+        for size in [2 * 1024 * 1024, 128 * 1024, 4 * 1024, 64] {
+            full = false
+            for _ in 0..<40 where !full {
+                do { try await relay.depositGroup(Data.random(size), to: staff.sendID, days: 1, wake: false) } catch is RelayMailboxFull { full = true }
+            }
+        }
+        #expect(full)
+        // Two changes to the roster: one post waits, the newest.
+        let i = try #require(alice.data.conversations.firstIndex { $0.id == channel.id })
+        alice.publishRoster(at: i)
+        let older = try #require(alice.data.conversations[i].shared?.outbox.last { $0.roster == true })
+        alice.publishRoster(at: i)
+        let waiting = (alice.data.conversations[i].shared?.outbox ?? []).filter { $0.roster == true }
+        #expect(waiting.count == 1 && waiting.first?.id != older.id, "only the newest roster waits")
+        // A post queued after it still goes.
+        alice.send("still goes", in: channel.id)
+        await until([alice, bob]) { bob.conversation(channel.id)?.messages.last?.text == "still goes" }
+        #expect(bob.conversation(channel.id)?.messages.last?.text == "still goes")
+        #expect(alice.conversation(channel.id)?.shared?.outbox.contains { $0.roster == true } == true, "the roster waits for its mailbox")
+        #expect(alice.groupBoxFull[staff.sendID] != nil, "and isn't tried again at every beat")
+    }
 }

@@ -690,18 +690,46 @@ struct RelayClient {
         return (http?.value(forHTTPHeaderField: "X-Pulshade-Seq")).flatMap { UInt64($0) }
     }
 
+    /// Most envelopes the relay hands over from one mailbox in one answer (`MAX_ITEMS_PER_KEY` on the relay).
+    static let itemsPerMailbox = 64
+
+    /// Most group mailboxes one request reads: the relay takes at most 512 mailboxes a request (plain and group together),
+    /// so half is left for the plain ones that go with the first.
+    static let groupsPerFetch = 256
+
     /// A fetch that also reads group mailboxes, each from just after `after`. `more` says the relay had more group mail
-    /// than fitted: ask again straight away with the new cursors.
+    /// than fitted: ask again straight away with the new cursors. More group mailboxes than fit in one request go in
+    /// several (`groupsPerFetch` each, in the order given, so put what matters most first); `readToEnd` names the group
+    /// mailboxes whose request came back with nothing more waiting, the only ones that may count as read to the end.
     func fetch(_ receiveKeys: [Data], groups: [(key: Data, after: UInt64)], wait: Int = 0) async throws
+        -> (envelopes: [RelayEnvelope], groups: [GroupMail], more: Bool, readToEnd: Set<Data>) {
+        guard !groups.isEmpty else { return (try await fetch(receiveKeys, wait: wait), [], false, []) }
+        let batches = stride(from: 0, to: groups.count, by: Self.groupsPerFetch)
+            .map { Array(groups[$0..<min($0 + Self.groupsPerFetch, groups.count)]) }
+        var envelopes: [RelayEnvelope] = []
+        var mail: [GroupMail] = []
+        var more = false
+        var readToEnd = Set<Data>()
+        for (n, batch) in batches.enumerated() {
+            // The plain keys go with the first; only a single request may wait.
+            let answer = try await fetchOnce(n == 0 ? receiveKeys : [], groups: batch, wait: batches.count == 1 ? wait : 0)
+            envelopes += answer.envelopes
+            mail += answer.groups
+            if answer.more { more = true } else { readToEnd.formUnion(batch.map(\.key)) }
+        }
+        return (envelopes, mail, more, readToEnd)
+    }
+
+    /// One request of `fetch(_:groups:wait:)`: at most `groupsPerFetch` group mailboxes.
+    private func fetchOnce(_ receiveKeys: [Data], groups: [(key: Data, after: UInt64)], wait: Int) async throws
         -> (envelopes: [RelayEnvelope], groups: [GroupMail], more: Bool) {
-        guard !groups.isEmpty else { return (try await fetch(receiveKeys, wait: wait), [], false) }
         struct Cursor: Encodable { var key: String; var after: UInt64 }
         struct Request: Encodable { var keys: [String]; var wait: Int; var groups: [Cursor] }
         struct Item: Decodable { var k: Int; var id: UInt64; var blob: String; var age: Double? }
         struct GroupItem: Decodable { var g: Int; var seq: UInt64; var blob: String; var age: Double? }
         struct Response: Decodable { var items: [Item]; var groups: [GroupItem]?; var more: Bool? }
+        precondition(groups.count <= Self.groupsPerFetch)
         // Group mailboxes take room in the same request, so only as many plain keys go with them as fit.
-        let groups = Array(groups.prefix(256))
         let keys = Array(receiveKeys.prefix(max(0, 512 - groups.count)))
         let rest = Array(receiveKeys.dropFirst(keys.count))
         let body = try JSONEncoder().encode(Request(keys: keys.map(\.hex), wait: rest.isEmpty ? wait : 0,

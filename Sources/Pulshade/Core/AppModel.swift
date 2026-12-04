@@ -2463,6 +2463,10 @@ final class AppModel {
 
     /// Shared groups whose outbox is being posted right now.
     @ObservationIgnored var groupFlushing: Set<UUID> = []
+    /// Group mailboxes (by send id) that said they were full, and until when nothing more is sent to them. Memory only.
+    @ObservationIgnored var groupBoxFull: [Data: Date] = [:]
+    /// How long a group mailbox that said it was full is left before it is tried again.
+    static var fullMailboxPause: TimeInterval = 900
     /// Group settings bigger than this go through the blob store (`SettingsRef.inlineLimit`; tests make it smaller).
     @ObservationIgnored var settingsInlineLimit = SettingsRef.inlineLimit
     /// Settings uploads and fetches running now: uploads, invites and admissions by blob id, mailbox fetches by
@@ -7940,7 +7944,7 @@ final class AppModel {
                 let started = Date()
                 // Group mailboxes are read from where each was left, alongside the lane's own.
                 let cursors = groupCursors(for: lane)
-                let (envelopes, groupMail, more) = try await client.fetch(Array(mine), groups: cursors.map { ($0.key, $0.after) }, wait: wait)
+                let (envelopes, groupMail, more, readToEnd) = try await client.fetch(Array(mine), groups: cursors.map { ($0.key, $0.after) }, wait: wait)
                 if lane.relay == nil { noteRelay(reached: true) }
                 // Whatever is handled below comes before any housekeeping that reads this.
                 for key in mine { mailboxChecked[key] = started }
@@ -7955,8 +7959,12 @@ final class AppModel {
                     lastMailReceived = Date()
                     save()
                 }
-                // Read to the end: the posts this device made that haven't come back by now can be posted again.
-                if !more, identity?.fingerprint == owner { noteGroupsFetched(cursors, at: started) }
+                // Read to the end: the posts this device made that haven't come back by now can be posted again. Only the
+                // mailboxes that really were (with hundreds, they go in several requests, and one may have had more).
+                if identity?.fingerprint == owner {
+                    let finished = cursors.filter { readToEnd.contains($0.key) }
+                    if !finished.isEmpty { noteGroupsFetched(finished, at: started) }
+                }
                 // More group mail than fitted: straight back for the rest.
                 if more, envelopes.isEmpty { if wait > 0 { return true } else { continue } }
                 guard identity?.fingerprint == owner, !envelopes.isEmpty else { return waited }
@@ -12551,7 +12559,7 @@ extension AppModel {
     }
 
     /// Posts the roster, sealed to this channel's staff, in the current epoch's mailbox. Only staff can open it.
-    private func publishRoster(at i: Int) {
+    func publishRoster(at i: Int) {
         guard let shared = data.conversations[i].shared, shared.settings.kind == .channel, let body = shared.roster,
               let keys = memberKeys(data.conversations[i].persona, group: data.conversations[i].wireID),
               shared.settings.isAdmin(keys.publicKey), let epoch = shared.current, shared.staffEpoch != nil else { return }
@@ -13067,9 +13075,21 @@ extension AppModel {
         if payload.isEphemeral { shared.outbox.removeAll { $0.ephemeral } }
         var about = message
         if about == nil, case let .clipBlob(id, _) = payload { about = id }
-        shared.outbox.append(GroupOutgoing(sendID: epoch.sendID, days: epoch.days, blob: blob, message: message,
+        // Typing means nothing after a few seconds (readers ignore it after 20), so the relay keeps it a day, not the
+        // epoch's life: kept a week it counted against the mailbox's 20,000 envelopes all week. Reactions and everything
+        // else people say keep the epoch's life.
+        let days = payload.isEphemeral ? min(GroupOutgoing.signalDays, epoch.days) : epoch.days
+        // A roster holds the whole follower list (a couple of megabytes in a big channel), and the staff mailbox takes only
+        // so much a day: a newer one replaces any older one still waiting, so they never pile up.
+        var roster = false
+        if case .groupRoster = payload {
+            roster = true
+            shared.outbox.removeAll { $0.roster == true && $0.keeps == nil && $0.sendID == epoch.sendID }
+        }
+        shared.outbox.append(GroupOutgoing(sendID: epoch.sendID, days: days, blob: blob, message: message,
                                            wake: replay ? false : payload.wakes, ephemeral: payload.isEphemeral, epoch: epoch.number, about: about,
-                                           catchUp: replay ? nil : payload.isChat && !payload.isEphemeral, replay: replay ? true : nil))
+                                           catchUp: replay ? nil : payload.isChat && !payload.isEphemeral, replay: replay ? true : nil,
+                                           roster: roster ? true : nil))
         data.conversations[i].shared = shared
         kick()
     }
@@ -13090,7 +13110,10 @@ extension AppModel {
                 groupFlushing.remove(id)
                 sendLanes.note(lane.name, busy: -1)
             }
-            while let next = index(of: id).flatMap({ nextGroupPost(at: $0) }) {
+            // A mailbox that refused a post (full for today, say) holds up only what goes to it: posts to the group's other
+            // mailboxes (a channel's staff mailbox and its own) still go, each mailbox's in order.
+            var stuck = Set<Data>()
+            while let next = index(of: id).flatMap({ nextGroupPost(at: $0, skipping: stuck) }) {
                 // Typing that waited too long means nothing now.
                 if next.ephemeral, Date().timeIntervalSince(next.queued) > 10 {
                     if let i = index(of: id) { data.conversations[i].shared?.outbox.removeAll { $0.id == next.id } }
@@ -13110,6 +13133,11 @@ extension AppModel {
                     if let i = index(of: id) { data.conversations[i].shared?.postedTo.insert(next.sendID.hex) }
                 } catch is RelayTooLarge {
                     // Never going to fit: drop it rather than hold up everything behind it.
+                } catch is RelayMailboxFull {
+                    // That mailbox is full for now; it is tried again later (not at every beat: a roster is megabytes).
+                    groupBoxFull[next.sendID] = Date().addingTimeInterval(Self.fullMailboxPause)
+                    stuck.insert(next.sendID)
+                    continue
                 } catch {
                     break
                 }
@@ -13166,22 +13194,28 @@ extension AppModel {
         }
     }
 
-    /// Group mailboxes a lane reads, with where each was read up to.
+    /// Group mailboxes a lane reads, with where each was read up to. Every group's current epoch comes first, then the
+    /// staff mailboxes, then older epochs: the relay hands mail over in this order until an answer is full, and with
+    /// hundreds of mailboxes they go in several requests (`RelayClient.groupsPerFetch`).
     func groupCursors(for lane: Lane) -> [(key: Data, after: UInt64, convo: UUID, epoch: Int)] {
         guard lane.relay == nil else { return [] }
         let count = liveGroups.count
-        var out: [(key: Data, after: UInt64, convo: UUID, epoch: Int)] = []
+        var current: [(key: Data, after: UInt64, convo: UUID, epoch: Int)] = []
+        var staffBoxes: [(key: Data, after: UInt64, convo: UUID, epoch: Int)] = []
+        var older: [(key: Data, after: UInt64, convo: UUID, epoch: Int)] = []
         for convo in data.conversations {
             guard let shared = convo.shared, !shared.gone, groupLane(convo, among: count) == lane.name else { continue }
-            for epoch in shared.readable {
-                out.append((epoch.receiveKey, shared.cursors[String(epoch.number)] ?? 0, convo.id, epoch.number))
+            let readable = shared.readable
+            for (n, epoch) in readable.enumerated() {
+                let cursor = (epoch.receiveKey, shared.cursors[String(epoch.number)] ?? 0, convo.id, epoch.number)
+                if n == readable.count - 1 { current.append(cursor) } else { older.append(cursor) }
             }
             // A channel's staff also read their own mailbox, where the follower roster is.
             if let staff = shared.staffEpoch, let me = memberKeys(convo.persona, group: convo.wireID), shared.settings.isAdmin(me.publicKey) {
-                out.append((staff.receiveKey, shared.cursors["0"] ?? 0, convo.id, 0))
+                staffBoxes.append((staff.receiveKey, shared.cursors["0"] ?? 0, convo.id, 0))
             }
         }
-        return out
+        return current + staffBoxes + older
     }
 
     // MARK: Posts that must not get lost
@@ -15707,16 +15741,25 @@ extension AppModel {
 
     /// The next post of a group's outbox that may go: one waiting for its settings upload doesn't, and nor do settings
     /// after it, so versions reach the mailbox in the order they were made. Everything else goes as before.
-    fileprivate func nextGroupPost(at i: Int) -> GroupOutgoing? {
+    /// The next post in a group's outbox that may go now. Posts to a mailbox in `stuck` (it refused one this time), or one
+    /// that said it was full a short while ago (`groupBoxFull`), wait, and so does everything after them to the same
+    /// mailbox; settings never go before earlier settings that wait.
+    fileprivate func nextGroupPost(at i: Int, skipping stuck: Set<Data> = []) -> GroupOutgoing? {
         guard let shared = data.conversations[i].shared else { return nil }
         let uploads = shared.settingsUploads ?? []
         // A post naming an upload no longer listed (given up) never goes.
         let orphans = Set(shared.outbox.filter { post in post.waits.map { w in !uploads.contains { $0.ref.id == w } } ?? false }.map(\.id))
         if !orphans.isEmpty { data.conversations[i].shared?.outbox.removeAll { orphans.contains($0.id) } }
+        let now = Date()
+        groupBoxFull = groupBoxFull.filter { $0.value > now }
         var held = false
         for post in shared.outbox where !orphans.contains(post.id) {
             if let w = post.waits, uploads.first(where: { $0.ref.id == w })?.done != true {
                 held = true
+                continue
+            }
+            if stuck.contains(post.sendID) || groupBoxFull[post.sendID] != nil {
+                if post.settings == true { held = true }
                 continue
             }
             if held, post.settings == true { continue }
