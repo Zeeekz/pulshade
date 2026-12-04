@@ -1471,7 +1471,8 @@ private struct StorageSettings: View {
 
 private struct NetworkSettings: View {
     @Environment(AppModel.self) private var model
-    @State private var confirmTorOff = false
+    /// Set while the trade-offs of switching to Tor (true) or to Fast (false) are on screen.
+    @State private var changingTor: Bool?
     @State private var bridges = Bridges.current
     @State private var editingBridges = false
     /// Set when a change of bridges only applies from the next start.
@@ -1534,9 +1535,9 @@ private struct NetworkSettings: View {
                 SettingRow("Connect over Tor") {
                     Toggle("Connect over Tor", isOn: Binding(get: { torLocked || model.data.security.tor },
                                              set: { v in
-                                                 // Switching it off asks first: it's a step down that can't be undone for what the relay sees.
-                                                 if !v && model.data.security.tor { confirmTorOff = true; return }
-                                                 withAnimation(.snappy) { model.updateSecurity { $0.tor = v } }
+                                                 // Either way asks first, with the trade-offs and a tick: Fast can't
+                                                 // be undone for what the relay sees, and Tor gives things up too.
+                                                 if v != model.data.security.tor { changingTor = v }
                                              }))
                         .toggleStyle(GlowToggleStyle())
                         .disabled(torLocked)
@@ -1574,25 +1575,21 @@ private struct NetworkSettings: View {
                 bridgesPending = !Bridges.choose(.custom, custom: lines)
             }
         }
-        .alert("Turn off Tor?", isPresented: $confirmTorOff) {
-            Button("Turn off Tor", role: .destructive) { withAnimation(.snappy) { model.updateSecurity { $0.tor = false } } }
-            Button("Keep Tor on", role: .cancel) {}
-        } message: {
-            Text(branded: torOffWarning)
+        .sheet(isPresented: Binding(get: { changingTor != nil }, set: { if !$0 { changingTor = nil } })) {
+            if let toTor = changingTor {
+                ConnectionChangeSheet(toTor: toTor, torHistory: toTor ? nil : torHistory) {
+                    withAnimation(.snappy) { model.updateSecurity { $0.tor = toTor } }
+                }
+            }
         }
     }
 
-    private var torOffWarning: String {
+    /// Said before leaving Tor: how long only Tor has reached the server, and that this can't be taken back.
+    private var torHistory: String {
         let security = model.data.security
         let since = security.torFromStart ? "Since you created your account, PULSHADE has"
             : security.torSince.map { "Since \($0.formatted(date: .long, time: .omitted)), PULSHADE has" } ?? "PULSHADE has"
-        return "Faster, but less private:\n\n"
-            + "• The server sees your IP address and roughly where you are, and can tie your personas together by it.\n"
-            + "• Your internet provider sees you use PULSHADE.\n"
-            + "• People you talk to never see your address, either way.\n\n"
-            + "A VPN hides both, but the VPN company then sees them instead.\n\n"
-            + since + " only reached the server over Tor. Once the server sees your address, that can't be undone. "
-            + "Messages stay end-to-end encrypted either way."
+        return since + " only reached the server over Tor. Once the server sees your address, that can't be undone."
     }
 
     private var bridgesFooter: String {

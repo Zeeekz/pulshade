@@ -55,31 +55,39 @@ struct WelcomeView: View {
 }
 
 /// The first thing a fresh install asks, before it connects to anything: through Tor, or straight to the server. Tor is
-/// chosen already; Fast is there for anyone who wants it, with what it gives away said plainly.
+/// chosen already; Fast is there for anyone who wants it. What each gives and gives up is listed under the choice, and
+/// Continue waits until the person ticks that they understand it (a new choice needs a new tick).
 struct ConnectionChoice: View {
     var chosen: (_ tor: Bool) -> Void
     @State private var tor = true
+    @State private var agreed = false
 
     var body: some View {
         OnboardingPage(title: "How should PULSHADE connect?",
                        subtitle: "Tor is set for you. You can change it later in Settings.", back: nil) {
             VStack(spacing: 14) {
                 option(symbol: "lock.shield.fill", title: "Private, through Tor (recommended)",
-                       detail: "The server never sees your IP address. Slower: messages can arrive late on some networks.",
-                       tor: true)
+                       detail: "The server never sees your IP address. Slower.", tor: true)
                 option(symbol: "bolt.fill", title: "Fast",
-                       detail: "Quicker, but the server sees your IP address and roughly where you are, and your network can see you use PULSHADE. Nobody sees what you say.",
-                       tor: false)
+                       detail: "Quicker, but the server sees your IP address.", tor: false)
+                ConnectionTradeOffs(tor: tor)
+                AgreeBox(text: tor ? "I understand Tor's trade-offs" : "I understand what Fast gives away", agreed: $agreed)
             }
         } actions: {
             Button("Continue") { chosen(tor) }
                 .buttonStyle(PrimaryButtonStyle())
+                .disabled(!agreed)
         }
     }
 
     private func option(symbol: String, title: String, detail: String, tor value: Bool) -> some View {
         let selected = tor == value
-        return Button { withAnimation(.snappy(duration: 0.2)) { tor = value } } label: {
+        return Button {
+            withAnimation(.snappy(duration: 0.2)) {
+                if tor != value { agreed = false }
+                tor = value
+            }
+        } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline) {
                     Label(title, systemImage: symbol)
@@ -105,6 +113,121 @@ struct ConnectionChoice: View {
         .accessibilityLabel(title)
         .accessibilityHint(detail)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// What a connection gives and gives up, said the same way at the start and in Settings.
+enum ConnectionTerms {
+    static func gains(tor: Bool) -> [String] {
+        tor ? ["The server never sees your IP address or roughly where you are, and can't tie your personas together by it.",
+               "Your internet provider sees Tor, not PULSHADE."]
+            : ["Messages, photos and videos send and arrive quicker.",
+               "Friends get their second tick while your phone is locked.",
+               "Link previews, if you turn them on."]
+    }
+
+    static func costs(tor: Bool) -> [String] {
+        tor ? ["Slower: messages can arrive late, and some networks block Tor (Bridges in Settings can help).",
+               "Friends only get their second tick once you open PULSHADE, not while your phone is locked.",
+               "No link previews."]
+            : ["The server sees your IP address and roughly where you are, and can tie your personas together by it.",
+               "Your internet provider sees you use PULSHADE.",
+               "A VPN hides both, but the VPN company sees them instead."]
+    }
+
+    static let either = "Either way, messages are end-to-end encrypted and the people you talk to never see your address."
+}
+
+/// The trade-offs of one connection: what you get, what you give up, and what holds either way.
+struct ConnectionTradeOffs: View {
+    var tor: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            section(tor ? "With Tor you get" : "With Fast you get", ConnectionTerms.gains(tor: tor), symbol: "plus.circle.fill", tint: .green)
+            section("You give up", ConnectionTerms.costs(tor: tor), symbol: "minus.circle.fill", tint: .orange)
+            Text(branded: ConnectionTerms.either)
+                .font(.system(size: 13)).foregroundStyle(Ink.faint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Ink.raised, in: .rect(cornerRadius: 14))
+        .animation(.snappy(duration: 0.2), value: tor)
+    }
+
+    private func section(_ title: String, _ lines: [String], symbol: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.dim)
+            ForEach(lines, id: \.self) { line in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(tint)
+                    Text(branded: line)
+                        .font(.system(size: 14)).foregroundStyle(Ink.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+/// A tick box the person must tick before going on.
+struct AgreeBox: View {
+    var text: String
+    @Binding var agreed: Bool
+
+    var body: some View {
+        Button { withAnimation(.snappy(duration: 0.15)) { agreed.toggle() } } label: {
+            HStack(spacing: 10) {
+                Image(systemName: agreed ? "checkmark.square.fill" : "square")
+                    .font(.system(size: 20))
+                    .foregroundStyle(agreed ? Ink.text : Ink.dim)
+                Text(text).font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.text)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(text)
+        .accessibilityAddTraits(agreed ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// Switching between Tor and Fast in Settings: the same trade-offs as at the start, a tick, then the switch.
+struct ConnectionChangeSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    /// True when switching Tor on.
+    var toTor: Bool
+    /// Leaving Tor: since when only Tor reached the server, said before it can't be taken back.
+    var torHistory: String?
+    var confirm: () -> Void
+    @State private var agreed = false
+
+    var body: some View {
+        SheetBody(width: 440) {
+            VStack(alignment: .leading, spacing: 18) {
+                SheetHeader(symbol: toTor ? "lock.shield.fill" : "bolt.fill", title: toTor ? "Connect over Tor?" : "Switch to Fast?")
+                ConnectionTradeOffs(tor: toTor)
+                if !toTor, let torHistory {
+                    Text(branded: torHistory)
+                        .font(.system(size: 14)).foregroundStyle(Ink.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                AgreeBox(text: toTor ? "I understand Tor's trade-offs" : "I understand what Fast gives away", agreed: $agreed)
+                Button(toTor ? "Connect over Tor" : "Switch to Fast") {
+                    confirm()
+                    dismiss()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(!agreed)
+                Button(toTor ? "Not now" : "Keep Tor on") { dismiss() }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .presentationDetents([.large])
     }
 }
 
