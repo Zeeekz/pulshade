@@ -202,38 +202,90 @@ private struct MenuRow: View {
     }
 }
 
-/// A rounded block of rows.
+/// A rounded block of rows. What it does isn't spelled out under it: an "i" by its title opens the explanation, so the
+/// page stays short and anyone who wants the detail is one tap from it.
 struct SettingsGroup<Content: View>: View {
     var title: String?
     var footer: String?
+    /// A live status line that stays under the group (how the connection is doing), unlike the explanation.
+    var note: String?
     @ViewBuilder var content: Content
 
-    init(_ title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String? = nil, footer: String? = nil, note: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
         self.footer = footer
+        self.note = note
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if let title {
-                Text(title.uppercased())
-                    .font(.system(size: 11, weight: .medium))
-                    .tracking(0.4)
-                    .foregroundStyle(Ink.faint)
-                    .padding(.leading, 14)
+            if title != nil || footer != nil {
+                HStack(spacing: 6) {
+                    if let title {
+                        Text(title.uppercased())
+                            .font(.system(size: 11, weight: .medium))
+                            .tracking(0.4)
+                            .foregroundStyle(Ink.faint)
+                    }
+                    if let footer { InfoButton(title: title ?? "About this", text: footer) }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 14)
             }
             VStack(spacing: 0) { content }
                 .background(Ink.surface, in: .rect(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
-            if let footer {
-                Text(branded: footer)
+            if let note {
+                Text(branded: note)
                     .font(.system(size: 12))
                     .foregroundStyle(Ink.faint)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
             }
         }
+    }
+}
+
+/// A small "i" that opens a setting's explanation in a sheet.
+struct InfoButton: View {
+    var title: String
+    var text: String
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            Image(systemName: "info.circle")
+                .font(.system(size: 13))
+                .foregroundStyle(Ink.dim)
+                .frame(width: 28, height: 28)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -8)
+        .accessibilityLabel("About \(title)")
+        .sheet(isPresented: $open) { InfoSheet(title: title, text: text) }
+    }
+}
+
+/// The explanation an "i" opens.
+struct InfoSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var title: String
+    var text: String
+
+    var body: some View {
+        SheetBody(width: 420) {
+            VStack(alignment: .leading, spacing: 16) {
+                SheetHeader(symbol: "info.circle.fill", title: title)
+                Text(branded: text)
+                    .font(.system(size: 15)).foregroundStyle(Ink.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Done") { dismiss() }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -246,11 +298,14 @@ struct RowDivider: View {
 struct SettingRow<Trailing: View>: View {
     var title: String
     var symbol: String?
+    /// What the row does, behind an "i" beside its title.
+    var info: String?
     @ViewBuilder var trailing: Trailing
 
-    init(_ title: String, symbol: String? = nil, @ViewBuilder trailing: () -> Trailing) {
+    init(_ title: String, symbol: String? = nil, info: String? = nil, @ViewBuilder trailing: () -> Trailing) {
         self.title = title
         self.symbol = symbol
+        self.info = info
         self.trailing = trailing()
     }
 
@@ -260,6 +315,7 @@ struct SettingRow<Trailing: View>: View {
                 Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(Ink.dim).frame(width: 24)
             }
             Text(title).font(.system(size: 15)).foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.85)
+            if let info { InfoButton(title: title, text: info).padding(.leading, -8) }
             Spacer(minLength: 8)
             trailing
         }
@@ -305,18 +361,12 @@ private struct LockedDeliveryRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            SettingRow(LockedDeliveryWarning.title) {
-                Toggle(LockedDeliveryWarning.title, isOn: Binding(
-                    get: { model.data.security.lockedDeliveryChosen && !model.data.security.tor },
-                    set: { v in withAnimation(.snappy) { model.updateSecurity { $0.lockedDeliveryChosen = v } } }))
-                    .toggleStyle(GlowToggleStyle())
-                    .disabled(model.data.security.tor)
-            }
-            Text(LockedDeliveryWarning.short)
-                .font(.system(size: 12)).foregroundStyle(Ink.faint)
-                .padding(.horizontal, 14).padding(.bottom, 8)
-                .fixedSize(horizontal: false, vertical: true)
+        SettingRow(LockedDeliveryWarning.title, info: LockedDeliveryWarning.short) {
+            Toggle(LockedDeliveryWarning.title, isOn: Binding(
+                get: { model.data.security.lockedDeliveryChosen && !model.data.security.tor },
+                set: { v in withAnimation(.snappy) { model.updateSecurity { $0.lockedDeliveryChosen = v } } }))
+                .toggleStyle(GlowToggleStyle())
+                .disabled(model.data.security.tor)
         }
     }
 }
@@ -396,34 +446,26 @@ private struct MenuChoiceRow<Value: Hashable>: View {
     }
 }
 
-/// Long explanations stay out of the way: a small line that opens the full text when tapped.
+/// Long explanations stay out of the way: a small line that opens the full text in a sheet, like the "i" by a group.
 private struct LearnMore: View {
     var title = "How this works"
     var text: String
     @State private var open = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button { withAnimation(.snappy) { open.toggle() } } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "info.circle").font(.system(size: 12))
-                    Text(title).font(.system(size: 12, weight: .medium))
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).rotationEffect(.degrees(open ? 90 : 0))
-                }
-                .foregroundStyle(Ink.dim)
-                .contentShape(.rect)
+        Button { open = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "info.circle").font(.system(size: 12))
+                Text(title).font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(.plain)
-            if open {
-                Text(branded: text)
-                    .font(.system(size: 12)).foregroundStyle(Ink.faint)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .transition(.opacity)
-            }
+            .foregroundStyle(Ink.dim)
+            .contentShape(.rect)
         }
+        .buttonStyle(.plain)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.top, -14)
+        .sheet(isPresented: $open) { InfoSheet(title: title, text: text) }
     }
 }
 
@@ -1119,8 +1161,8 @@ private struct MessagePrivacySettings: View {
             SettingsGroup("Forwarding", footer: "Off, people can't forward or copy what you send from now on. Nothing can stop a screenshot.") {
                 SecurityToggle(title: "Let people forward my messages", key: \.allowForwarding)
             }
-            SettingsGroup("New devices", footer: "On, a friend's new phone gets nothing, and nothing from it is shown, until you allow it in your chat with them.") {
-                SecurityToggle(title: "Ask before a friend's new device gets my messages", key: \.holdNewDevices)
+            SettingsGroup("New devices", footer: "When a friend's account turns up on a new phone (a new iPhone, a reinstall, or logging back in after Detach).\n\nOff (the default): you see a note in your chat with them, and messages carry on to the new phone at once.\n\nOn: the new phone gets nothing you send, and nothing it sends is shown, until you tap Allow in your chat with them. If someone stole your friend's recovery code and logged in as them, this gives you the chance to check with your friend first.") {
+                SecurityToggle(title: "Approve friends' new devices", key: \.holdNewDevices)
             }
             LearnMore(title: "Link previews",
                       text: "Fetched when you paste or type a link, before you send it. The site sees your IP address, so previews are never made with Tor on.")
@@ -1486,7 +1528,7 @@ private struct NetworkSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Network") {
-            SettingsGroup("Connection", footer: connectionFooter) {
+            SettingsGroup("Connection", note: connectionFooter) {
                 SettingRow("Status") { LinkBadge() }
                 RowDivider()
                 SettingRow("Route") { Text(routeText).font(.system(size: 14)).foregroundStyle(Ink.dim) }
