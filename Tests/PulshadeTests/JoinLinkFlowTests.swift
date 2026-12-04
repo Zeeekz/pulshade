@@ -390,6 +390,21 @@ struct JoinLinkFlowTests {
         #expect(alice.conversation(group.id)?.shared?.settings.isMember(lateOpen) == false)
     }
 
+    /// A request dated more than a few minutes ahead is dropped: dated a day on, it would stay "fresh" (let in on its own
+    /// through an open link) for a day longer than the requests dealt with are remembered. One a little ahead (a phone
+    /// whose clock is fast) is taken.
+    @Test func aRequestDatedAheadIsDropped() async throws {
+        let (alice, bob, dana, group) = try await group()
+        defer { for m in [alice, bob, dana] { m.lock() } }
+        let link = try #require(alice.makeJoinLink(in: group.id, label: "", approval: true))
+        await until([alice, bob]) { bob.joinLinks(group.id)?.link(link.id) != nil }
+        try await ask(through: link, in: group.id, sealedAgo: -3600, name: "An hour ahead")
+        try await ask(through: link, in: group.id, sealedAgo: -120, name: "Fast clock")
+        await until([alice]) { !alice.heldJoins(group.id).isEmpty }
+        for _ in 0..<3 { alice.tendJoinLinks(force: true); try? await Task.sleep(for: .milliseconds(400)) }
+        #expect(alice.heldJoins(group.id).map(\.request.card.name) == ["Fast clock"])
+    }
+
     /// More requests than the relay hands over from one mailbox at a time (64) are all seen, by every admin: past that the
     /// admin's phone moves them to the link's held box. "Decline all" by one admin clears them for the other too.
     @Test func moreThan64RequestsAreAllSeenAndCanBeDeclinedAtOnce() async throws {

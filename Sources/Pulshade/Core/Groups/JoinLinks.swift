@@ -378,13 +378,16 @@ struct HeldJoin: Codable, Equatable, Identifiable {
     /// the requests already dealt with are remembered only so far back (`handledJoins`), so an old one sent again (by the
     /// relay, say) must not put someone back on its own.
     static let freshFor: TimeInterval = 86_400
+    /// How far ahead of this phone's clock a request may say it was sealed (the asker's clock may be a little fast).
+    static let clockSkew: TimeInterval = 600
 }
 
 /// A link's held box: a group mailbox (kept by the relay for a week and read from any point, with no limit of 64 at a
 /// time as a link's own mailbox has) where an admin's phone moves requests waiting for a yes once the link's mailbox has
-/// more than one fetch shows. Its key comes from the link's mailbox key, which only admins hold. The requests go in as they
-/// came (sealed to the link's request key); an admin who decides one there posts a note naming it (`decided`), sealed with
-/// a key from the same place, so the other admins' phones drop it too.
+/// more than one fetch shows. Its key comes from the link's mailbox key, which only admins hold. The requests go in sealed
+/// once more with a key from the same place (`sealRequest`), so the relay can't match what goes in to what was in the
+/// link's mailbox (and so count the requests waiting); an admin who decides one there posts a note naming it (`decided`),
+/// sealed with a key from the same place, so the other admins' phones drop it too.
 enum JoinHeldBox {
     static func receiveKey(_ secrets: LinkSecrets) -> Data { derive(secrets.mailbox, "held.box") }
     static func sendID(_ secrets: LinkSecrets) -> Data { Mailbox.sendID(for: receiveKey(secrets)) }
@@ -392,6 +395,33 @@ enum JoinHeldBox {
     static let days = 7
     /// The most requests one note names.
     static let maxPerNote = 200
+
+    /// A request (as it came, sealed to the link's request key) sealed again for the held box, padded to the next
+    /// kilobyte: other bytes than the ones in the link's mailbox.
+    static func sealRequest(_ request: Data, _ secrets: LinkSecrets) -> Data? {
+        guard request.count <= JoinSeal.maxSize else { return nil }
+        var plain = Data("pulshade.held.request.v1".utf8)
+        plain.append(request)
+        let size = (plain.count / 1024 + 1) * 1024
+        var padded = Data()
+        withUnsafeBytes(of: UInt32(plain.count).bigEndian) { padded.append(contentsOf: $0) }
+        padded.append(plain)
+        padded.append(Data(count: size - plain.count))
+        return try? ChaChaPoly.seal(padded, using: SymmetricKey(data: derive(secrets.mailbox, "held.request"))).combined
+    }
+
+    /// The request a held-box copy carries (as it came to the link's mailbox), or nil if it isn't one.
+    static func openRequest(_ blob: Data, _ secrets: LinkSecrets) -> Data? {
+        guard blob.count <= JoinSeal.maxSize + 2 * 1024, let box = try? ChaChaPoly.SealedBox(combined: blob),
+              let padded = try? ChaChaPoly.open(box, using: SymmetricKey(data: derive(secrets.mailbox, "held.request"))),
+              padded.count >= 4 else { return nil }
+        let length = Int(padded.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
+        let label = Data("pulshade.held.request.v1".utf8)
+        guard length <= padded.count - 4 else { return nil }
+        let plain = padded.dropFirst(4).prefix(length)
+        guard plain.starts(with: label) else { return nil }
+        return Data(plain.dropFirst(label.count))
+    }
 
     /// A note that these requests (by `HeldJoin.digest`) were decided, padded to the next kilobyte.
     static func decided(_ digests: [Data], _ secrets: LinkSecrets) -> Data? {

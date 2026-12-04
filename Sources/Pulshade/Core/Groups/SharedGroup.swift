@@ -70,10 +70,6 @@ struct GroupOutgoing: Codable, Equatable {
     /// Carries a channel's follower roster (to the staff mailbox): only the newest one waiting goes, since each holds the
     /// whole list and an older one is worth nothing once a newer one is queued.
     var roster: Bool?
-
-    /// How long the relay keeps typing (`Payload.isEphemeral`), in days: the least it takes (`x-pulshade-days`), which
-    /// every relay has understood since group mailboxes began, so it needs nothing new of the relay.
-    static let signalDays = 1
 }
 
 /// A post this device made, kept (sealed, as posted) until it has read it back from the mailbox, which shows the relay

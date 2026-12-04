@@ -63,7 +63,10 @@ extension AppModel {
         if !ours, number != 0, outer.isDirect, !shared.settings.isMember(outer.sender), outer.inner.count <= GroupSeal.maxPadded,
            case let .groupSettingsChain(group, versions)? = try? Payload.fromWire(outer.inner) {
             data.conversations[i].shared = shared
-            if group == gid { adoptChain(versions, at: i) }
+            if group == gid {
+                noteSettingsChainSeen(versions, at: i)
+                adoptChain(versions, at: i)
+            }
             return
         }
         // The staff mailbox carries rosters and nothing else, and rosters are read nowhere else.
@@ -159,7 +162,9 @@ extension AppModel {
             guard !ours, group == gid else { return }
             answerSettingsWanted(since: since, from: outer.sender, inEpoch: number, at: i)
         case let .groupSettingsChain(group, versions):
-            guard !ours, group == gid else { return }
+            guard group == gid else { return }
+            noteSettingsChainSeen(versions, at: i)
+            guard !ours else { return }
             adoptChain(versions, at: i)
         case let .groupSettingsRef(ref):
             queueSettingsFetch(ref, signer: outer.sender, at: i)
@@ -372,6 +377,8 @@ extension AppModel {
             guard held.accepts(next) || held.acceptsJump(next) else {
                 // Further on than the next, or built on a version this device doesn't hold: it missed some. Asked for.
                 if held.isMember(next.signer) || shared.previous?.isMember(next.signer) == true || next.signer == held.owner {
+                    // Kept to try again once the ones before it come (`adoptChain`), as if it came then.
+                    noteSettingsAhead(next, at: i)
                     askForSettings(since: next.version == held.version + 1 ? held.version - 1 : held.version, at: i)
                 }
                 return

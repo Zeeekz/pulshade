@@ -410,10 +410,12 @@ extension AppModel {
                 self.data.conversations[i].shared?.held?.removeAll { $0.request.link == link.id && $0.digest.map(decided.contains) == true }
             }
             for mail in boxMail {
-                guard let (link, secrets) = byBox[mail.receiveKey] else { continue }
-                let digest = Data(SHA256.hash(data: mail.blob).prefix(16))
+                // Each request is sealed again for the held box (`JoinHeldBox.sealRequest`); it is judged, and known, by
+                // the request inside, the same bytes as came to the link's mailbox.
+                guard let (link, secrets) = byBox[mail.receiveKey], let request = JoinHeldBox.openRequest(mail.blob, secrets) else { continue }
+                let digest = Data(SHA256.hash(data: request).prefix(16))
                 boxed[link.id, default: []].insert(digest)
-                let envelope = RelayEnvelope(receiveKey: mail.receiveKey, id: mail.seq, blob: mail.blob, deposited: mail.deposited)
+                let envelope = RelayEnvelope(receiveKey: mail.receiveKey, id: mail.seq, blob: request, deposited: mail.deposited)
                 switch self.readRequest(envelope, link: link, secrets: secrets, group: group, boxed: true) {
                 case .done, .wait: break
                 case let .held(id): seen[link.id, default: []].insert(id)
@@ -443,13 +445,14 @@ extension AppModel {
                 done += admitting.map(\.2)
             }
             // A link's mailbox that gave a full answer may hold more than it showed: the requests waiting for a yes move to
-            // its held box (the same sealed bytes), and come off the mailbox once they're there, so the next look shows
-            // the ones after them. (Apps from before build 25 read only the link's mailbox, so an admin on one sees only
-            // the requests that never had to move.)
+            // its held box (sealed again, so the relay can't match the two), and come off the mailbox once they're there, so
+            // the next look shows the ones after them. (Apps from before build 25 read only the link's mailbox, so an admin
+            // on one sees only the requests that never had to move.)
             let full = Set(perMailbox.filter { $0.value >= RelayClient.itemsPerMailbox }.map(\.key))
             for (envelope, secrets) in toBox where full.contains(envelope.receiveKey) {
+                guard let copy = JoinHeldBox.sealRequest(envelope.blob, secrets) else { continue }
                 do {
-                    try await client.depositGroup(envelope.blob, to: JoinHeldBox.sendID(secrets), days: JoinHeldBox.days, wake: false,
+                    try await client.depositGroup(copy, to: JoinHeldBox.sendID(secrets), days: JoinHeldBox.days, wake: false,
                                                   prove: !self.joinBoxesStarted.contains(JoinHeldBox.sendID(secrets)))
                     self.joinBoxesStarted.insert(JoinHeldBox.sendID(secrets))
                     done.append(envelope)
@@ -521,12 +524,13 @@ extension AppModel {
         } else {
             // A request is taken until it is a week old (`HeldJoin.maxAge`): one that waited on the relay, or went late
             // from an asker's phone that was offline, still reaches the admins. One a day old or more is never let in on
-            // its own (`HeldJoin.freshFor`).
+            // its own (`HeldJoin.freshFor`). One dated more than a few minutes ahead (clocks differ a little) is dropped: dated
+            // later, it would stay "fresh" for longer than the requests dealt with are remembered.
             guard let requestKey = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secrets.requestKey),
                   let opened = JoinSeal.open(envelope.blob, with: requestKey), case let .request(found) = opened.mail,
                   found.group == gid, found.link == link.id, found.wellFormed,
                   opened.signer == found.card.signingKey, opened.agreement == found.card.agreementKey,
-                  found.card.verified(group: gid), opened.at.timeIntervalSinceNow < 86_400,
+                  found.card.verified(group: gid), opened.at.timeIntervalSince(max(Date(), RelayClock.now)) < HeldJoin.clockSkew,
                   -opened.at.timeIntervalSinceNow < HeldJoin.maxAge else { return .done }
             (request, sealedAt) = (found, opened.at)
             if joinOpened.count >= 500, let oldest = joinOpened.keys.first { joinOpened[oldest] = nil }

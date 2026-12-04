@@ -29,6 +29,8 @@ struct SharedGroupFlowTests {
     /// Alice knows Bob and Cara; they don't know each other.
     private func trio() async throws -> (AppModel, AppModel, AppModel, String, String) {
         let alice = try await makeUser("Alice"), bob = try await makeUser("Bob"), cara = try await makeUser("Cara")
+        // The next in line answers an ask for missed settings in seconds, not minutes, when the first is off.
+        for m in [alice, bob, cara] { m.settingsAnswerStepIn = 2 }
         _ = try #require(bob.addContact(code: alice.makeInviteCode(), nickname: ""))
         _ = try #require(cara.addContact(code: alice.makeInviteCode(), nickname: ""))
         await settle(alice, bob, cara)
@@ -985,7 +987,8 @@ struct SharedGroupFlowTests {
 
     /// A member away longer than the relay keeps mail asks the admin who added them for the key. The newest settings were
     /// signed by an admin, not the owner, so on their own they couldn't be taken (more than one on from what the member
-    /// holds); the answer carries the versions before, and the member comes back through them.
+    /// holds); the answer carries the versions before, and the member takes the next one from those (anything further
+    /// handed over is taken only if the owner signed it), with the invite's key, and reads the rest in that epoch.
     @Test func aMemberAwayAWeekComesBackThroughTheVersionsBefore() async throws {
         let (alice, bob, cara, bobFP, caraFP) = try await trio()
         defer { for m in [alice, bob, cara] { m.lock() } }
@@ -1013,18 +1016,180 @@ struct SharedGroupFlowTests {
         #expect(cara.conversation(group.id)?.shared?.settings.version == held)
         let newest = try #require(alice.conversation(group.id)?.shared?.settings)
         #expect(newest.version == held + 2 && newest.signer != newest.owner, "not something the owner signed")
-        // Back: no new key came, so she asks Alice over their chat.
+        // Back: what was posted in her epoch is gone (read past above), and no new key came, so she asks Alice over their
+        // chat.
+        cara.ignoresGroupMailForTests = false
         cara.data.conversations[try at(cara, group.id)].shared?.missedKey = true
         await until([alice, cara], seconds: 30) { cara.conversation(group.id)?.shared?.settings == newest }
         #expect(cara.conversation(group.id)?.shared?.settings == newest)
         #expect(cara.conversation(group.id)?.title == "Renamed")
-        cara.ignoresGroupMailForTests = false
         alice.send("welcome back", in: group.id)
         await until([alice, cara], seconds: 30) { cara.conversation(group.id)?.messages.contains { $0.text == "welcome back" } == true }
         #expect(cara.conversation(group.id)?.messages.contains { $0.text == "welcome back" } == true)
         cara.send("thanks", in: group.id)
         await until([alice, cara], seconds: 30) { alice.conversation(group.id)?.messages.contains { $0.text == "thanks" } == true }
         #expect(alice.conversation(group.id)?.messages.contains { $0.text == "thanks" } == true)
+    }
+
+    /// An admin the owner took out still holds the old epoch's key, and a member whose phone missed the removal still
+    /// lists them as an admin. Versions they sign on what that member holds, handed over as if answering an ask, carry the
+    /// member at most one step (as the same versions posted in the mailbox would), not up a branch numbered past the
+    /// group's; and the owner's version under that number wins over theirs when it comes.
+    @Test func anExAdminsForgedVersionsTakeALaggingMemberNoFurtherThanOneStep() async throws {
+        let (alice, bob, cara, bobFP, caraFP) = try await trio()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        let group = alice.startConversation(kind: .group, title: "Crew", members: [bobFP, caraFP])
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.shared?.joining == false && cara.conversation(group.id)?.shared?.joining == false
+        }
+        let bobMember = try #require(alice.conversation(group.id)?.members.first { alice.displayName($0) == "Bob" })
+        alice.setAdmin(group.id, bobMember, true)
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.amAdmin == true
+                && cara.conversation(group.id)?.shared?.settings == alice.conversation(group.id)?.shared?.settings
+        }
+        let held = try #require(cara.conversation(group.id)?.shared?.settings)
+        let bobKeys = try #require(bob.memberKeys(nil, group: group.id))
+        // Cara's phone misses the version that takes Bob out; the new epoch's key still reaches it.
+        cara.missesSettingsForTests = [held.version + 1]
+        alice.removeMember(group.id, bobMember)
+        await until([alice, cara]) {
+            alice.conversation(group.id)?.shared?.settings.isMember(bobKeys.publicKey) == false
+                && cara.conversation(group.id)?.shared?.candidates.contains { $0.number > held.epoch } == true
+        }
+        let removal = try #require(alice.conversation(group.id)?.shared?.kept(held.version + 1))
+        #expect(!removal.isMember(bobKeys.publicKey) && removal.signer == removal.owner)
+        #expect(cara.conversation(group.id)?.shared?.settings == held, "never got it")
+
+        // Bob signs versions of his own on what Cara holds, where he is still an admin.
+        var forged: [GroupSettings] = []
+        var last = held
+        for n in 1...3 {
+            var next = last
+            next.version += 1
+            next.title = "Bob's \(n)"
+            next.sign(with: bobKeys)
+            forged.append(next)
+            last = next
+        }
+        #expect(held.accepts(forged[0]), "each step is one he may make on what she holds")
+        let c = try at(cara, group.id)
+        cara.adoptChain(forged, at: c)
+        #expect(cara.conversation(group.id)?.shared?.settings.version ?? 0 <= held.version + 1, "one step at most, not his whole branch")
+        // An invite carrying the same is taken no further either.
+        cara.acceptGroupInvite(GroupInvite(settings: forged[2], epoch: try #require(cara.conversation(group.id)?.shared?.current)),
+                               from: try #require(cara.visibleContacts.first { $0.name == "Alice" }))
+        #expect(cara.conversation(group.id)?.shared?.settings.version ?? 0 <= held.version + 1)
+
+        // The owner's version under that number comes: it wins over Bob's, and Cara is where the group is.
+        cara.adoptChain([removal], at: c)
+        #expect(cara.conversation(group.id)?.shared?.settings == removal)
+        #expect(cara.conversation(group.id)?.shared?.settings.isMember(bobKeys.publicKey) == false)
+        #expect(cara.conversation(group.id)?.shared?.current?.number == removal.epoch)
+    }
+
+    /// The owner's phone, back from away and not yet read to the end, takes out an admin. That admin signs a competing
+    /// version on the one before and hands it over: it would lose to the owner's under the usual rule, so the owner's
+    /// device keeps its own change rather than going back to take the admin's (`rejoinBranch`).
+    @Test func anAdminsForkDoesntUndoTheOwnersRemovalMadeBeforeReadingThrough() async throws {
+        let (alice, bob, cara, bobFP, caraFP) = try await trio()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        let group = alice.startConversation(kind: .group, title: "Crew", members: [bobFP, caraFP])
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.shared?.joining == false && cara.conversation(group.id)?.shared?.joining == false
+        }
+        let bobMember = try #require(alice.conversation(group.id)?.members.first { alice.displayName($0) == "Bob" })
+        alice.setAdmin(group.id, bobMember, true)
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.amAdmin == true
+                && bob.conversation(group.id)?.shared?.settings == alice.conversation(group.id)?.shared?.settings
+        }
+        let base = try #require(alice.conversation(group.id)?.shared?.settings)
+        let bobKeys = try #require(bob.memberKeys(nil, group: group.id))
+        // Alice's phone hasn't read the group to the end since it came back, and she takes Bob out.
+        alice.groupFetchedAt = [:]
+        alice.removeMember(group.id, bobMember)
+        let mine = try #require(alice.conversation(group.id)?.shared?.settings)
+        #expect(mine.version == base.version + 1 && !mine.isMember(bobKeys.publicKey))
+        #expect(alice.signedUnread[group.id]?.contains(mine.version) == true)
+        // Bob signs another version under that number, on the one before, and one after it.
+        var fork = base
+        fork.version += 1
+        fork.title = "Bob's"
+        fork.sign(with: bobKeys)
+        var after = fork
+        after.version += 1
+        after.about = "still here"
+        after.sign(with: bobKeys)
+        #expect(base.accepts(fork) && fork.accepts(after))
+        alice.adoptChain([fork, after], at: try at(alice, group.id))
+        #expect(alice.conversation(group.id)?.shared?.settings == mine, "her removal stands")
+        #expect(alice.conversation(group.id)?.shared?.settings.isMember(bobKeys.publicKey) == false)
+        // Once read to the end, nothing she signed before is given up for a branch handed over later.
+        await until([alice, cara]) { alice.signedUnread[group.id] == nil }
+        #expect(alice.signedUnread[group.id] == nil)
+        #expect(alice.conversation(group.id)?.shared?.settings.isMember(bobKeys.publicKey) == false)
+    }
+
+    /// An ask for missed settings is answered by one device, picked from the ask the same way on every device; the next in
+    /// line answers only if nobody has after a while (here the first doesn't read the mailbox), and a member's answers
+    /// come out of a budget of their own.
+    @Test func anAskForMissedSettingsIsAnsweredByOneDevice() async throws {
+        let (alice, bob, cara, bobFP, caraFP) = try await trio()
+        defer { for m in [alice, bob, cara] { m.lock() } }
+        for m in [alice, bob, cara] { m.settingsAnswerStepIn = 6 }
+        let group = alice.startConversation(kind: .group, title: "Crew", members: [bobFP, caraFP])
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.shared?.joining == false && cara.conversation(group.id)?.shared?.joining == false
+        }
+        let bobMember = try #require(alice.conversation(group.id)?.members.first { alice.displayName($0) == "Bob" })
+        alice.setAdmin(group.id, bobMember, true)
+        alice.updateDetails(group.id, title: "Renamed", about: "", avatar: nil)
+        await until([alice, bob, cara]) {
+            bob.conversation(group.id)?.amAdmin == true && cara.conversation(group.id)?.title == "Renamed"
+                && bob.conversation(group.id)?.shared?.settings == alice.conversation(group.id)?.shared?.settings
+        }
+        let s = try #require(alice.conversation(group.id)?.shared?.settings)
+        let caraKey = try #require(cara.memberKeys(nil, group: group.id)).publicKey
+        let key = group.id.uuidString + caraKey.hex
+        func turn(_ m: AppModel, since: Int) -> Int? {
+            m.settingsAnswerTurn(caraKey, since: since, in: s, me: m.memberKeys(nil, group: group.id)?.publicKey ?? Data())
+        }
+        // Asks after versions that list Cara (nothing before her first is sent to her, which changes the line).
+        let one = s.version - 2, two = s.version - 1
+        #expect(Set([turn(alice, since: one), turn(bob, since: one)]) == [0, 1], "one first, one next")
+        #expect(cara.settingsAnswerTurn(caraKey, since: one, in: s, me: caraKey) == nil, "nobody answers themselves")
+        let c = try at(cara, group.id)
+
+        // Both read the mailbox: one answers, and the other, seeing the answer, doesn't.
+        cara.data.conversations[c].shared?.settingsAskedAt = nil
+        cara.askForSettings(since: one, at: c)
+        await until([alice, bob, cara], seconds: 14) { false }
+        #expect((alice.settingsAnswered[key]?.count ?? 0) + (bob.settingsAnswered[key]?.count ?? 0) == 1, "one answer")
+        let first = turn(alice, since: one) == 0 ? alice : bob
+        #expect(first.settingsAnswered[key]?.count == 1, "the first in line")
+
+        // The first in line for the next ask doesn't read the mailbox: the next one answers once its turn comes.
+        let firstNext = turn(alice, since: two) == 0 ? alice : bob
+        let other = firstNext === alice ? bob : alice
+        firstNext.ignoresGroupMailForTests = true
+        other.settingsAnswerStepIn = 3
+        other.settingsChainsSeen = [:]
+        other.settingsAnswered = [:]
+        let before = firstNext.settingsAnswered[key]?.count ?? 0
+        cara.data.conversations[c].shared?.settingsAskedAt = nil
+        cara.askForSettings(since: two, at: c)
+        await until([alice, bob, cara], seconds: 20) { other.settingsAnswered[key]?.isEmpty == false }
+        #expect(other.settingsAnswered[key]?.count == 1, "the next in line stepped in")
+        #expect((firstNext.settingsAnswered[key]?.count ?? 0) == before)
+        firstNext.ignoresGroupMailForTests = false
+
+        // Asking again at once gets nothing more from the one who answered: each member has their own budget.
+        cara.data.conversations[c].shared?.settingsAskedAt = nil
+        other.settingsChainsSeen = [:]
+        cara.askForSettings(since: two, at: c)
+        await until([alice, bob, cara], seconds: 6) { false }
+        #expect(other.settingsAnswered[key]?.count == 1)
     }
 
     /// Removals this device can't make (or that a more senior member undid) don't wait forever: they would hold up every

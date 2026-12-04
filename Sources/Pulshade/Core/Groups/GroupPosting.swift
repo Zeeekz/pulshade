@@ -89,10 +89,10 @@ extension AppModel {
         if payload.isEphemeral { shared.outbox.removeAll { $0.ephemeral } }
         var about = message
         if about == nil, case let .clipBlob(id, _) = payload { about = id }
-        // Typing means nothing after a few seconds (readers ignore it after 20), so the relay keeps it a day, not the
-        // epoch's life: kept a week it counted against the mailbox's 20,000 envelopes all week. Reactions and everything
-        // else people say keep the epoch's life.
-        let days = payload.isEphemeral ? min(GroupOutgoing.signalDays, epoch.days) : epoch.days
+        // Everything goes with the epoch's life, typing too: a shorter life would tell the relay which deposits are typing
+        // (as it did for 1:1 signals before build 22). Typing is posted at most every `groupTypingGap` instead, so it
+        // takes little of the mailbox's 20,000 envelopes.
+        let days = epoch.days
         // A roster holds the whole follower list (a couple of megabytes in a big channel), and the staff mailbox takes only
         // so much a day: a newer one replaces any older one still waiting, so they never pile up.
         var roster = false
@@ -259,7 +259,12 @@ extension AppModel {
     /// Notes that these mailboxes were just read to the end. A device that was away longer than the relay keeps mail
     /// remembers when it last read, to ask the others for what it missed.
     func noteGroupsFetched(_ cursors: [(key: Data, after: UInt64, convo: UUID, epoch: Int)], at time: Date) {
-        for at in cursors where at.epoch != 0 { groupFetchedAt["\(at.convo)|\(at.epoch)"] = time }
+        for at in cursors where at.epoch != 0 {
+            groupFetchedAt["\(at.convo)|\(at.epoch)"] = time
+            // Read to the end now: a change this device signs from here on is settled like anyone's, and those it signed
+            // before are no longer given up for a branch handed over later (`rejoinBranch`).
+            if let i = index(of: at.convo), data.conversations[i].shared?.current?.number == at.epoch { signedUnread[at.convo] = nil }
+        }
         for id in Set(cursors.map(\.convo)) {
             guard let i = index(of: id), let shared = data.conversations[i].shared, !shared.gone, !shared.joining,
                   let life = shared.current?.days else { continue }
@@ -473,6 +478,7 @@ extension AppModel {
             tendPeers(at: i)
             expireHeldMail(at: i)
             askForHeldChains(at: i)
+            tendSettingsAnswers(at: i)
             let readableBoxes = Set(shared.readable.map { $0.sendID.hex })
             if !shared.postedTo.isSubset(of: readableBoxes) {
                 shared.postedTo.formIntersection(readableBoxes)

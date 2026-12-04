@@ -157,7 +157,9 @@ struct GroupSettings: Codable, Equatable {
     /// Whether `target` follows from this version through `chain`: each step the next version its signer may make (or a
     /// later one the owner signed), ending at `target`. Versions in `chain` not on the way (older, or competing) are
     /// passed over. Checks only the settings, not their epochs' keys: a member back after the relay let go of the mail
-    /// in between has none of those, and needs only the newest (`GroupInvite.chain`).
+    /// in between has none of those, and needs only the newest (`GroupInvite.chain`). Only the owner's own device goes by
+    /// this: anyone else could be walked by someone taken out (still an admin in the settings they hold) onto versions of
+    /// their making, so takes one step at a time (`AppModel.adoptChain`).
     func reaches(_ target: GroupSettings, through chain: [GroupSettings]) -> Bool {
         var at = self
         for next in chain.sorted(by: { $0.version < $1.version }) where next.version > at.version && next.version < target.version {

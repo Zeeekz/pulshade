@@ -2484,12 +2484,23 @@ final class AppModel {
     @ObservationIgnored var groupFetchedAt: [String: Date] = [:]
     /// When an admin's device last turned a group's earlier messages back on (`GroupSettings.history`). Memory only.
     @ObservationIgnored var historyRestoreTried: [UUID: Date] = [:]
-    /// Answers with missed settings given, by group and member, and per group in the last hour (`answerSettingsWanted`).
-    @ObservationIgnored var settingsAnswered: [String: Date] = [:]
-    @ObservationIgnored var settingsAnswers: [UUID: [Date]] = [:]
-    static let settingsAnswersPerHour = 6
+    /// Answers with missed settings given in the last hour, by group and the member answered (`answerSettingsWanted`):
+    /// each member has a budget of their own, so one asking over and over can't use up anyone else's.
+    @ObservationIgnored var settingsAnswered: [String: [Date]] = [:]
+    static let settingsAnswersPerHour = 3
     /// About how many bytes of settings one answer carries.
     static let settingsAnswerBytes = 256 * 1024
+    /// Answers to asks for missed settings this device waits to give, because another device's turn to answer came first
+    /// (`settingsAnswerTurn`), by group. Given once the wait is over if nobody answered meanwhile. Memory only.
+    @ObservationIgnored var settingsAnswersDue: [UUID: [SettingsAnswerDue]] = [:]
+    /// Answers with missed settings read in each group's mailboxes, by group: the version they start after, and when.
+    /// An ask that one of them already answers isn't answered again. Memory only.
+    @ObservationIgnored var settingsChainsSeen: [UUID: [(since: Int, at: Date)]] = [:]
+    /// How long each device after the first in line waits before answering an ask for missed settings itself.
+    @ObservationIgnored var settingsAnswerStepIn: TimeInterval = 90
+    /// Versions of a group's settings read in its mailbox that couldn't be taken yet because versions before them were
+    /// missed, by group: tried again once the missing ones come (`adoptChain`), as if they had arrived then. Memory only.
+    @ObservationIgnored var settingsAhead: [UUID: [GroupSettings]] = [:]
     /// Versions this device signed in each group before it had read the group to the end since it came back
     /// (`rejoinBranch`). Memory only.
     @ObservationIgnored var signedUnread: [UUID: Set<Int>] = [:]
@@ -3938,11 +3949,17 @@ final class AppModel {
         save()
     }
 
-    /// Typing signals are throttled to one every few seconds and never stored.
+    /// How often a member posts typing in a group's mailbox at most, in seconds.
+    static let groupTypingGap: TimeInterval = 30
+
+    /// Typing signals are throttled to one every few seconds (every `groupTypingGap` in a group's mailbox) and never stored.
     func noteTyping(in id: Conversation.ID) {
         guard data.security.typingIndicators, let convo = conversation(id), convo.kind == .direct || convo.kind == .group,
               convo.isRequest != true else { return }
-        if let last = lastTypingSent[id], Date().timeIntervalSince(last) < 3 { return }
+        // In a group typing stays in the mailbox for the epoch's life like everything else (a shorter one would mark it
+        // out to the relay), so each member posts it far less often there, and it takes little of the mailbox's room.
+        let gap = convo.shared != nil ? Self.groupTypingGap : 3
+        if let last = lastTypingSent[id], Date().timeIntervalSince(last) < gap { return }
         lastTypingSent[id] = Date()
         if postIfGroup(.typing(conversation: sharedID(convo)), in: id) { return }
         for member in audience(convo) { enqueue(.typing(conversation: sharedID(convo)), to: member) }

@@ -234,9 +234,10 @@ struct GroupDeliveryTests {
         #expect(bob.conversation(id)?.shared?.kept?.contains { $0.about == mine.id } != true, "an unsent message isn't kept to be posted again")
     }
 
-    /// Typing is kept by the relay for a day, not the epoch's week, so it doesn't count against the mailbox's 20,000
-    /// envelopes all week; reactions and messages keep the epoch's life. Typing still arrives.
-    @Test func typingIsKeptADayAndReactionsTheEpochsLife() async throws {
+    /// Typing goes with the epoch's life like everything else (a shorter life would tell the relay which deposits are
+    /// typing), and a member posts it at most every `groupTypingGap`, so it takes little of the mailbox's 20,000
+    /// envelopes. Reactions and messages keep the epoch's life too.
+    @Test func typingKeepsTheEpochsLifeAndIsPostedSparingly() async throws {
         let (alice, bob, cara, id) = try await group()
         defer { for m in [alice, bob, cara] { m.lock() } }
         bob.data.security.typingIndicators = true
@@ -244,7 +245,11 @@ struct GroupDeliveryTests {
         let b = try #require(bob.data.conversations.firstIndex { $0.id == id })
         bob.noteTyping(in: id)
         let typing = try #require(bob.data.conversations[b].shared?.outbox.last)
-        #expect(typing.ephemeral && typing.days == 1)
+        #expect(typing.ephemeral && typing.days == 7, "no shorter life that marks it out")
+        bob.noteTyping(in: id)
+        #expect(bob.data.conversations[b].shared?.outbox.last?.id == typing.id, "not posted again so soon")
+        await until([alice, bob]) { alice.typers(in: id).isEmpty == false }
+        #expect(!alice.typers(in: id).isEmpty, "typing still arrives")
         bob.send("typed it", in: id)
         let said = try #require(bob.data.conversations[b].shared?.outbox.last { !$0.ephemeral })
         #expect(said.days == 7)

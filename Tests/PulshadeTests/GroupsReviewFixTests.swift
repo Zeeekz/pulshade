@@ -8,6 +8,22 @@ import CryptoKit
 struct GroupsReviewFixTests {
     let group = UUID()
 
+    /// A request moved to a link's held box goes in sealed again under the box's own key: other bytes than in the link's
+    /// mailbox (so the relay can't match the two and count what waits), padded to a whole kilobyte, and opening to the
+    /// same request. A note isn't taken for a request, nor a request for a note.
+    @Test func aRequestInTheHeldBoxIsSealedAgain() throws {
+        let secrets = LinkSecrets.fresh()
+        let request = Data.random(1_500)
+        let copy = try #require(JoinHeldBox.sealRequest(request, secrets))
+        #expect(copy.range(of: request) == nil && JoinHeldBox.sealRequest(request, secrets) != copy)
+        #expect((copy.count - 4 - 28) % 1024 == 0, "a length, the request padded, a nonce and a tag")
+        #expect(JoinHeldBox.openRequest(copy, secrets) == request)
+        #expect(JoinHeldBox.openRequest(copy, .fresh()) == nil)
+        #expect(JoinHeldBox.openDecided(copy, secrets) == nil)
+        let note = try #require(JoinHeldBox.decided([Data.random(16)], secrets))
+        #expect(JoinHeldBox.openRequest(note, secrets) == nil)
+    }
+
     /// A channel code names its channel under the signature, a code from before names none, and a code whose channel was
     /// swapped isn't read at all.
     @Test func aChannelCodeNamesItsChannel() throws {

@@ -242,11 +242,30 @@ extension AppModel {
                 // Invited again (an answer that went astray, or added back after missing a key): taken only if it is the
                 // settings held, the next version and one its signer may make, or a later one the owner signed.
                 // Anything else could be someone rewriting the group.
-                // Someone back after the relay let go of the versions they missed takes the newest through the ones before it,
-                // if the invite carries them (`GroupInvite.chain`), each checked as the next step.
+                // Someone back after the relay let go of the versions they missed has the ones before the newest in the
+                // invite (`GroupInvite.chain`). Anyone can send an invite, someone taken out who kept an old epoch's key
+                // included, so they are taken only as far as handed-over versions ever are (`adoptChain`): the owner's own
+                // device takes the newest through them (`GroupSettings.reaches`); anyone else takes one step, the next
+                // version from the one held, with the invite's key if that version names it, and the rest as they come.
                 let stepped = !(s == shared.settings || shared.settings.accepts(s) || shared.settings.acceptsJump(s))
-                guard !stepped || shared.settings.reaches(s, through: invite.chain ?? []),
-                      shared.disputed?.contains(s.signer) != true else { return }
+                guard shared.disputed?.contains(s.signer) != true else { return }
+                if stepped, !(shared.settings.owner == keys.publicKey && shared.settings.reaches(s, through: invite.chain ?? [])) {
+                    guard !shared.gone else { return }
+                    // The invite's key waits as a new epoch's would, taken only by settings whose check it matches; two at
+                    // most from each signer, as in the mailbox.
+                    if invite.epoch.number > (shared.current?.number ?? 0),
+                       !shared.epochs.contains(where: { $0.key == invite.epoch.key }), !shared.candidates.contains(where: { $0.key == invite.epoch.key }) {
+                        var candidate = invite.epoch
+                        candidate.from = s.signer
+                        let theirs = shared.candidates.filter { $0.from == s.signer }
+                        if theirs.count >= 2, let oldest = theirs.first { shared.candidates.removeAll { $0.key == oldest.key } }
+                        shared.candidates.append(candidate)
+                        if shared.candidates.count > 16 { shared.candidates.removeFirst(shared.candidates.count - 16) }
+                        data.conversations[i].shared = shared
+                    }
+                    adoptChain((invite.chain ?? []) + [s], at: i)
+                    return
+                }
                 // A group this account left (or was taken out of) comes back only when it has been added again: newer
                 // settings that list it as a member, which only an admin can make. The settings from before, sent again
                 // by anyone who still holds them, bring nothing back. A channel's follower comes back only through the
