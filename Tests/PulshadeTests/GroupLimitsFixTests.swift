@@ -305,6 +305,11 @@ import CryptoKit
         defer { model.lock() }
         let c = try crew(model)
         let i = try #require(model.data.conversations.firstIndex { $0.id == c.id })
+        // The sender's app is from build 24 on: it keeps its chain starts three days, and says it reads signed history.
+        var sender = friend(model, name: "Plain")
+        sender.fingerprint = Identity.fingerprint(of: c.plain.publicKey)
+        sender.devices[0].readsSignedHistory = true
+        model.data.contacts[model.data.contacts.count - 1] = sender
         let old = Date().addingTimeInterval(-HeldGroupMail.chainWait - 60)
         model.data.conversations[i].shared?.heldMail = [
             HeldGroupMail(epoch: 1, seq: 1, blob: Data([1]), at: old, from: c.plain.publicKey, device: Data([1]), chain: true),
@@ -315,6 +320,33 @@ import CryptoKit
         #expect(held.map(\.seq).sorted() == [2, 3], "the chain one past three days went, the one waiting for settings stays")
         #expect(HeldGroupMail.chainWait <= SharedGroup.ownChainKeptFor && HeldGroupMail.settingsWait == 8 * 86_400)
         #expect(model.data.conversations[i].messages.contains { $0.text.hasPrefix("Some posts couldn't be opened") })
+    }
+
+    /// A sender on 1.0.6 or older (or one this device knows nothing of) keeps its chain starts about ten days, so a post
+    /// waiting for its chain is held eight days, as before build 24, not three.
+    @Test func postsFromAnOlderAppWaitEightDaysForTheirChain() async throws {
+        let model = try await makeModel()
+        defer { model.lock() }
+        let c = try crew(model)
+        let i = try #require(model.data.conversations.firstIndex { $0.id == c.id })
+        var sender = friend(model, name: "Plain")
+        sender.fingerprint = Identity.fingerprint(of: c.plain.publicKey)
+        sender.devices[0].readsSignedHistory = nil
+        model.data.contacts[model.data.contacts.count - 1] = sender
+        let stranger = GroupMemberKeys(seed: .random(32), group: c.id)
+        let fourDays = Date().addingTimeInterval(-4 * 86_400)
+        let nineDays = Date().addingTimeInterval(-HeldGroupMail.settingsWait - 60)
+        model.data.conversations[i].shared?.heldMail = [
+            HeldGroupMail(epoch: 1, seq: 1, blob: Data([1]), at: fourDays, from: c.plain.publicKey, device: Data([1]), chain: true),
+            HeldGroupMail(epoch: 1, seq: 2, blob: Data([2]), at: fourDays, from: stranger.publicKey, device: Data([2]), chain: true),
+            HeldGroupMail(epoch: 1, seq: 3, blob: Data([3]), at: nineDays, from: c.plain.publicKey, device: Data([1]), chain: true)]
+        model.tendSharedGroups()
+        let held = model.data.conversations[i].shared?.heldMail ?? []
+        #expect(held.map(\.seq).sorted() == [1, 2], "four days on, posts from an older app or an unknown sender still wait; past eight they go")
+        // Once the sender's device says it is from build 24 on, three days is all it waits.
+        model.data.contacts[model.data.contacts.count - 1].devices[0].readsSignedHistory = true
+        model.tendSharedGroups()
+        #expect((model.data.conversations[i].shared?.heldMail ?? []).map(\.seq) == [2])
     }
 
     // MARK: Leaving while the owner is away

@@ -1254,6 +1254,13 @@ struct HeldGroupMail: Codable, Equatable {
     /// from before it (`SharedGroup.ownChainKeptFor`). One waiting for settings that list its sender is held eight days.
     static let chainWait: TimeInterval = SharedGroup.ownChainKeptFor
     static let settingsWait: TimeInterval = 8 * 86_400
+
+    /// How long a post waits for its sender's chain: three days when every device of the sender is known to keep its chain
+    /// starts only that long (build 24 on, the same apps that say they read signed history, `DeviceLink.readsSignedHistory`);
+    /// otherwise eight, since an older app (1.0.6 and before) keeps a chain start about ten days and may hand it over late.
+    static func chainWait(senderKeepsChainsShort: Bool) -> TimeInterval {
+        senderKeepsChainsShort ? chainWait : settingsWait
+    }
 }
 
 /// Where a device's own sending chain was at a time: the post at `index` was made at `at`, and every earlier one before.

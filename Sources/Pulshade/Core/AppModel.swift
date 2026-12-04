@@ -13788,14 +13788,24 @@ extension AppModel {
     }
 
     /// Held mail past its time goes (three days for a post waiting for a chain, which its sender can't hand over from
-    /// further back; eight for one waiting for settings); if any of it was waiting for a chain, the chat says some posts
+    /// further back; eight for one waiting for settings, or for the chain of a sender whose app may be from before build
+    /// 24, which keeps its chain starts about ten days); if any of it was waiting for a chain, the chat says some posts
     /// couldn't be opened (their sender's device never answered), once each time.
     private func expireHeldMail(at i: Int) {
         guard let held = data.conversations[i].shared?.heldMail, !held.isEmpty else { return }
         let now = Date()
-        func gone(_ m: HeldGroupMail) -> Bool {
-            now.timeIntervalSince(m.at) >= (m.chain == true ? HeldGroupMail.chainWait : HeldGroupMail.settingsWait)
+        let persona = data.conversations[i].persona
+        var senders: [Data: TimeInterval] = [:]
+        func wait(_ m: HeldGroupMail) -> TimeInterval {
+            guard m.chain == true else { return HeldGroupMail.settingsWait }
+            let sender = m.from ?? Data()
+            if let known = senders[sender] { return known }
+            let found = HeldGroupMail.chainWait(senderKeepsChainsShort: m.from.flatMap { contact(Identity.fingerprint(of: $0), in: persona) }
+                .map(readsSignedHistory) ?? false)
+            senders[sender] = found
+            return found
         }
+        func gone(_ m: HeldGroupMail) -> Bool { now.timeIntervalSince(m.at) >= wait(m) }
         let expired = held.filter(gone)
         guard !expired.isEmpty else { return }
         data.conversations[i].shared?.heldMail = held.filter { !gone($0) }
