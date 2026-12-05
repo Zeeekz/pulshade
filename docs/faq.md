@@ -24,13 +24,13 @@ please don't rely on it where your safety depends on it.
 An iPhone with iOS 26 or later.
 
 **Is it free? Do you show ads?**
-No ads, no analytics and no tracking, in the app or on the server. We don't sell or share your information.
+Yes, it's free, on the App Store for iPhone (not in France or mainland China). No ads, no analytics and no tracking, in the app or on the server. We don't sell or share your information.
 
 **Who makes it?**
 Zeekz. The apps are open source under the MIT License, so anyone can check what they do. The server is not published.
 
 **Where do I download it?**
-From the place Pulshade's website or announcements point to. Wherever you download from can see your IP address and
+From the App Store. Wherever you download from can see your IP address and
 what you download, as with any app. See the Privacy Policy, "Outside the app".
 
 ## Getting started
@@ -72,14 +72,15 @@ too, with a key that is never written to its disk, so a copy of the disk holds n
 
 **Does it protect against quantum computers?**
 Chats start with a handshake that mixes X25519 and ML-KEM-768, and new post-quantum secrets are mixed in as you chat
-(about every 35 to 40 messages of a back-and-forth conversation).
+(about every 6 to 10 messages of a back-and-forth conversation).
 
 **Can someone prove I said something?**
 No. Nothing you say is signed, so a message can't be shown to a third party as coming from you.
 
 **What are personas?**
-Separate identities with their own keys, mailboxes, contacts and chats. They can't be tied to each other, and each
-connects separately. Burners are personas that destroy themselves on a timer.
+Separate identities with their own keys, mailboxes, contacts and chats. With Tor on they can't be tied to each other,
+because each connects over its own circuit. On Fast they share your IP address, so the server could tie them together.
+Burners are personas that destroy themselves on a timer.
 
 **Do you read my address book?**
 Never. You add friends by scanning a code or sharing a link, so there is nothing to match or upload.
@@ -107,7 +108,7 @@ Use Pulse check. Both of you see the same 60 digits (30 worked out from each per
 QR code. Scan their screen, or check all 60 digits match: then nobody is in the middle. The emoji are only a quick look.
 
 **What are disappearing messages?**
-A chat can have a timer; when it ends, each message disappears from every device. It works only as far as the other
+A chat can have a timer, from 30 seconds to 30 days; when it ends, each message disappears from every device. It works only as far as the other
 device plays fair.
 
 **Can I unsend a message?**
@@ -130,7 +131,10 @@ Off by default. When on, the sender's device builds the preview and sends it ins
 
 **What is the difference between a group, a channel and a broadcast?**
 A group is a conversation among members. A channel is for posting to followers. A broadcast sends one message to
-several people individually. All of them are sent as sealed envelopes, one per member.
+several people individually. Groups and channels post each message once, sealed, into a mailbox the members share; a
+broadcast sends a sealed copy to each person. Someone newly added to a group or channel gets its last 100 messages from
+the admin who added them, each checked against its author's key; disappearing messages and ones marked not to be passed
+on are never included, and someone added back after being in it gets nothing.
 
 **Who can see my story?**
 Only the audience you choose, for the length you choose. You can edit it after posting, see who viewed it (the views
@@ -154,7 +158,7 @@ Up to 100 MB. Chat videos are up to 30 seconds.
 
 **Does the server keep my files?**
 Briefly, and only sealed. A file is encrypted on your phone, uploaded, sealed again by the server, and erased the moment
-the other person has it, when you delete the message, or after 7 days at most.
+the other person has it, when you delete the message, or after 30 days at most (7 in groups).
 
 **Does the app save the files I receive?**
 No. They open from memory. Tap "Save a copy" if you want to keep one. Saving a picture from a chat adds it to Photos;

@@ -11,13 +11,14 @@ Built by Zeekz.
 
 - **Nothing to sign up with.** Your account is a set of keys made on your device. A recovery code is the only way
   back in.
-- **Tor, built in.** From the first launch, before there's even an account, everything goes through Tor to
-  Pulshade's onion server, so the server never learns your IP address. Nothing to install.
+- **Tor, built in and on by default.** With Tor on, everything goes through Tor to Pulshade's onion server, so the
+  server never learns your IP address. Nothing to install. Fast is there if you choose it, and the app tells you first
+  what it gives away.
 - **End-to-end encrypted, with post-quantum protection.** Every chat uses a Double Ratchet (the design Signal uses),
   started with a handshake that mixes X25519 and ML-KEM-768 and refreshed with new post-quantum keys as you chat.
   Nothing you say is signed, so a message can't be proven to anyone else.
-- **Personas and burners.** Separate identities that can't be tied together, and throwaway ones that destroy
-  themselves on a timer.
+- **Personas and burners.** Separate identities, and throwaway ones that destroy themselves on a timer. With Tor on
+  they can't be tied together by address; on Fast they share your IP address.
 - **One-time chats.** A chat for a single conversation, shared by QR code, link or a 20-digit code you read out.
 - **Decoy and panic passcodes.** One opens a harmless empty account; the other quietly destroys the real one.
 - **Lock, Detach and Burn.** Lock the app; detach this device with one tap, which wipes it at once and keeps your
@@ -29,16 +30,17 @@ Built by Zeekz.
 
 ## What the server sees
 
-Pulshade runs its own servers, and the official app talks to nothing else. They're built to know as little as
-possible:
+Pulshade runs its own servers, and the official app talks to no other server apart from the few listed under "Outside
+the app" in the [Privacy Policy](docs/privacy-policy.md). They're built to know as little as possible:
 
 - **Not what you say.** Messages, calls, profiles and backups are encrypted on your device, and the server only
   passes on sealed envelopes, padded to a few set sizes. (A public @handle is the exception, by choice: its name and
   picture are there for anyone to look up.)
 - **Not who you are.** There are no accounts on the server, only mailboxes named by random numbers, and envelopes
   don't carry their sender.
-- **Not where you are.** Over Tor the server sees a made-up address for each connection, never your IP address.
-  Each persona and inbox uses its own Tor circuit, so they can't be linked by address.
+- **Not where you are, with Tor on.** Over Tor the server sees a made-up address for each connection, and each persona
+  and inbox has its own circuit, so they can't be linked by address. On Fast the server sees your IP address (it
+  doesn't log it) and could tie your personas together by it.
 - **Nothing for long.** Envelopes are deleted once collected, or after 30 days (so a phone that was off for a holiday still gets everything). While they wait they are written, sealed, to the server's disk (every record sealed with a key the server keeps only in memory), and the server keeps no second copy of them in memory, so a restart, crash or reboot doesn't lose them. Collected mail is overwritten and removed within minutes.
   Files you send (up to 100 MB) are the one other thing the server keeps on disk besides that journal, profiles and backups: sealed on your
   phone with a key that only travels inside the end-to-end encrypted message, sealed again by the server, erased the

@@ -1,6 +1,6 @@
 # Sealed store: a design proposal
 
-Status: proposal, for Zeekz to review. Nothing here is built.
+Status: proposal, partly built: stage 0's relay part (section 7) and the phone's media pool (section 10).
 Scope: the phone's media store, group mail life, the relay's memory cap, threats, build order.
 
 ## 0. The rule this proposal serves
@@ -44,7 +44,7 @@ Two things the brief did not say, found while reading:
 
 | | Signal [memory] | Pulshade today | Pulshade proposed |
 | --- | --- | --- | --- |
-| Server mail | Held per recipient device, deleted when the device acknowledges; undelivered mail kept up to about 30 days | Held in RAM + sealed journal, deleted on ack, 7 days max | Same, plus a bigger or tiered store (section 5) |
+| Server mail | Held per recipient device, deleted when the device acknowledges; undelivered mail kept up to about 30 days | Held in RAM + sealed journal, deleted on ack, 7 days max (as of 2026-11-11; now sealed on disk, 30 days) | Same, plus a bigger or tiered store (section 5) |
 | Groups | Sender encrypts once for all members, the server splits it into each member's own queue. Server sees the recipient list of a send, not which group it is. Deleted on ack. | One shared mailbox, not deleted on read, 7 days | One shared mailbox, 7 days by default (section 4) |
 | Attachments | Uploaded encrypted to a CDN, kept about 30 days, key in the message | Relay disk, erased on collect (1:1) or 7 days | Same on the relay; **kept on the phone** |
 | Phone store | Messages in an encrypted database, key held by the OS keystore. Attachments: on Android encrypted per file; iOS and desktop have changed over versions and I am not sure of the current state | Vault for chats, nothing for received files | Sealed shelf with per-item keys, rotating wrapper key |
@@ -333,7 +333,7 @@ fix these first.
 | 2 | The shelf: item format, index, delete batches, Burn and Detach hooks, Settings → Storage | **Yes**, with stage 1 as one review. |
 | 3 | Download to the shelf with resume; open from it; `ByteSource` in `ClipLoader`; keep sent media | Yes for the storage path; a normal code review for the playback. |
 | 4 | Timer integration, "keep media for…" setting, update `how-it-works.md` and the privacy page (it now says phones do not keep files) | Doc review only. |
-| 5 (later) | Device-link media transfer; spill-not-drop on the relay; epoch-key dropping if not already done | Yes for anything that sends keys. |
+| 5 (later) | Spill-not-drop on the relay; epoch-key dropping if not already done | Yes for anything that sends keys. |
 
 **Stage 0, relay part: built (2026-11-11, branch build-14, not deployed).** 1:1 mail now waits on the relay's disk in
 sealed segments (the relay's mail-on-disk module and its `Store`), written before the 202, with a bounded cache of recent mail

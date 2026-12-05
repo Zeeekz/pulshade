@@ -65,8 +65,8 @@ file of about that size was uploaded and collected, and when.
 **Calls.** The caller sends a random room and call key inside an ordinary end-to-end encrypted message. The audio goes
 through that room on the relay, which passes packets between the two devices in it and can't open them: each packet is
 sealed with ChaCha20-Poly1305, padded to one size, numbered so a replay is refused, under a key made from the call key
-and a random salt each connection picks for itself. So two of your devices answering the same call at once never seal
-under the same key and nonce.
+and a random salt each connection picks for itself. So the two ends of a call never seal under the same key and
+nonce.
 
 **The sealed backup.** So that Detach can be instant, the app keeps one backup of your profile, @handles, contacts,
 groups, personas and settings (never chats, stories or requests, nor a message still waiting to be sent, nor
@@ -174,9 +174,10 @@ runs out.
 **Personas and burners.** Each persona is a separate identity with its own keys, mailboxes, contacts, chats and
 device id, so a friend who knows two of your personas sees two unrelated people. With Tor on, each persona reaches
 the server over its own circuit, from its own exit. A burner is a persona with a timer: when it ends (or you tap
-Burn now), its keys, contacts and chats are destroyed and the other side is told to forget it. Any persona can be burned
+Burn now), it first leaves its groups and channels, so their members take it out, then its keys, contacts and chats
+are destroyed and the other side is told to forget it. Any persona can be burned
 the same way from its profile in Settings: its @handles are retired as in Burn, its chats are deleted for both sides,
-its contacts forget it, and it's removed from every device on the account. The main identity and other personas are
+its contacts forget it, and it's removed from your phone. The main identity and other personas are
 untouched.
 
 **Announcements.** The operator writes them in Pulshade Admin and every account gets them in a read-only chat from
@@ -209,8 +210,8 @@ every request, which ties them anyway. A drop gives a key its copy only once the
 that key, so making up keys to empty a drop or draw again for a better number costs real work for each one, and drops
 always leave room in the relay's ledger for copies Pulshade gives by hand. All of a new list's pictures
 are fetched at random moments, so fetching says nothing about whose collectibles you looked at. Passing one to a friend
-isn't there yet: it's to come as a one-time claim passed inside a message, so the relay never sees giver and receiver
-together. You pick up to six to show on your profile, to your friends only (or to nobody); they're not on your public
+works as a one-time claim passed inside a message: the relay holds the copy under the hash of a random token that
+travels in the chat, and whoever shows the token first gets it, so the relay never sees giver and receiver together. You pick up to six to show on your profile, to your friends only (or to nobody); they're not on your public
 listing or on pulsh.me. Letting one go, or Burn, frees its number for someone else.
 
 **One-time chats.** New chat → one-time chat makes a throwaway identity for both sides that ends after the time you
@@ -247,7 +248,7 @@ camera, or confirming all 60 digits match, marks the contact verified. The emoji
 A code from an app before this (30 digits, or an older QR) never matches, and the screen says that person needs to
 update.
 
-**Removing a contact.** Removing someone takes them off every one of your devices, with their keys, mailboxes and
+**Removing a contact.** Removing someone takes them off your phone, with their keys, mailboxes and
 stories, and tells their app to forget you and your chat, the same message a burner sends when it burns, so the
 chat goes on both sides. They can only reach you again with a new invite or a request. Someone you still share a
 group or channel with stays only as a member there, like people you've never added. If your chat keys with them aren't
@@ -276,7 +277,9 @@ one mailbox on the server that every member reads, instead of a copy to each per
 is known in the group by a key made for that group alone, so the group can't be tied to your profile or to your other
 groups, and members never get each other's mailboxes. The group's name, roles and member list are one signed document
 that only someone allowed can change, and nobody can change someone else's card. Taking someone out gives everyone
-else a new key that person never gets; someone added doesn't get what was said before. The server keeps group mail
+else a new key that person never gets. Someone newly added gets the last 100 messages from the admin who added them,
+each checked against its author's key; disappearing messages and ones marked not to be passed on are never included,
+and someone added back after being in the group gets nothing. The server keeps group mail
 sealed for up to 7 days and can't tell who reads it over Tor. Each member's device keeps its own key chain in
 each group, started from fresh random bytes and moved on with every post, and hands its starting point to the other
 members' devices over private, post-quantum sessions; group keys are handed out sealed with post-quantum keys as well
@@ -322,7 +325,9 @@ clock still shows and sends the right times.
 
 ## The servers and the network
 
-**Pulshade's servers.** The official app talks to Pulshade's own servers and nothing else. An invite, profile,
+**Pulshade's servers.** The official app talks to Pulshade's own servers and no others, apart from those listed
+under "Outside the app" in the [Privacy Policy](privacy-policy.md) (Apple's push service, link previews you turn on and
+bridges). An invite, profile,
 or friend request that names any other server is refused, and the app never connects to one, whatever a contact once
 said. Every code you scan or open asks before it does anything. The code is open, so anyone can check what the app and
 the server do; a build someone makes themselves uses its own server, and isn't Pulshade.
@@ -347,8 +352,8 @@ Pulshade Admin's reports key and go only to a mailbox signed by the admin key bu
 without your handle unless you add it, so the server can't read them. Nothing in the admin tools can read anyone's
 messages.
 
-**Onion service.** The server is reached as a Tor onion service, hosted by Arti inside the server itself, so the
-traffic never leaves Tor and no exit relay sees it. Onion connections carry no IP address, so the server makes
+**Onion service.** The server is reached as a Tor onion service, hosted by Arti inside the server itself, so with Tor
+on the traffic never leaves Tor and no exit relay sees it. Onion connections carry no IP address, so the server makes
 one up per circuit, and rate limits count each circuit as its own sender. So that building new circuits doesn't buy
 new allowances, a rate-limited request (looking up or claiming a handle, backups, joining a call) carries a proof of
 work: a fraction of a second's hashing, tied to that request and used once. Requests without one, from older apps,
@@ -357,12 +362,13 @@ which Tor already encrypts end to end.
 
 **Tor in the app.** Tor (Arti, Tor's Rust implementation) runs inside the app on the iPhone, built from
 source in `tor/`; there's nothing else to install. It listens on 127.0.0.1 behind a password picked at each launch,
-and every lane (each persona, each public inbox, sending, linking, reports, each call) signs in with its own name,
+and every lane (each persona, each public inbox, sending, reports, each call) signs in with its own name,
 so each gets its own circuits and none can be linked to another by address. If a lane's circuit is slow to connect,
 a fresh one races it; if a request fails, the lane gets new circuits. Fetches, deposits, the directory, backups and
 call audio all go through it, and nothing falls back to a direct connection: if Tor can't start or can't reach the
-server, requests fail. (The locked-phone helper can't run Tor, so collecting while locked is only offered in Fast mode
-and is forced off whenever Tor is on.) A fresh install, a Detach or a Burn first asks how to connect, Fast or Tor, and nothing
+server, requests fail. (On Fast, confirming delivery while locked is on by default: when a wake-up arrives, the notification
+helper, which holds no keys, hands its one-time code back to the server directly, so the friend sees "delivered". It
+can't run Tor, so it never runs with Tor on, whatever the switch says.) A fresh install, a Detach or a Burn first asks how to connect, Fast or Tor, and nothing
 connects until that is answered.
 
 **Bridges.** For networks that block Tor or watch for it, Settings → Network → Bridges sends Tor's first hop to a
@@ -382,7 +388,8 @@ offline" screen covers the app, with a Retry button; it lifts by itself once a c
 your IP address and roughly where you are, your personas can be tied together by it, and your internet provider can
 see you use Pulshade. It also says how long Pulshade has connected only over Tor, since that can't be undone once the
 server has seen your address. With Tor off, the app uses the server's ordinary https address instead of its onion
-one; until the server has one, the switch stays on.
+one. Switching either way shows what each gives and gives up, the same list as on the first screen, and needs a tick
+to agree before it changes.
 
 **Anonymity report.** Settings → Network → Anonymity Report shows the address the server sees for you (asked on a connection
 of its own; over Tor, a made-up address per circuit), each lane's current Tor circuit with the relays' IP addresses

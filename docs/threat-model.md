@@ -39,7 +39,7 @@ claim that every mechanism has been independently verified.
 |---|---|---|
 | Message content is readable only by the two ends | Double Ratchet with ChaCha20-Poly1305; X25519 + ML-KEM-768 handshake; per-message keys | `Ratchet.swift`, `Handshake.swift`, `Envelope*.swift` |
 | No sender identity on the wire | Sealed envelopes; sender bound inside the AEAD, not in the outer header | `EnvelopeCore.swift`, `EnvelopePQ.swift` |
-| The relay can't tell who is talking to whom | Random mailbox names, one circuit per persona/inbox, padded envelope sizes | `Relay.swift`, `Tor.swift` |
+| The relay can't tell who is talking to whom | Random mailbox names, one circuit per persona/inbox, padded envelope sizes (with Tor on; on Fast the relay sees one IP address for all of a phone's personas and inboxes) | `Relay.swift`, `Tor.swift` |
 | The relay can't read profiles, backups or files | Client-side sealing; files sealed with a key that travels only in the E2EE message | `Envelope*.swift`, `Blob.swift` |
 | A copied lock file can't be guessed off the device | Argon2id (128 MiB, 8 passes since lock file format 5) per guess, then each slot's key needs the Secure Enclave's answer for that passcode (an OPRF-style point multiplication), so every guess needs this device's chip; the whole file re-sealed with a rotating Keychain key. Without a Secure Enclave, Argon2id alone. Code running on the unlocked device can still guess at the chip's speed: roughly a second a guess on a recent iPhone (an estimate, not measured on a phone), so every 6-digit PIN in about 11 days on one core and plausibly a few days with several; 8 or more characters with letters are out of reach. 6-digit PINs stay allowed, with a suggestion to use a longer passcode | `Vault.swift`, `LockStyle.swift` |
 | A phone taken during Detach or Burn holds nothing that opens | The vault, media and file keys are destroyed (or, for Detach from the lock screen, the lock file's key leaves the Keychain) before any relay request; the relay work runs from memory, and a wipe-due mark makes the next launch finish a wipe cut short | `AppModel.swift` (`wipeDiskFirst`, `detach`, `burn`), `Vault.swift` (`holdFileKeys`) |
@@ -53,7 +53,7 @@ claim that every mechanism has been independently verified.
 
 - **APNs.** Apple sees that a device received a push. The payload is sealed, but the token and timing are
   visible to Apple. Push stops when notifications are turned off (there is no separate switch); the app documents this rather than claiming otherwise.
-- **Traffic analysis by a global observer.** Sizes are padded and Tor hides the address, but timing and
+- **Traffic analysis by a global observer.** Sizes are padded and, with Tor on, Tor hides the address, but timing and
   volume can still say "someone is active".
 - **A compromised endpoint.** Malware, a keylogger or someone reading an unlocked screen is outside the
   cryptographic guarantees. Decoy/panic passcodes address coercion, not live compromise.

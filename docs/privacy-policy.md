@@ -35,7 +35,7 @@ is never written to its disk. Here is every kind of thing, in plain words:
 | **Collectibles you hold** | The server's disk | Until you let them go or Burn | They're not secret: the item, its number and the key that holds it. |
 | **Collectible gifts waiting to be opened** | The server's disk | Until opened or taken back, 30 days at most | The item, its number and a hash of the gift's one-time code; not who sent it or who it's for. A server that logged requests could match the opening to the sending and so link the two collector keys; ours keeps no such log. |
 | **The server's own records and keys** (handle directory, held handles, moderation lists, announcements, the collectibles list and records; its push, onion and collectible-signing keys) | The server's disk | While the service runs | Only the server, which needs them to work. Sealed with its storage key, which is held in the server's memory and on our own computer, not on the server's disk; after a reboot the server stays locked until we unlock it. A new server's key is on its disk until we move it into memory, and a deleted copy can survive on a disk, so the server can seal everything again with a new key that was never on the disk. The admin password is kept only as a hash. |
-| **Wake-up token** (while notifications are on, which is the default) | The server's memory, and a sealed file on its disk | While notifications are on (gone within seconds of turning them off; dropped after 7 days without a renewal) | It is your phone's device token, kept with the mailboxes it wakes you for (your chats, your groups and your @handle's request mailbox), and when it runs out, to the hour. Whoever runs or seizes the server can see which mailboxes belong to one phone, and which phones read one group. |
+| **Wake-up token** (while notifications are on, which is the default) | The server's memory, and a sealed file on its disk | While notifications are on (gone within seconds of turning them off; dropped after 7 days without a renewal) | It is your phone's device token, kept with the mailboxes it wakes you for (your chats, your groups and your @handle's request mailbox), and when it runs out, to the hour, with the alert tone you picked and, for calls, a call token. Whoever runs or seizes the server can see which mailboxes belong to one phone, and which phones read one group. |
 | **Which mailboxes have been collected from** (so made-up mailboxes can't fill the server) | The server's memory, and a sealed file on its disk | 12 weeks after your phone last fetched from it | A mailbox id with roughly how much has been collected from it, the day it was first used (for its first week only) and the week it was last used. No name, address or message. |
 
 Photos, voice notes and text travel inside the encrypted message itself, so they wait like any message: sealed on the server's disk, until collected.
@@ -69,7 +69,7 @@ videos can carry details of their own that Pulshade can't remove, and the app sa
 see your recovery code, your passcode, your keys or your contacts.
 
 **Messages and calls.** These are encrypted on your device before they leave it. Our server only passes on sealed
-envelopes, padded to a few fixed sizes. We can't read them. Envelopes wait on the server's disk, sealed in segment files that each have a key of their own (the keys are kept in a file sealed with the server's storage key, which is kept in its memory, not on its disk), and recent ones also in its memory. They are deleted once collected (the file that held them is overwritten and removed at once, or, if it still holds someone else's waiting mail, rewritten without the collected mail within a minute or so) or after 30 days, and are not logged.
+envelopes, padded to a few fixed sizes. We can't read them. Envelopes wait on the server's disk, sealed in segment files that each have a key of their own (the keys are kept in a file sealed with the server's storage key, which is kept in its memory, not on its disk). They are deleted once collected (the file that held them is overwritten and removed at once, or, if it still holds someone else's waiting mail, rewritten without the collected mail within a minute or so) or after 30 days, and are not logged.
 
 **Files.** A file you send is encrypted on your device in pieces, with a fresh key that is sent only inside the
 end-to-end encrypted message, and uploaded once to our server, which seals it again and keeps it on its disk until
@@ -92,7 +92,8 @@ group's name, picture, description and number of members are kept, sealed, in th
 worked out from the link; anyone who has the link can find and read them. The server can't without the link, which reaches it only when a
 link is opened in a browser or previewed by another app; it keeps no logs of that. Asking to join sends
 one sealed message to the group's admins, from a key you use only in that group, with your name and picture as the group
-will see them and an optional note. The admins' answer comes back the same way. Your account is never named.
+will see them and an optional note. It waits, sealed, for an admin's answer for up to a week. The admins' answer comes
+back the same way. Your account is never named.
 
 **Spare keys.** After you log back in (Detach and your recovery code), or when the keys of a chat need mending, the app
 needs new keys with that friend. So that you don't have to wait for them to open Pulshade, each friend's app leaves up
@@ -178,8 +179,11 @@ word it for each region.]
   delivered, never message contents, and Pulshade's server keeps your token, in memory and in a sealed file on its
   disk, linked to your mailboxes (including your public @handle's request mailbox, if you have one) while
   notifications are on. Pulshade recommends turning notifications off if you need the strongest anonymity.
+- On Fast, when Apple wakes your locked phone, Pulshade's helper connects to our server directly and hands back a
+  one-time code from that wake-up, so your friend sees "delivered". It holds no keys and says nothing about the message.
+  It never runs with Tor on. You can turn it off in Settings → Notifications ("Confirm delivery when locked").
 - Link previews are off by default. When you turn them on, your device fetches the page you link to (and its picture)
-  from that site directly, so the site sees that fetch. With Tor on, no previews are made at all. The people you send
+  from that site directly, so the site sees that fetch. With Tor on, or for an onion link, no preview is made at all. The people you send
   the preview to never contact it.
 - If you choose the Snowflake bridge, the app reaches the bridge through a content-delivery network's front and uses
   public STUN servers to set up the connection, and those see your IP address (Tor itself still carries your traffic).
@@ -221,6 +225,18 @@ no accounts, can't tell who is a child. If you think a child is using Pulshade, 
 If we change this policy we'll update the date above, add a line to the list below and tell people in the app's
 announcements. The code and documentation show what the app does at any time.
 
+- **Build 25 (1.0.8):** someone newly added to a group gets its recent messages from the admin who added them, always
+  (the switch to turn that off is gone); disappearing messages and ones marked not to be passed on are never included.
+  No link preview is made with Tor on or for an onion link. On Fast, confirming delivery while locked is on for
+  everyone again, whatever an older build saved. The sealed backup keeps no group chat sessions or key chains. A request
+  to join a group waits, sealed, for up to a week.
+- **Build 24 (1.0.7):** confirming delivery while locked no longer gives the notification helper any keys: it only hands
+  the server back a one-time code from the wake-up, and only on Fast (keys an older build left for it are overwritten).
+  A friend can put you straight into three groups or channels a day at most; past that they wait for a
+  yes. Anonymous voice notes turn what you say into text on the phone and send it in a computer voice.
+  Collectibles can be given inside a chat as a one-time claim, so the server never sees giver and receiver together.
+  The passcode is stretched harder (Argon2id, 128 MiB, 8 passes), and Detach and Burn wipe the phone before they talk
+  to the server.
 - **Build 23 (who can reach you):** someone who finds your @handle can message you without a request you accept first:
   their chat waits under Message requests, with no read receipts or typing sent until you reply, and they are not added
   to your contacts unless you choose to. Your phone answers their first message by itself, so they can tell it was

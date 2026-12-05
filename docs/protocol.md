@@ -268,9 +268,8 @@ then raw bytes: an ML-DSA-65 signature (3309 bytes) when there is one, then the 
   day, and nothing from them is read; nothing classical is sent to them, and messages written meanwhile wait.
 - **Existing contacts.** At the first unlock after the update the app sends each contact (once) a `pqIntro`; a classical
   introduction is answered with the other side's, so both pin. Accounts, contact records, sessions and chats are not
-  touched; the new keys come from the same seed, so recovery, linked devices and the sealed backup need nothing new
-  (the backup carries each contact's pin). The notification helper gets the key seeds and each friend's pin; with
-  neither it does nothing.
+  touched; the new keys come from the same seed, so recovery and the sealed backup need nothing new (the backup
+  carries each contact's pin).
 - **Not covered.** Group-member keys (per-group, per-member X25519 keys used for join links and friend invites sent through a
   group) still use the version 2 seal: they are not identity keys, but they are classical. Directory profiles and the
   request layer's signatures are Ed25519 only.
@@ -534,11 +533,11 @@ when every follower's app takes part (bit 6, see 7a-i below).
 - **Epoch keys and sending chains.** A random 32-byte epoch key gives the mailbox, an outer key that hides who sent
   an envelope from the relay, and the start of each member device's sending chain. Each message takes the next chain key
   (HMAC steps), so a used key is not kept. An epoch key is replaced when someone is removed, and also by an admin's
-  device once the epoch is **7 days old or 1,000 chat posts long** and something was said in it (a quiet group keeps its
+  device once the epoch is **3 days old or 300 chat posts long** and something was said in it (a quiet group keeps its
   epoch); two admins doing it together settle like two removals. Old epoch keys are kept only until a week after the
   next epoch began, for late mail. Each envelope is signed by the sender's group key, so one member cannot pass
   a message off as another's. Each device of an account posts on its own chain, tagged with 8 random bytes it makes for
-  itself; backups and newly linked devices make their own.
+  itself; a restored device makes its own.
 - **Settings.** Name, picture, roles, posting rule, timer and the member cards are one numbered document, signed by
   whoever changed it. Every member checks each new version against the one it holds: the owner may change anything but
   who the owner is; admins add and remove ordinary members and change the details and timer; mods only remove ordinary
@@ -595,7 +594,7 @@ What it changes, honestly:
 
 - **Healing.** A 1:1 chat heals at the next reply after a key is stolen. In a group, a stolen epoch key reads everything
   in that epoch (every member's chain starts from it), so epochs are short: a removal, a newcomer after the group has
-  talked, or 7 days / 1,000 posts. Within an epoch each sender's chain still only moves forward, so a member's
+  talked, or 3 days / 300 posts. Within an epoch each sender's chain still only moves forward, so a member's
   device holds no key of a message it has already read from a sender it has heard; but it can work out the chain of any
   sender it has not, from the epoch key, so **there is no per-message forward secrecy against someone who steals an
   epoch key** (see `docs/groups-design.md`, "Forward secrecy inside an epoch").
@@ -691,8 +690,11 @@ An admin of a group that shares one mailbox can make links that let people join 
 - **Letting in.** Through an open link, one phone adds the newcomer at once: the leading device of the admin who made
   the link. That admin's other devices step in after a minute, another admin's after two. Everyone let in at one look
   goes into one change to the settings, and a link lets in at most 30 people an hour on its own; past that, requests wait
-  for an admin's yes. A request is answered once, can't be replayed later, and must be less than a day old. A new epoch starts first if anything has been said, so
-  the newcomer can't read what came before. The answer carries the settings and the current epoch key, sealed to the
+  for an admin's yes. A request is answered once and can't be replayed later. It is kept, sealed, for up to 7 days; one first read more than
+  a day after it was sealed needs an admin's yes even through an open link, and one dated more than 10 minutes ahead is
+  dropped. A new epoch starts first if anything has been said, so
+  the newcomer can't open earlier posts with its keys; it is handed the last 100 messages separately by the admin who
+  added it (see how-it-works). The answer carries the settings and the current epoch key, sealed to the
   newcomer's group key. Through a link that needs approval the request waits on the relay, unacknowledged, where every
   admin's phone sees it, until one of them says yes or no (at most 100 waiting per link). A banned key, an expired link
   or one that is used up gets "no".
@@ -824,7 +826,8 @@ day, for as long as the relay keeps mail (30 days). Each copy carries a relay re
 copy replaces the one before while it waits. Within a three-day window the relay can see that deposits are copies of one
 thing and come from one sender device; across windows the tag changes. When new keys are set up with a device, what it
 hasn't confirmed goes to it again at once, at most once every ten minutes and at most the newest 50 messages.
-Collecting mail while locked (below) is switched off in build 16.
+Collecting mail while locked was switched off in build 16; from build 24 a locked phone confirms delivery another
+way, with no keys (below).
 
 Ordinary receipts are ratchet messages like any other. A receipt waits a random 5 to 20 seconds (from build 22; 1 to 5
 before) and goes out batched with others for the same person, on a Tor circuit used for nothing else, so it pairs "a
@@ -838,32 +841,30 @@ the same message over and over doesn't tell a contact when each of your devices 
 **The problem.** When the recipient's iPhone is locked, the app is not running, so it cannot send a receipt, and the
 sender sees one tick until the recipient unlocks.
 
-**How it is solved.**
+**How it is solved (from build 24).**
 
-1. A message wakes the phone with an Apple push that says only "New message". The push also asks iOS to run a small
-   **notification helper** from Pulshade for a few seconds, even when the phone is locked.
-2. The helper fetches new mail from the relay **without** removing it. It opens only the *outer* parts of each envelope
-   ([section 4](#4-sealed-sender-envelopes-and-padding-buckets)) to see which friend and which of their devices sent it.
-   It **never opens a message**: the ratchet keys stay locked in the vault until you open Pulshade.
-3. For each chat message it names the envelopes it has (the first 16 bytes of the SHA-256 of the envelope) in a small
-   note sealed to that friend's device. Their app turns the note into the second tick.
-4. Short envelopes (up to 64 KB) are also copied into a **sealed inbox** on the iPhone so they do not sit on the
-   relay; the helper only removes them from the relay after the copy is safely kept. Big ones (photos, videos) wait on
-   the relay for the app.
+1. Each message wake-up the relay sends carries, besides "New message", a random one-time code (`c`, 16 bytes in hex).
+   The relay keeps the code in memory only, with the mailbox it woke the phone for, for 15 minutes at most, and forgets
+   it once used.
+2. The push asks iOS to run a small **notification helper** from Pulshade for a few seconds, even when the phone is
+   locked. The helper hands the code straight back to the relay (`POST /v1/rang`). The relay then counts the stamped
+   mail waiting in that mailbox as having reached this phone; a fetch counts too.
+3. The sender's app asks the relay about its own envelopes, by the hash in each one's recall stamp
+   (`POST /v1/collected`), and shows "delivered". The relay keeps these answers in memory only.
+4. The relay's word changes only what the sender sees: a message is still sent again when due until the friend's app
+   sends its own receipt saying it could be opened.
 
 What this costs, honestly:
 
-- The helper needs the account's **signing and agreement private keys**, its friends' public keys and mailbox keys. These
-  sit in an iOS Keychain item that is readable **after the phone's first unlock since it started**, on this device only
-  (never synced or backed up). It does **not** get the seed, the recovery code, the storage key or any ratchet key, so it
-  cannot read a message. But someone who can extract Keychain items from a phone that has been unlocked once since
-  boot could get those two keys (see the seized-phone rows below), and the sealed envelopes copied into the inbox.
-- The helper cannot run Tor, so it reaches the relay **directly**, and the relay sees your IP for that moment. It is
-  therefore only available in Fast mode: turning Tor on forces locked-phone collection off, so a Tor user can never
-  make those requests directly by accident.
-- It needs notifications on (they bring wake-ups with them). It covers the main identity only (not personas), and Burn and Detach remove
-  everything the helper holds. If a decoy or panic passcode is set, it is off for the whole device, not only for those
-  accounts.
+- The helper **holds no keys.** What it is given (`HelperBundle`) is the relay's address and nothing else: no account
+  keys, no friends, no mailbox keys. It opens nothing, collects nothing and signs nothing. Builds before 24 gave it the
+  account's signing and agreement keys and let it copy short envelopes into a sealed inbox on the phone; those keys are
+  overwritten at the first launch of build 24 or later (`HelperStore.forgetOldKeys`).
+- The helper cannot run Tor, so it reaches the relay **directly**, and the relay sees your IP address for that moment
+  and learns that a wake-up reached your phone. So it never runs with Tor on, whatever the switch says. "Confirm
+  delivery when locked" (Settings → Notifications) is on by default on Fast; turning Tor on doesn't change the saved
+  choice, so turning Tor off again brings back what was chosen.
+- It needs notifications on (they bring wake-ups with them).
 - **Waking a locked iPhone is always on while notifications are on** (iOS asks first for notification permission;
   there is no separate switch from build 19). It covers new messages and friend requests. Apple learns that your phone
   was woken and when, never who wrote or what. The relay holds your push token, tied to your mailboxes and your
@@ -874,13 +875,17 @@ What this costs, honestly:
 *Code: `Tor.swift`, `Bridges.swift`, `Relay.swift`.*
 
 Whenever there is no account on the device (a fresh install, after a Detach or a Burn, before restoring), Pulshade
-asks how to connect, and nothing connects until that is answered.
+asks how to connect, and nothing connects until that is answered. Tor is chosen already. The screen lists what each
+choice gives and gives up (`ConnectionTerms`): Tor hides your IP address from the server, but is slower, shows
+"delivered" for messages sent to you only once you open Pulshade, and makes no link previews; Fast is quicker, but the
+server sees your IP address and could tie your personas together by it, and your internet provider sees you use
+Pulshade. You tick that you understand before you can go on.
 
 - **Private, through Tor.** Tor (the Arti program, built into the app) is started on the device. Every request goes
   through it, one lane per kind of use, each on its own circuits. The relay is reached as a Tor *onion service*: the
-  relay itself hosts it, so nobody learns where the relay runs, and no exit relay sees the traffic. The relay never sees
-  your IP address; it makes up one address per circuit. Nothing falls back to a direct connection. (The locked-phone
-  helper is the one direct path, and it can only be on in Fast mode.) Bridges (Snowflake, webtunnel) can be turned on
+  relay itself hosts it, so no exit relay sees the traffic. The relay never sees
+  your IP address; it makes up one address per circuit. Nothing falls back to a direct connection. (The notification
+  helper that confirms delivery while locked connects directly, so it never runs with Tor on: see section 10.) Bridges (Snowflake, webtunnel) can be turned on
   for networks that block Tor.
   Because new circuits are cheap, the relay's rate limits want a proof of work on some requests, in the header
   `X-Pulshade-Pow: 2:<seconds>:<nonce>`, SHA-256 of `pulshade.pow.v2|<what it is for>|<seconds>|<nonce>` with enough
@@ -898,7 +903,8 @@ asks how to connect, and nothing connects until that is answered.
   a salt that is replaced every hour, and never keeps the address. On Fast, your personas share one IP address, so a
   watcher on the relay could tie them together (we do not record that).
 
-You can change the choice in Settings. Switching to Fast warns you, and says how long you have used only Tor, because
+You can change the choice in Settings. Switching either way shows the same list and needs the same tick; switching to
+Fast also says how long you have used only Tor, because
 once the relay has seen your address that cannot be undone. Either way, **timing is not hidden**: someone who watches
 both ends of the network could still line up when things happen.
 
@@ -909,7 +915,7 @@ storage key (kept in its memory, not on its disk: see below), or public because 
 
 | What | Where | How long |
 | --- | --- | --- |
-| Waiting envelopes (messages, receipts, call set-up) | Disk, in segment files with every record sealed under a key of the segment's own (keys only in an index sealed by the storage key); recent ones also cached in memory. Written before the 202 | Until the recipient collects them, or **30 days** (when the mail share is over 90% full, mail that has waited over a week makes way, oldest first, down to 80%). Collected envelopes are dead at once: a segment with none alive has its key forgotten, its file overwritten and deleted; one kept alive by a slow reader is rewritten without them once at least half of it is dead. A full share of the disk answers **507** and drops nothing |
+| Waiting envelopes (messages, receipts, call set-up) | Disk, in segment files with every record sealed under a key of the segment's own (keys only in an index sealed by the storage key); the relay can also keep recent ones in a memory cache (`PULSHADE_MAIL_CACHE_MIB`), which Pulshade's own server runs with switched off. Written before the 202 | Until the recipient collects them, or **30 days** (when the mail share is over 90% full, mail that has waited over a week makes way, oldest first, down to 80%). Collected envelopes are dead at once: a segment with none alive has its key forgotten, its file overwritten and deleted; one kept alive by a slow reader is rewritten without them once at least half of it is dead. A full share of the disk answers **507** and drops nothing |
 | Group mail (groups and channels that share one mailbox) | Disk, sealed on the phones and again by the relay | The life the epoch was made with, **7 days** for every epoch made from build 16 (3 in builds 14 and 15). **Not erased when read**, so the relay can't learn who reads or how many do |
 | Typing and "online" signals | From build 22 they wait like any envelope (they no longer say they're short-lived, which marked them out); a newer one from the same device replaces the older (the collapse tag below). From older apps: memory only | Until collected, or 30 days; the receiving app ignores typing that reached the relay more than 20 seconds before |
 | Big files, chat videos, story videos | Disk, sealed twice, in pieces. From build 22 padded with random bytes to a size step (quarters up to 1 MiB, from 8 KiB; whole MiB above), so the relay sees the step, not the size. With each file, its **reader list**: a hash of each reader token and how many uses it has left, and when each use is spent. From build 22 the list has a fixed shape (at least four entries, all with the same number of uses; the sender spends the uses nobody else will, at random moments within six hours, each on its own connection), so it no longer says how many people or devices a file went to | Erased when collected (every use spent) or deleted, **30 days at most**, 7 in groups (an unfinished upload: 1 hour; one announced that sends no piece: 2 minutes, and unsent uploads together may hold at most a quarter of the store). When the store is full, finished files older than a week make way, oldest first, only for room really taken (not for uploads announced and not sent), no more than a quarter of the store an hour. Someone who keeps the store full of fresh files can still crowd out new ones; nothing younger than a week ever goes |
@@ -1016,7 +1022,7 @@ which Pulshade cannot control. By default notification text is only
 | What the attacker faces | |
 | --- | --- |
 | The vault | Sealed with the passcode (Argon2id, 128 MiB and 8 passes, then AES-GCM), **mixed with the answer that phone's Secure Enclave gives for that passcode**, so every guess needs the phone's chip. A copy taken off the phone cannot be guessed at elsewhere, and answers once taken from the chip don't help with other passcodes. On iPhone the files are also unreadable while locked. Ten wrong guesses in a row wipe a new account's device (a setting, sealed in the lock file). |
-| The Keychain | Only if notifications and **Collect messages when locked** are both on. Collecting is **off by default**; it is a choice made by hand, with a warning. Then the notification helper keeps in the Keychain ("after first unlock": readable once the phone has been unlocked since it started) this account's raw **signing and agreement keys**, this device's id, and each friend's agreement key and mailbox key, plus short sealed envelopes waiting in its inbox. An attacker who can extract Keychain items from such a phone can **impersonate the account** (sign as you, and open new sessions with your friends), open the envelope wrappers sent to you, and so **read what is sent to you from then on**. They cannot read **past** messages: the chat keys (ratchet state) are in the vault, behind your passcode and the Secure Enclave. Turning the setting off removes the bundle. |
+| The Keychain | For the notification helper, only the relay's address (from build 24), readable after the phone's first unlock since it started. Nothing in it can open, sign or read anything. Builds before 24 kept this account's signing and agreement keys there for the helper when collecting while locked was on; they are overwritten at the first launch of build 24 or later. |
 | Decoy / panic passcodes | A decoy opens an empty identity; the panic passcode shreds the real one. The lock file always has three equal slots and four data files, so the disk does not show which are real. |
 | Old copies | The whole lock file is sealed again with a Keychain key that changes every time Pulshade locks, so an old copy recovered from flash storage no longer opens (unless the attacker also recovers that key's old Keychain entry and knows the old passcode). |
 
@@ -1065,7 +1071,7 @@ the apps.
 | Learn what you tell them (your profile, your personas they know of) | Tie your personas together, if you use separate ones |
 | In a group, send different members different things; as an admin, change the roster | Open messages to a member by poisoning the roster |
 | Send you malformed data (the app checks sizes and formats before it uses them) | Make you open a file or link without asking |
-| Learn anything from a link preview about you: previews are off by default, built by the sender's device, and the person receiving never contacts the website | |
+| | Learn anything about you from a link preview: previews are off by default, built by the sender's device (never with Tor on), and the person receiving never contacts the website |
 
 ### A future quantum attacker
 
@@ -1084,8 +1090,8 @@ the apps.
   recipient. Group messages and file transfers are the easiest to line up.
 - **Your IP address in Fast mode.** The relay sees it while you are connected. We do not record it, and nothing on the
   server keeps an access log, but that is our promise, not something the code can prove.
-- **The locked-phone helper connects directly**, not over Tor, for a moment each time, when locked-phone collection is
-  on. It is only possible in Fast mode: it is off whenever Tor is on.
+- **The notification helper connects directly**, not over Tor, for a moment each time a wake-up arrives, while
+  "Confirm delivery when locked" is on (the default on Fast). It never runs with Tor on.
 - **The 180-day backup.** A sealed backup stays on the relay until you switch it off, Burn, or 180 days without an
   update. It holds no session keys (see section 8) but does hold your contacts and settings. It is sealed with a key only your recovery code makes. If that code
   leaks and a copy of the stored backup exists, it can be opened.
@@ -1098,10 +1104,9 @@ the apps.
   library may be copied by the system to a temporary file before Pulshade reads it into memory; Pulshade deletes
   leftovers at launch, but we do not control that system copy. We are not aware of any other temporary files written
   by Apple's video code (AVFoundation) in Pulshade's paths, and this is one of the questions we ask auditors to check.
-- **Keychain items after first unlock** (section 10) when locked-phone collection is on.
 - **One operator.** The official app sends your messages and account traffic only to Pulshade's own servers. It also contacts Apple's push
   service (while notifications are on, the default), the sites behind link previews you turn on (never made with Tor on),
   and, if you pick the Snowflake bridge, its CDN front and public STUN servers; links you tap open in the browser. A modified app
   could point at other servers; the rate limits and the terms of use, not the code, hold that back.
 - **Disappearing messages** and **deleted stories** depend on the other person's app.
-- **Groups** cap at 300 members and trust their admins for the roster.
+- **Groups** that share one mailbox cap at 1,000 members, broadcasts at 300, and groups trust their admins for the roster.
