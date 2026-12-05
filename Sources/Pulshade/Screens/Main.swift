@@ -1140,6 +1140,15 @@ struct ChatRow: View {
                         .font(.system(size: titleSize, weight: .semibold))
                         .foregroundStyle(Ink.text)
                         .lineLimit(1)
+                    // Someone not in your contacts using a contact's name: said plainly, so they can't pass as them.
+                    if let real = model.lookalike(in: c) {
+                        Text("Not your contact \(real)")
+                            .font(.system(size: stampSize - 1.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.red, in: .capsule)
+                            .lineLimit(1)
+                    }
                     if stories.contains(where: { !$0.seen }) {
                         Text("New story")
                             .font(.system(size: stampSize - 1.5, weight: .semibold))

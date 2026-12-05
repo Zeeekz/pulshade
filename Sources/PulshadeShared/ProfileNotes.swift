@@ -379,7 +379,7 @@ public enum ProfileText {
     }
 
     /// Drops hidden marks and, after two, any more accents stacked on one letter.
-    static func strip(_ raw: String) -> String {
+    public static func strip(_ raw: String) -> String {
         var kept = String.UnicodeScalarView()
         var marks = 0
         for scalar in raw.replacingOccurrences(of: "\r\n", with: "\n").unicodeScalars {

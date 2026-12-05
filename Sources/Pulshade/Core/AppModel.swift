@@ -55,7 +55,9 @@ final class AppModel {
     @ObservationIgnored private var clipUploads: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var clipWaiting: [UUID: [Contact]] = [:]
     /// Clips being fetched from the relay, so a pointer sent twice is only fetched once.
-    @ObservationIgnored private var clipFetching: Set<ClipKey> = []
+    /// Media being fetched from the relay, by who sent the pointer and what it's for: someone else sending a pointer under
+    /// the same id can't hold up the real one.
+    @ObservationIgnored private var clipFetching: Set<String> = []
     /// How many of those downloads each sender has running, so one sender can't start any number of them.
     @ObservationIgnored private var clipFetchingBy: [String: Int] = [:]
     /// Handle checks under way, by persona and contact, so a run of profiles starts one lookup, not one each.
@@ -1398,7 +1400,7 @@ final class AppModel {
                   let convo = directConversation(with: data.contacts[i].fingerprint, persona: data.contacts[i].persona),
                   let message = convo.messages.first(where: { $0.id == id && $0.isMine && !$0.isVideo }),
                   !data.contacts[i].devices[d].pending.contains(where: { $0.message == id }) else { continue }
-            data.contacts[i].devices[d].pending.append(PendingPayload(payload: .message(wireForResend(message, in: convo)), message: id))
+            data.contacts[i].devices[d].pending.append(PendingPayload(payload: .message(wireForResend(message, in: convo, for: data.contacts[i])), message: id))
         }
         for i in data.contacts.indices where !data.contacts[i].awaitingAcceptance {
             for d in data.contacts[i].devices.indices {
@@ -1647,6 +1649,7 @@ final class AppModel {
         LinkPreviews.forgetLinked()
         StoryImages.forget()
         Self.mediaCache.removeAllObjects()
+        Self.forgetThumbnails()
     }
 
     /// What's held in memory only, for the account that was open: persona keys and the like. Whoever unlocks
@@ -1669,6 +1672,7 @@ final class AppModel {
         LinkPreviews.forgetLinked()
         StoryImages.forget()
         Self.mediaCache.removeAllObjects()
+        Self.forgetThumbnails()
         sendHolds = [:]
         refusals = [:]
         unsentMessages = []
@@ -2177,6 +2181,15 @@ final class AppModel {
     }
 
 
+    /// Whether this contact gets only your name and picture: someone who isn't in your contacts and whose chat (if any)
+    /// you haven't taken in, such as a message request or someone you only share a group with.
+    func profileWithheld(contact i: Int) -> Bool {
+        let c = data.contacts[i]
+        guard c.hidden, c.viaCode == nil, !c.isSelf else { return false }
+        guard let chat = directConversation(with: c.fingerprint, persona: c.persona) else { return true }
+        return chat.isRequest == true
+    }
+
     private func profilePayload(_ persona: UUID?, for contact: String, nameOnly: Bool = false) -> Payload {
         let profile = profile(for: persona)
         // For someone who isn't a contact yet: who this is, and nothing else.
@@ -2596,6 +2609,17 @@ final class AppModel {
     private func clipUploaded(_ id: UUID, clip: Data, _ a: Attachment?) {
         clipUploads[id] = nil
         let waiting = clipWaiting.removeValue(forKey: id) ?? []
+        // Unsent, deleted or run out while it went up: nobody gets it, and what reached the relay is erased.
+        let stillWanted = data.stories.contains { $0.id == id && $0.author == "me" }
+            || data.conversations.contains { $0.messages.contains { $0.id == id && $0.isMine } }
+        guard stillWanted else {
+            if let a, !data.blobWipes.contains(where: { $0.id == a.id }) {
+                data.blobWipes.append(BlobWipe(id: a.id, secret: a.secret, expires: a.expires))
+                save()
+                runBlobWipes()
+            }
+            return
+        }
         guard let a else {
             for contact in waiting { sendClip(clip, id: id, to: contact) }
             // The fallback pieces are copies of the story too, so they keep it uploading.
@@ -2915,12 +2939,13 @@ final class AppModel {
     private func receiveClipBlob(_ id: UUID, _ a: Attachment, from sender: Contact, persona: UUID?) {
         let fp = sender.fingerprint
         let key = ClipKey(id, persona)
-        guard removedStories["\(fp)|\(id)"] == nil, !clipFetching.contains(key) else { return }
+        let fetching = "\(fp)|\(key.stored)"
+        guard removedStories["\(fp)|\(id)"] == nil, !clipFetching.contains(fetching) else { return }
         if data.stories.contains(where: { $0.id == id && $0.author == fp && $0.persona == persona && $0.isReady }) { return }
-        if let at = mediaMessage(id, persona: .some(persona)), data.conversations[at.convo].persona == persona,
+        if let at = mediaMessage(id, persona: .some(persona), author: fp), data.conversations[at.convo].persona == persona,
            !Self.isPending(data.conversations[at.convo].messages[at.message]) { return }
         guard clipFetchingBy[fp, default: 0] < Self.maxClipsPerSender, let relay = blobClient() else { return }
-        clipFetching.insert(key)
+        clipFetching.insert(fetching)
         clipFetchingBy[fp, default: 0] += 1
         clipActivity[key] = Date()
         // Not the moment the pointer arrives: a download straight after a fetch would pair this phone's mailbox with the
@@ -2932,7 +2957,7 @@ final class AppModel {
             let clip = try? await BlobTransfer.download(a, from: relay) { _ in }
             await MainActor.run {
                 guard let self else { return }
-                self.clipFetching.remove(key)
+                self.clipFetching.remove(fetching)
                 self.clipFetchingBy[fp] = self.clipFetchingBy[fp].flatMap { $0 > 1 ? $0 - 1 : nil }
                 if let clip, self.finishClip(id, clip, author: fp, persona: persona) { self.spendToken(of: a) }
             }
@@ -2943,7 +2968,7 @@ final class AppModel {
     @discardableResult
     private func finishClip(_ id: UUID, _ clip: Data, author: String, persona: UUID?) -> Bool {
         let key = ClipKey(id, persona)
-        if let at = mediaMessage(id, persona: .some(persona)) {
+        if let at = mediaMessage(id, persona: .some(persona), author: author) {
             let message = data.conversations[at.convo].messages[at.message]
             let theirs = message.sender == author
             let mine = message.isMine && contact(author, in: persona)?.isSelf == true
@@ -3009,6 +3034,7 @@ final class AppModel {
         var message = Message(sender: "me", text: "", date: now, expiresAt: convo.disappearAfter.map { now.addingTimeInterval($0) }, reply: reply)
         message.attachment = a
         message.noForward = noForwardFlag(for: convo)
+        message.fileUploaded = false
         withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
         fileProgress[message.id] = 0
         fileFailed[message.id] = nil
@@ -3050,11 +3076,15 @@ final class AppModel {
         let message = convo.messages[m]
         let fallback = "📎 \(a.shownName) (a file: update Pulshade to open it)"
         let wire = WireMessage(id: message.id, conversation: sharedID(convo), kind: convo.kind == .broadcast ? .direct : convo.kind,
-                               text: fallback, image: nil, voice: nil, date: RelayClock.relay(message.date), expiresIn: convo.disappearAfter,
+                               text: fallback, image: nil, voice: nil, date: RelayClock.relay(message.date),
+                               expiresIn: message.expiresAt.map { max(1, $0.timeIntervalSince(message.date)) },
                                reply: message.reply.map { ReplyRef(id: $0.id, author: $0.author == "me" ? (myFingerprint(in: convo) ?? "") : $0.author,
                                                                    snippet: $0.snippet, picture: $0.picture) },
                                preview: nil, attachment: a, noForward: message.noForward)
         // A shared group gets one pointer, without tokens: the file stays until it's deleted or runs out.
+        data.conversations[i].messages[m].fileUploaded = true
+        // Kept at once: if the app is closed while the readers are registered, the file still counts as up.
+        save()
         if postIfGroup(.message(wire), in: id, message: message.id) { save(); return }
         let recipients = audience(convo)
         if recipients.isEmpty { setStatus(.sent, for: [message.id]); save(); return }
@@ -3064,6 +3094,9 @@ final class AppModel {
             guard let self else { return }
             let tokens = await self.registerReaders(for: recipients, of: a)
             await MainActor.run {
+                // Unsent or deleted while the readers were registered: nothing goes.
+                guard let (c, n) = self.messagePlace(message.id), self.data.conversations[c].messages[n].isMine else { return }
+                self.data.conversations[c].messages[n].readerTokens = tokens
                 for member in recipients {
                     var mine = wire
                     mine.attachment?.token = tokens?[Self.personKey(member)]
@@ -3108,6 +3141,14 @@ final class AppModel {
         }
     }
 
+    /// Where a message is: its chat's index and its own.
+    func messagePlace(_ id: UUID) -> (Int, Int)? {
+        for c in data.conversations.indices {
+            if let m = data.conversations[c].messages.firstIndex(where: { $0.id == id }) { return (c, m) }
+        }
+        return nil
+    }
+
     /// The chat a message is in.
     func conversationID(of message: UUID) -> Conversation.ID? {
         data.conversations.first { $0.messages.contains { $0.id == message } }?.id
@@ -3115,6 +3156,8 @@ final class AppModel {
 
     /// Stops a file that is on its way up, and tells the relay to forget what has gone.
     func cancelFile(_ messageID: UUID, in id: Conversation.ID) {
+        // Any pointer still waiting to go is taken back too, so nobody is sent a file that is about to be erased.
+        _ = withdrawOutgoing(messageID)
         fileTasks[messageID]?.cancel()
         fileTasks[messageID] = nil
         fileProgress[messageID] = nil
@@ -3240,7 +3283,18 @@ final class AppModel {
 
     /// The message a clip, photo or voice note that travels on its own belongs to: a chat video, or a message with a
     /// photo or voice note. Where it is.
-    private func mediaMessage(_ id: UUID, persona: UUID?? = nil) -> (convo: Int, message: Int)? {
+    /// `author`: who the media is from, when known. Ids are picked by their senders, so someone else's message under the
+    /// same id mustn't be taken for theirs: one of theirs is looked for first.
+    private func mediaMessage(_ id: UUID, persona: UUID?? = nil, author: String? = nil) -> (convo: Int, message: Int)? {
+        if let author {
+            let isSelf = data.contacts.contains { $0.fingerprint == author && $0.isSelf }
+            for c in data.conversations.indices where persona.map({ data.conversations[c].persona == $0 }) ?? true {
+                if let m = data.conversations[c].messages.lastIndex(where: {
+                    $0.id == id && ($0.sender == author || (isSelf && $0.isMine))
+                        && ($0.isVideo || $0.awaiting != nil || $0.image != nil || $0.voice != nil)
+                }) { return (c, m) }
+            }
+        }
         // One device can hold the same group message twice (two personas in one group): the persona says which.
         for c in data.conversations.indices where persona.map({ data.conversations[c].persona == $0 }) ?? true {
             if let m = data.conversations[c].messages.lastIndex(where: {
@@ -3831,6 +3885,27 @@ final class AppModel {
         return true
     }
 
+    /// A link preview's title or site name from someone else: one line, with no hidden or direction-changing marks.
+    static func previewLine(_ raw: String, max: Int) -> String? {
+        let line = String(ProfileText.strip(String(raw.prefix(max * 2))).map { $0.isNewline || $0 == "\t" ? " " : $0 })
+        let text = String(line.trimmingCharacters(in: .whitespaces).prefix(max))
+        return text.isEmpty ? nil : text
+    }
+
+    /// The picture above a received reply to a story, drawn from this device's copy of the story (never the sender's).
+    func fillStoryQuote(_ messageID: UUID, from story: Story) {
+        Task { [weak self] in
+            guard let self, let picture = await self.storyPicture(story) else { return }
+            for c in self.data.conversations.indices {
+                guard let m = self.data.conversations[c].messages.firstIndex(where: { $0.id == messageID }),
+                      self.data.conversations[c].messages[m].reply?.id == story.id else { continue }
+                self.data.conversations[c].messages[m].reply?.picture = picture
+                self.save()
+                return
+            }
+        }
+    }
+
     /// A photo shrunk for the quote above a reply to it. Nil when there's no photo, or it can't be made small enough.
     static func quotePicture(_ photo: Data?) -> Data? {
         guard let photo, let small = thumbnail(photo, side: 160), small.count <= ReplyRef.maxPicture,
@@ -3920,14 +3995,59 @@ final class AppModel {
     func unsend(_ messageID: UUID, in id: Conversation.ID) {
         guard let i = index(of: id) else { return }
         let convo = data.conversations[i]
-        guard convo.messages.contains(where: { $0.id == messageID && $0.isMine }) else { return }
+        guard let message = convo.messages.first(where: { $0.id == messageID && $0.isMine }) else { return }
         giftMessageRemoved(messageID)
-        eraseFiles(in: convo.messages.filter { $0.id == messageID })
+        // Whatever of it hasn't left yet (copies waiting to go, a file or photo still uploading) is stopped first.
+        let neverLeft = withdrawOutgoing(messageID) && message.status == .queued && convo.shared == nil
+        eraseFiles(in: [message])
         withAnimation(.easeOut(duration: 0.38)) { data.conversations[i].messages.removeAll { $0.id == messageID } }
-        if !postIfGroup(.unsend(ids: [messageID]), in: id) {
+        blankQuotes(of: [messageID], at: i, saying: "Message deleted")
+        // Nobody has it, so there's nothing to take back: an unsend would only tell them there was something.
+        if !neverLeft, !postIfGroup(.unsend(ids: [messageID]), in: id) {
             for member in audience(convo) { enqueue(.unsend(ids: [messageID]), to: member) }
         }
         save()
+    }
+
+    /// A reply quoting a message that's gone keeps no copy of it: the quote stays only as a marker that it's gone.
+    func blankQuotes(of gone: Set<UUID>, at i: Int, saying words: String) {
+        for m in data.conversations[i].messages.indices where data.conversations[i].messages[m].reply.map({ gone.contains($0.id) }) == true {
+            data.conversations[i].messages[m].reply?.snippet = words
+            data.conversations[i].messages[m].reply?.picture = nil
+        }
+    }
+
+    /// Stops everything of one of your messages that hasn't left this phone: its copies waiting in the queues, and a
+    /// file, photo, voice note or video still uploading (whose pointer would otherwise still go out when it's done).
+    /// True when nothing of it was already on its way.
+    @discardableResult
+    func withdrawOutgoing(_ messageID: UUID) -> Bool {
+        fileTasks[messageID]?.cancel()
+        fileTasks[messageID] = nil
+        fileProgress[messageID] = nil
+        fileFailed[messageID] = nil
+        clipUploads[messageID]?.cancel()
+        clipUploads[messageID] = nil
+        clipWaiting[messageID] = nil
+        unsentMessages.remove(messageID)
+        let carries: (Payload) -> Bool = { payload in
+            if payload.storyID == messageID { return true }
+            if case let .clipBlob(id, _) = payload { return id == messageID }
+            return false
+        }
+        var onItsWay = data.outbox.contains { ($0.message == messageID || $0.story == messageID) && sendingIDs.contains($0.id) }
+        data.outbox.removeAll { ($0.message == messageID || $0.story == messageID) && !sendingIDs.contains($0.id) }
+        for c in data.contacts.indices {
+            for d in data.contacts[c].devices.indices
+            where data.contacts[c].devices[d].pending.contains(where: { $0.message == messageID || $0.resendOf == messageID || carries($0.payload) }) {
+                data.contacts[c].devices[d].pending.removeAll { $0.message == messageID || $0.resendOf == messageID || carries($0.payload) }
+            }
+        }
+        for c in data.conversations.indices where data.conversations[c].shared?.outbox.contains(where: { $0.message == messageID }) == true {
+            // A group post already handed over can't be called back; one still waiting is just dropped.
+            onItsWay = true
+        }
+        return !onItsWay
     }
 
     /// Tapping the same emoji again removes it.
@@ -4049,9 +4169,28 @@ final class AppModel {
         applyTimer(seconds, at: i)
         let convo = data.conversations[i]
         if convo.kind == .direct {
-            for member in audience(convo) { enqueue(.disappearing(conversation: nil, seconds: seconds), to: member) }
+            // Later than any change seen in this chat, theirs included, so a change made after seeing theirs wins.
+            let held = convo.timerStamp ?? 0
+            let stamp = max(nextProfileStamp(), held == .max ? held : held + 1)
+            data.conversations[i].timerStamp = stamp
+            data.conversations[i].timerBy = myFingerprint(in: convo)
+            for member in audience(convo) { enqueue(.disappearing(conversation: nil, seconds: seconds, stamp: stamp), to: member) }
         }
         save()
+    }
+
+    /// Whether a timer change from someone in a direct chat beats the one in force. The later stamp wins, and the same
+    /// stamp goes to the larger fingerprint, so when two changes cross, both phones keep the same one. A change with no
+    /// stamp (an app from before build 26) counts as the newest, as it always did.
+    func timerChangeWins(_ stamp: UInt64?, by fingerprint: String, at i: Int) -> Bool {
+        guard let stamp, let held = data.conversations[i].timerStamp else { return true }
+        if stamp != held { return stamp > held }
+        return fingerprint > (data.conversations[i].timerBy ?? "")
+    }
+
+    /// The highest timer stamp taken from someone else: a day past this phone's clock.
+    static func latestTimerStamp(now: Date = Date()) -> UInt64 {
+        UInt64(max(0, now.timeIntervalSince1970 * 1000)) + 86_400_000
     }
 
     func applyTimer(_ seconds: TimeInterval?, at i: Int) {
@@ -4066,9 +4205,13 @@ final class AppModel {
         var changed = false
         for i in data.conversations.indices where data.conversations[i].messages.contains(where: { ($0.expiresAt ?? .distantFuture) <= now }) {
             let going = data.conversations[i].messages.filter { ($0.expiresAt ?? .distantFuture) <= now }
+            for m in going where m.isMine && (fileTasks[m.id] != nil || clipUploads[m.id] != nil) { withdrawOutgoing(m.id) }
+            // Its banner may still show the words (with full notifications on): gone with it.
+            if going.contains(where: { !$0.isMine }) { Notifier.shared.clear(data.conversations[i].id) }
             eraseFiles(in: going)
             deleteStoredMedia(in: going)
             withAnimation(.smooth) { data.conversations[i].messages.removeAll { ($0.expiresAt ?? .distantFuture) <= now } }
+            blankQuotes(of: Set(going.map(\.id)), at: i, saying: "Message disappeared")
             clampUnread(i)
             changed = true
         }
@@ -4142,6 +4285,11 @@ final class AppModel {
     /// broadcast lists are your own send list, so they only go here.
     func delete(_ id: Conversation.ID) {
         guard let convo = conversation(id) else { return }
+        // A message request goes from this phone only: the stranger isn't told it was seen, or when.
+        if convo.isRequest == true {
+            declineMessageRequest(id)
+            return
+        }
         switch convo.kind {
         case .broadcast:
             break
@@ -4211,6 +4359,7 @@ final class AppModel {
 
     func removeLocally(_ id: Conversation.ID) {
         if let convo = conversation(id) {
+            for m in convo.messages where m.isMine && (fileTasks[m.id] != nil || clipUploads[m.id] != nil) { withdrawOutgoing(m.id) }
             eraseFiles(in: convo.messages)
             deleteStoredMedia(in: convo.messages)
         }
@@ -4263,7 +4412,8 @@ final class AppModel {
         index(of: group) == nil ? (group, nil) : (Conversation.localID(group: group, persona: persona), group)
     }
 
-    func setStatus(_ status: MessageStatus, for ids: [UUID]) {
+    func setStatus(_ status: MessageStatus, for list: [UUID]) {
+        let ids = Set(list)
         for c in data.conversations.indices {
             for m in data.conversations[c].messages.indices
                 where data.conversations[c].messages[m].isMine && ids.contains(data.conversations[c].messages[m].id) {
@@ -4499,7 +4649,7 @@ final class AppModel {
         let key = ClipKey(id, persona)
         guard let pending = data.clipParts[key.stored], pending.isComplete else { return }
         // A video in a chat: from whoever wrote the message (or, for one of your own, from another of your devices).
-        if let at = mediaMessage(id, persona: .some(pending.persona)) {
+        if let at = mediaMessage(id, persona: .some(pending.persona), author: pending.author) {
             let message = data.conversations[at.convo].messages[at.message]
             let theirs = message.sender == pending.author
             let mine = message.isMine && contact(pending.author, in: pending.persona)?.isSelf == true
@@ -5697,6 +5847,42 @@ final class AppModel {
     /// The chats waiting under Message requests, for the persona in use.
     var messageRequests: [Conversation] { sortedConversations.filter { $0.isRequest == true } }
 
+    /// The contact whose name someone not in your contacts goes by (or nearly), so the chat list and requests can say it
+    /// isn't them. Nil when the name is nobody's here.
+    func lookalike(of name: String, fingerprint: String, persona: UUID?) -> String? {
+        let theirs = Self.nameKey(name)
+        guard theirs.count >= 2 else { return nil }
+        for c in data.contacts where c.persona == persona && !c.hidden && !c.isSelf && c.fingerprint != fingerprint {
+            if Self.nameKey(c.displayName) == theirs || Self.nameKey(c.name) == theirs { return c.displayName }
+        }
+        return nil
+    }
+
+    /// The same for the other person in a chat, when they aren't in your contacts.
+    func lookalike(in convo: Conversation) -> String? {
+        guard isStranger(in: convo), let fp = convo.members.first, let c = contact(fp, in: convo.persona) else { return nil }
+        return lookalike(of: c.name.isEmpty ? convo.title : c.name, fingerprint: fp, persona: convo.persona)
+    }
+
+    /// A name as it reads: case, accents, width, hidden marks, spaces and letters from other scripts that look the same set aside.
+    static func nameKey(_ name: String) -> String {
+        let plain = ProfileText.strip(name)
+        let latin = plain.applyingTransform(.toLatin, reverse: false) ?? plain
+        let folded = latin.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        return String(folded.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(Character.init))
+    }
+
+    /// The mailboxes message requests from strangers arrive at, fetched without the relay noting their mail as collected
+    /// (`RelayClient.setQuiet`): until you take the chat in, they don't learn when your phone picked it up.
+    func quietMailboxes() -> Set<Data> {
+        var keys = Set<Data>()
+        for convo in data.conversations where convo.isRequest == true {
+            guard let fp = convo.members.first, let c = contact(fp, in: convo.persona) else { continue }
+            keys.formUnion(Self.mailboxes(of: c))
+        }
+        return keys
+    }
+
     /// Whether the other person in a one-to-one chat is someone not in your contacts.
     func isStranger(in convo: Conversation) -> Bool {
         guard convo.kind == .direct, let fp = convo.members.first, let c = contact(fp, in: convo.persona) else { return false }
@@ -6650,8 +6836,9 @@ final class AppModel {
         seal(spare ? .spareAccept(myDevice(for: i), signed) : .sessionAccept(signed), contact: i, device: d)
         // Someone who used a link that left the app isn't a contact yet: they get the name and picture, and the rest of
         // the profile only once their chat is taken in (`takeRequest`).
-        var withheld = false
-        if case .hello = context { withheld = data.contacts[i].hidden && data.contacts[i].viaCode == nil && !data.contacts[i].isSelf }
+        // Whatever started the keys (a first hello, a new device, keys asked for again): a modified app mustn't get the full
+        // profile just by starting them over another way.
+        let withheld = profileWithheld(contact: i)
         let first: Payload = data.contacts[i].isSelf ? .sync(.hello)
             : profilePayload(data.contacts[i].persona, for: data.contacts[i].fingerprint, nameOnly: withheld)
         data.contacts[i].devices[d].pending.insert(PendingPayload(payload: first, message: nil), at: 0)
@@ -6691,7 +6878,7 @@ final class AppModel {
         keyResendAt[key] = now
         for message in due {
             resentAt[message.id] = (now, (resentAt[message.id]?.count ?? 0) + 1)
-            data.contacts[i].devices[d].pending.append(PendingPayload(payload: .message(wireForResend(message, in: convo)),
+            data.contacts[i].devices[d].pending.append(PendingPayload(payload: .message(wireForResend(message, in: convo, for: data.contacts[i])),
                                                                      message: nil, resendOf: message.id))
         }
         sendPending(contact: i)
@@ -7002,9 +7189,8 @@ final class AppModel {
                 let missing = audience(convo)
                 guard !missing.isEmpty else { continue }
                 resentAt[message.id] = (Date(), (resentAt[message.id]?.count ?? 0) + 1)
-                let wire = wireForResend(message, in: convo)
                 // Not marked queued: it stays "sent" until the receipt comes, which is what makes it worth sending again.
-                for member in missing { enqueue(.message(wire), to: member, resendOf: message.id) }
+                for member in missing { enqueue(.message(wireForResend(message, in: convo, for: member)), to: member, resendOf: message.id) }
             }
         }
     }
@@ -7179,6 +7365,14 @@ final class AppModel {
         for convo in data.conversations where convo.kind != .channel {
             // Only the newest ones need looking at. Videos aren't here: their clip has its own upload and retries.
             for message in convo.messages.suffix(200) where message.isMine && message.status == .queued && !message.isSystem && !message.isVideo {
+                // A file shows its own upload. One whose upload stopped with the app (it can't carry on: the prepared
+                // file was only in memory) says so, and tapping it takes it away to be sent again.
+                if message.fileNotUp {
+                    if fileTasks[message.id] == nil, fileFailed[message.id] == nil {
+                        fileFailed[message.id] = "The upload was cut short. Tap to remove it, then send the file again."
+                    }
+                    continue
+                }
                 let since = retriedAt[message.id] ?? message.date
                 if !going.contains(message.id) || now.timeIntervalSince(since) > Self.unsentAfter { found.insert(message.id) }
             }
@@ -7190,7 +7384,9 @@ final class AppModel {
     /// the queue first, so it can't go twice. Someone who did get the first copy just ignores the second.
     func retrySend(_ id: UUID, in conversation: Conversation.ID) {
         guard let convo = self.conversation(conversation), convo.kind != .channel,
-              let message = convo.messages.first(where: { $0.id == id && $0.isMine && !$0.isVideo }) else { return }
+              let message = convo.messages.first(where: { $0.id == id && $0.isMine && !$0.isVideo }),
+              // A file still going up (or cut short) has nothing to send yet: its own card shows how it's doing.
+              !message.fileNotUp else { return }
         data.outbox.removeAll { $0.message == id && !sendingIDs.contains($0.id) }
         for i in data.contacts.indices {
             for d in data.contacts[i].devices.indices where data.contacts[i].devices[d].pending.contains(where: { $0.message == id }) {
@@ -7199,12 +7395,12 @@ final class AppModel {
         }
         retriedAt[id] = Date()
         unsentMessages.remove(id)
-        let wire = wireForResend(message, in: convo)
         if convo.shared != nil {
             // Still waiting to go in the outbox: it goes from there. Otherwise posted again (members ignore a repeat).
+            let wire = wireForResend(message, in: convo)
             if !(convo.shared?.outbox.contains { $0.message == id } ?? false) { postIfGroup(.message(wire), in: conversation, message: id) }
         } else if !convo.isOldFormat {
-            for member in audience(convo) { enqueue(.message(wire), to: member, message: id) }
+            for member in audience(convo) { enqueue(.message(wireForResend(message, in: convo, for: member)), to: member, message: id) }
         }
         save()
         kick()
@@ -7277,6 +7473,27 @@ final class AppModel {
 
     /// A device has the message. A direct chat's tick follows its receipts (read ones too, when they're on). A group's mail
     /// is "sent" once it's in the mailbox: nobody confirms it one by one.
+    /// The most message ids one receipt, collected note or unsend is read for. Ours go in batches well under it
+    /// (`sendDueReceipts`); a list longer than this is someone trying to keep this phone busy.
+    static let maxIDsPerSignal = 2000
+
+    /// `noteDelivery` for a whole receipt at once: the chats are gone through once, not once for every id, so a receipt
+    /// listing thousands of made-up ids can't freeze the app.
+    func noteDeliveries(of ids: [UUID], by fingerprint: String, read: Bool) {
+        let wanted = Set(ids.prefix(Self.maxIDsPerSignal))
+        guard !wanted.isEmpty else { return }
+        let status: MessageStatus = read ? .read : .delivered
+        for c in data.conversations.indices
+        where (data.conversations[c].kind == .direct || data.conversations[c].kind == .broadcast)
+            // Only from someone the message went to: another contact who learned its id can't tick it.
+            && data.conversations[c].members.contains(fingerprint) {
+            for m in data.conversations[c].messages.indices
+            where data.conversations[c].messages[m].isMine && wanted.contains(data.conversations[c].messages[m].id) {
+                data.conversations[c].messages[m].advance(to: status)
+            }
+        }
+    }
+
     func noteDelivery(of id: UUID, by fingerprint: String, read: Bool) {
         for c in data.conversations.indices {
             guard data.conversations[c].messages.contains(where: { $0.id == id && $0.isMine }) else { continue }
@@ -7291,7 +7508,15 @@ final class AppModel {
 
     /// A message rebuilt as it goes out again. It must carry everything the first copy did: a file's pointer that
     /// only travelled with the lost copy can't be fetched, so the retry would show as an empty bubble.
-    func wireForResend(_ message: Message, in convo: Conversation) -> WireMessage {
+    /// A file's pointer as it goes again to one person: with their token, so the relay can still erase it once all have it.
+    private func resendPointer(_ message: Message, for member: Contact?) -> Attachment? {
+        guard var a = message.attachment else { return nil }
+        a.token = member.flatMap { message.readerTokens?[Self.personKey($0)] }
+        a.collected = nil
+        return a
+    }
+
+    func wireForResend(_ message: Message, in convo: Conversation, for member: Contact? = nil) -> WireMessage {
         let mine = me(convo.persona)?.fingerprint
         let reply = message.reply.map {
             ReplyRef(id: $0.id, author: $0.author == "me" ? (mine ?? "") : $0.author,
@@ -7301,10 +7526,11 @@ final class AppModel {
                            kind: convo.kind == .broadcast ? .direct : convo.kind,
                            text: message.text, image: message.image, voice: message.voice,
                            date: RelayClock.relay(message.date),
-                           expiresIn: message.expiresAt == nil ? nil : convo.disappearAfter,
+                           // The message's own timer, not the chat's now: it may have been changed since.
+                           expiresIn: message.expiresAt.map { max(1, $0.timeIntervalSince(message.date)) },
                            reply: reply, preview: message.preview, note: message.note,
                            mentions: message.mentions.isEmpty ? nil : message.mentions,
-                           attachment: message.attachment?.kind == .file ? message.attachment : nil,
+                           attachment: message.attachment?.kind == .file && !message.fileNotUp ? resendPointer(message, for: member) : nil,
                            noForward: message.noForward, forwarded: message.forwarded)
     }
 
@@ -7974,6 +8200,7 @@ final class AppModel {
                 let started = Date()
                 // Group mailboxes are read from where each was left, alongside the lane's own.
                 let cursors = groupCursors(for: lane)
+                RelayClient.setQuiet(quietMailboxes())
                 let (envelopes, groupMail, more, readToEnd) = try await client.fetch(Array(mine), groups: cursors.map { ($0.key, $0.after) }, wait: wait)
                 if lane.relay == nil { noteRelay(reached: true) }
                 // Whatever is handled below comes before any housekeeping that reads this.
@@ -9257,7 +9484,7 @@ final class AppModel {
             // A friend's phone has these envelopes of yours, said by its notification helper while it was locked
             // (see `LockedDelivery`): the second tick, before they've opened Pulshade.
             let ids = digests.compactMap { data.sentDigests[$0.hex]?.message }
-            if !ids.isEmpty { withAnimation(.smooth) { for id in ids { noteDelivery(of: id, by: fp, read: false) } } }
+            if !ids.isEmpty { withAnimation(.smooth) { noteDeliveries(of: ids, by: fp, read: false) } }
             return .handled
         case let .ratchet(message):
             // A message from a device this account hasn't met yet (its hello may be right behind in the same
@@ -9305,6 +9532,11 @@ final class AppModel {
                 let since = [link.answeredAt, link.acceptedHelloAt, link.spareTakenAt].compactMap { $0 }.max()
                 if link.session != nil,
                    RelayClock.now.timeIntervalSince(opened.sentAt) > Self.replayWindow || since.map({ opened.sentAt < $0 }) == true {
+                    return .handled
+                }
+                // Sent no later than the newest digest the table had to let go of: very likely one read already that the
+                // relay is sending again, so no new keys over it either.
+                if link.session != nil, let floor = data.seenEnvelopes[SeenPool.ratchet.floorKey!], opened.sentAt <= floor {
                     return .handled
                 }
                 // Signed by their account, yet this device's keys can't open it: the two are out of step (a backup that
@@ -9556,7 +9788,7 @@ final class AppModel {
         case let .receipt(ids, read):
             // With read receipts off you don't see other people's either.
             let seen = read == true && data.security.readReceipts
-            withAnimation(.smooth) { for id in ids { noteDelivery(of: id, by: fp, read: seen) } }
+            withAnimation(.smooth) { noteDeliveries(of: ids, by: fp, read: seen) }
         case let .story(id, style, date, lasts, loops):
             // Already taken back: a late or repeated copy mustn't bring it back. And only a friend's: someone you only
             // share a group with doesn't get to show you stories, whatever their app sends.
@@ -9675,7 +9907,7 @@ final class AppModel {
             // unless the user has just asked for that item again.
             if !mediaRequested.contains(id), data.stories.contains(where: { $0.id == id && $0.author == fp && $0.persona == persona
                 && ($0.isReady || $0.mediaDropped == true) }) { break }
-            if let at = mediaMessage(id, persona: .some(persona)), data.conversations[at.convo].persona == persona,
+            if let at = mediaMessage(id, persona: .some(persona), author: fp), data.conversations[at.convo].persona == persona,
                (data.conversations[at.convo].messages[at.message].mediaDropped == true
                 || !Self.isPending(data.conversations[at.convo].messages[at.message])), !mediaRequested.contains(id) { break }
             guard (1...StoryClipPieces.maxPieces).contains(of), (0..<of).contains(index), bytes.count <= StoryClipPieces.framedSize,
@@ -9685,7 +9917,15 @@ final class AppModel {
                         && data.clipParts.values.filter { $0.author == fp }.count < Self.maxClipsPerSender)
             else { break }
             var pending = data.clipParts[key.stored] ?? ClipParts(id: id, author: fp, persona: persona, of: of)
-            guard pending.author == fp, pending.persona == persona else { break }
+            // Pieces under this id were started by someone else: the one whose message or story it really is takes the
+            // place over, so another member can't block their media by sending pieces under its id first.
+            if pending.author != fp || pending.persona != persona {
+                let owns = mediaMessage(id, persona: .some(persona), author: fp).map {
+                    data.conversations[$0.convo].messages[$0.message].sender == fp
+                } ?? data.stories.contains { $0.id == id && $0.author == fp && $0.persona == persona }
+                guard owns else { break }
+                pending = ClipParts(id: id, author: fp, persona: persona, of: of)
+            }
             // Cut differently from the pieces already here (their app or mine updated part-way): start over with these.
             if pending.of != of { pending = ClipParts(id: id, author: fp, persona: persona, of: of) }
             pending.parts[index] = bytes
@@ -9764,7 +10004,7 @@ final class AppModel {
             data.clipParts = data.clipParts.filter { !($0.value.author == fp && $0.value.persona == persona) }
             withAnimation { data.stories.removeAll { $0.author == fp && $0.persona == persona } }
         case let .unsend(ids):
-            applyUnsend(ids, from: sender)
+            applyUnsend(Array(ids.prefix(Self.maxIDsPerSignal)), from: sender)
         case let .reaction(message, emoji):
             applyReaction(emoji, to: message, from: sender)
         case let .typing(shared):
@@ -9791,11 +10031,10 @@ final class AppModel {
             } else if !here {
                 online[key] = nil
             }
-        case let .disappearing(shared, seconds):
+        case let .disappearing(shared, seconds, stamp):
             // Only in a direct chat: a group's timer is part of its settings.
-            guard shared == nil, let i = conversationIndex(shared, from: sender, create: true),
-                  data.conversations[i].disappearAfter != seconds else { break }
-            // An unknown or out-of-range value is ignored, not applied as "turn the timer off".
+            guard shared == nil else { break }
+            // An unknown or out-of-range value is ignored, not applied as "turn the timer off", and leaves no stamp behind.
             let valid: TimeInterval?
             if let seconds {
                 guard let timer = Disappear(rawValue: seconds) else { break }
@@ -9803,6 +10042,16 @@ final class AppModel {
             } else {
                 valid = nil
             }
+            guard let i = conversationIndex(shared, from: sender, create: true) else { break }
+            // A stamp can't be more than a day ahead of this phone's clock, so a made-up one can't pin the timer for good.
+            let stamp = stamp.map { min($0, Self.latestTimerStamp()) }
+            // An older change arriving late, or one that crossed with a later one of yours, is ignored.
+            guard timerChangeWins(stamp, by: fp, at: i) else { break }
+            if let stamp {
+                data.conversations[i].timerStamp = stamp
+                data.conversations[i].timerBy = fp
+            }
+            guard data.conversations[i].disappearAfter != valid else { break }
             applyTimer(valid, at: i)
         case .burn:
             forget(sender)
@@ -10058,19 +10307,32 @@ final class AppModel {
         let expires = wire.expiresIn.map { date.addingTimeInterval(min($0, Disappear.longest)) }
         if let expires, expires <= Date() { return }
         let mine = myFingerprint(in: data.conversations[i])
+        // A quoted story found here: its picture is drawn from this device's copy once the message is in (below).
+        var quotedStory: Story?
         let reply = wire.reply.map { quoted in
             // Attribute a quote only from what this device already holds: a message in this chat, or a story here.
             // Never trust the author the sender claims, and never show an author for something not found locally.
-            let known = data.conversations[i].messages.first { $0.id == quoted.id }?.sender
-                ?? data.stories.first { $0.id == quoted.id }?.author
-            let author = known.map { $0 == mine ? "me" : $0 } ?? ""
-            return ReplyRef(id: quoted.id, author: author, snippet: String(quoted.snippet.prefix(120)),
+            // When it is found, the words and picture come from this device's copy too, so nobody can put words under
+            // someone's name that they never wrote.
+            if let local = data.conversations[i].messages.first(where: { $0.id == quoted.id }) {
+                return ReplyRef(id: quoted.id, author: local.sender == mine ? "me" : local.sender,
+                                snippet: Self.snippet(of: local), picture: Self.quotePicture(imageData(for: local)))
+            }
+            if let story = data.stories.first(where: { $0.id == quoted.id }) {
+                quotedStory = story
+                return ReplyRef(id: quoted.id, author: story.author == mine ? "me" : story.author,
+                                snippet: Self.snippet(of: story), picture: nil)
+            }
+            return ReplyRef(id: quoted.id, author: "", snippet: String(quoted.snippet.prefix(120)),
                             picture: quoted.picture.flatMap { $0.count <= ReplyRef.maxPicture && PlatformImage.checked($0) != nil ? $0 : nil })
         }
         let preview = wire.preview.flatMap { p in
-            !LinkPreviews.isWebLink(p.url) ? nil  // only plain http(s) links
-                : LinkPreview(url: p.url, title: p.title.map { String($0.prefix(200)) }, site: p.site.map { String($0.prefix(80)) },
-                              image: p.image.flatMap { $0.count <= 400_000 ? $0 : nil })
+            // Only plain http(s) links, and only for the link the message itself starts with: a card can't point
+            // somewhere other than what its words show.
+            !LinkPreviews.isWebLink(p.url) || LinkPreviews.firstLink(in: wire.text)?.absoluteString != p.url ? nil
+                : LinkPreview(url: p.url, title: p.title.flatMap { Self.previewLine($0, max: 200) },
+                              site: p.site.flatMap { Self.previewLine($0, max: 80) },
+                              image: p.image.flatMap { $0.count <= 400_000 && PlatformImage.checked($0) != nil ? $0 : nil })
         }
         // A picture too big to decode is left off; the words stay.
         let picture = wire.image.flatMap { ImageLimits.isReasonable($0) || $0.isEmpty ? $0 : nil }
@@ -10178,6 +10440,7 @@ final class AppModel {
         typing[data.conversations[i].id]?[sender.fingerprint] = nil
         withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
         if Self.isPending(message) { assembleClip(wire.id, persona: data.conversations[i].persona) }
+        if let quotedStory { fillStoryQuote(message.id, from: quotedStory) }
         // Someone you blocked, in a group you share: kept (folded away in the chat) but quiet.
         let blockedSender = foldedAsBlocked(message, in: data.conversations[i])
         if !blockedSender {
@@ -10276,7 +10539,12 @@ final class AppModel {
         pendingReceipts.removeAll { $0.due <= now }
         for batch in due {
             if let c = contact(batch.fingerprint, in: batch.persona) {
-                enqueue(.receipt(ids: batch.ids, read: batch.read ? true : nil), to: c)
+                // In pieces well under what the other phone reads of one (`maxIDsPerSignal`).
+                if batch.ids.isEmpty { enqueue(.receipt(ids: [], read: batch.read ? true : nil), to: c) }
+                for start in stride(from: 0, to: batch.ids.count, by: 500) {
+                    let ids = Array(batch.ids[start..<min(start + 500, batch.ids.count)])
+                    enqueue(.receipt(ids: ids, read: batch.read ? true : nil), to: c)
+                }
             }
         }
     }
@@ -10286,10 +10554,22 @@ final class AppModel {
         for i in data.conversations.indices
         where !data.conversations[i].isOldFormat
             && data.conversations[i].messages.contains(where: { ids.contains($0.id) && $0.sender == sender.fingerprint }) {
+            // What was stored of them (photos, voice notes, videos in the sealed pool) goes too, and so does a banner that
+            // may still show the words.
+            let going = data.conversations[i].messages.filter { ids.contains($0.id) && $0.sender == sender.fingerprint }
+            deleteStoredMedia(in: going)
+            for m in going {
+                let key = ClipKey(m.id, data.conversations[i].persona)
+                clipActivity[key] = nil
+                data.clipParts[key.stored] = nil
+            }
+            Notifier.shared.clear(data.conversations[i].id)
             withAnimation(.easeOut(duration: 0.38)) {
                 data.conversations[i].messages.removeAll { ids.contains($0.id) && $0.sender == sender.fingerprint }
             }
+            blankQuotes(of: Set(going.map(\.id)), at: i, saying: "Message deleted")
             clampUnread(i)
+            rebuildReceivedMedia()
         }
     }
 

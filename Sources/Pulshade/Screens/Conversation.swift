@@ -1524,6 +1524,7 @@ fileprivate struct Bubble: View, Equatable {
                 .modifier(ImageViewerCover(isPresented: $viewingImage, data: data,
                                            title: message.isMine ? "You" : senderName, date: message.date,
                                            caption: message.text.isEmpty ? nil : message.text,
+                                           canSave: model.canCopy(message),
                                            source: (message.id, zoomSpace)))
                 .accessibilityLabel("Photo")
                 .accessibilityAddTraits(.isButton)

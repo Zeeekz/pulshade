@@ -90,7 +90,8 @@ struct FileBubble: View {
         let erases = attachment.token != nil
         Task {
             if let data = try? await model.openFile(of: message) {
-                opened = OpenedFile(name: attachment.shownName, type: attachment.type, data: data, erased: erases)
+                opened = OpenedFile(name: attachment.shownName, type: attachment.type, data: data, erased: erases,
+                                    canSave: model.canCopy(message))
             }
         }
     }
@@ -104,6 +105,8 @@ struct OpenedFile: Identifiable {
     var data: Data
     /// The relay has been told it's here and erases it once everyone has it: this is the only time it can be opened.
     var erased = false
+    /// False for someone else's file sent with forwarding off: it can be looked at, not saved or copied.
+    var canSave = true
 }
 
 /// What an opened file shows: a picture or text from memory, and, for anything else, what it is. "Save a copy" is the one
@@ -130,7 +133,7 @@ private struct FileSheet: View {
                 if let image {
                     Image(platformImage: image).resizable().scaledToFit()
                 } else if let text {
-                    ScrollView { Text(text).font(.system(size: 13, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    ScrollView { Text(text).font(.system(size: 13, design: .monospaced)).selectable(file.canSave).frame(maxWidth: .infinity, alignment: .leading) }
                 } else {
                     VStack(spacing: 8) {
                         Image(systemName: "doc").font(.system(size: 44)).foregroundStyle(Ink.dim)
@@ -140,12 +143,17 @@ private struct FileSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            Text(file.erased
-                 ? "Opened from memory only and erased from the server. Saving a copy makes an unencrypted file on this device."
-                 : "Opened from memory only. Saving a copy puts an unencrypted file on this device.")
-                .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
-            Button("Save a copy…") { saving = true }
-                .buttonStyle(.borderedProminent)
+            if file.canSave {
+                Text(file.erased
+                     ? "Opened from memory only and erased from the server. Saving a copy makes an unencrypted file on this device."
+                     : "Opened from memory only. Saving a copy puts an unencrypted file on this device.")
+                    .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
+                Button("Save a copy…") { saving = true }
+                    .buttonStyle(.borderedProminent)
+            } else {
+                Text("Opened from memory only. The sender turned off forwarding, so it can't be saved.")
+                    .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
+            }
         }
         .padding(20)
         .frame(minWidth: 360, minHeight: 360)

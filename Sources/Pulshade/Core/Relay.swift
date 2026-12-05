@@ -395,6 +395,16 @@ final class RelayPinning: NSObject, URLSessionDataDelegate {
 
 /// Talks to a relay over HTTP, directly or over Tor. No cookies, no cache, no identifying headers.
 struct RelayClient {
+    /// Mailboxes of message requests from strangers: fetched as "quiet", so the relay doesn't note that their mail
+    /// reached this phone (`/v1/collected`), which would tell the stranger when it was picked up. Set by `AppModel`.
+    private static let quietKeys = OSAllocatedUnfairLock(initialState: Set<Data>())
+    static func setQuiet(_ keys: Set<Data>) { quietKeys.withLock { $0 = keys } }
+    private static func quietIndexes(of keys: [Data]) -> [Int] {
+        let quiet = quietKeys.withLock { $0 }
+        guard !quiet.isEmpty else { return [] }
+        return keys.indices.filter { quiet.contains(keys[$0]) }
+    }
+
     var base: URL
     /// Requests on different lanes never share a connection, so the relay can't group them by it. Over Tor
     /// each lane also has its own circuits, so they arrive from different addresses.
@@ -639,14 +649,16 @@ struct RelayClient {
     /// With `wait`, the relay holds the request open for up to that many seconds and answers the moment mail
     /// lands, so it arrives straight away instead of at the next check. Relays from before that answer at once.
     func fetch(_ receiveKeys: [Data], wait: Int = 0) async throws -> [RelayEnvelope] {
-        struct Request: Encodable { var keys: [String]; var wait: Int }
+        struct Request: Encodable { var keys: [String]; var wait: Int; var quiet: [Int]? }
         struct Item: Decodable { var k: Int; var id: UInt64; var blob: String; var age: Double? }
         struct Response: Decodable { var items: [Item] }
         var all: [RelayEnvelope] = []
         let chunks = stride(from: 0, to: receiveKeys.count, by: 256).map { Array(receiveKeys[$0..<min($0 + 256, receiveKeys.count)]) }
         for chunk in chunks {
             // Only a lane's single fetch waits; with more keys than fit in one, it's a plain check.
-            let body = try JSONEncoder().encode(Request(keys: chunk.map(\.hex), wait: chunks.count == 1 ? wait : 0))
+            let quiet = Self.quietIndexes(of: chunk)
+            let body = try JSONEncoder().encode(Request(keys: chunk.map(\.hex), wait: chunks.count == 1 ? wait : 0,
+                                                       quiet: quiet.isEmpty ? nil : quiet))
             let (data, raw) = try await post("v1/fetch", body, timeout: TimeInterval(20 + wait))
             RelayClock.note(raw)
             guard data.count <= Self.maxResponse else { throw URLError(.dataLengthExceedsMaximum) }
@@ -724,7 +736,7 @@ struct RelayClient {
     private func fetchOnce(_ receiveKeys: [Data], groups: [(key: Data, after: UInt64)], wait: Int) async throws
         -> (envelopes: [RelayEnvelope], groups: [GroupMail], more: Bool) {
         struct Cursor: Encodable { var key: String; var after: UInt64 }
-        struct Request: Encodable { var keys: [String]; var wait: Int; var groups: [Cursor] }
+        struct Request: Encodable { var keys: [String]; var wait: Int; var groups: [Cursor]; var quiet: [Int]? }
         struct Item: Decodable { var k: Int; var id: UInt64; var blob: String; var age: Double? }
         struct GroupItem: Decodable { var g: Int; var seq: UInt64; var blob: String; var age: Double? }
         struct Response: Decodable { var items: [Item]; var groups: [GroupItem]?; var more: Bool? }
@@ -732,8 +744,10 @@ struct RelayClient {
         // Group mailboxes take room in the same request, so only as many plain keys go with them as fit.
         let keys = Array(receiveKeys.prefix(max(0, 512 - groups.count)))
         let rest = Array(receiveKeys.dropFirst(keys.count))
+        let quiet = Self.quietIndexes(of: keys)
         let body = try JSONEncoder().encode(Request(keys: keys.map(\.hex), wait: rest.isEmpty ? wait : 0,
-                                                   groups: groups.map { Cursor(key: $0.key.hex, after: $0.after) }))
+                                                   groups: groups.map { Cursor(key: $0.key.hex, after: $0.after) },
+                                                   quiet: quiet.isEmpty ? nil : quiet))
         let (data, raw) = try await post("v1/fetch", body, timeout: TimeInterval(20 + wait))
         RelayClock.note(raw)
         guard data.count <= Self.maxResponse else { throw URLError(.dataLengthExceedsMaximum) }

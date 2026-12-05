@@ -41,4 +41,8 @@ extension AppModel {
         return result.isEmpty ? nil : result
     }
     private static var thumbnailCache: [String: Data] = [:]
+
+    /// Forgets the shrunk pictures, with the rest of what's in memory for the account that was open (Burn, locking,
+    /// another account opened).
+    static func forgetThumbnails() { thumbnailCache.removeAll() }
 }

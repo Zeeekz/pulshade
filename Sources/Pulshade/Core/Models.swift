@@ -756,6 +756,13 @@ struct Message: Codable, Identifiable, Equatable {
     /// two ticks, but `status` stays where it is: only their app's own receipt says it could be opened, and until then it
     /// is still sent again when due.
     var reachedAt: Date? = nil
+    /// On a file of yours: true once it was all on the relay and its pointer went out (`AppModel.finishUpload`). Until
+    /// then (false) there's nothing to send again: the pointer would name a file that isn't (all) there. Nil on files from
+    /// before build 26, which count as uploaded: their pointers may already be waiting to go.
+    var fileUploaded: Bool? = nil
+    /// On a file of yours: each person's token for collecting it (by `AppModel.personKey`), so a copy sent again still
+    /// lets the relay erase the file once they all have it.
+    var readerTokens: [String: Data]? = nil
 
     /// What the ticks show: delivered once the relay said it reached their phone, even before their app's receipt.
     var shownStatus: MessageStatus { status == .sent && reachedAt != nil ? .delivered : status }
@@ -825,6 +832,13 @@ struct Message: Codable, Identifiable, Equatable {
         deliveredAt = try? c.decodeIfPresent(Date.self, forKey: .deliveredAt)
         readAt = try? c.decodeIfPresent(Date.self, forKey: .readAt)
         reachedAt = try? c.decodeIfPresent(Date.self, forKey: .reachedAt)
+        fileUploaded = try? c.decodeIfPresent(Bool.self, forKey: .fileUploaded)
+        readerTokens = try? c.decodeIfPresent([String: Data].self, forKey: .readerTokens)
+    }
+
+    /// A file of yours whose upload never finished: its pointer must not go out.
+    var fileNotUp: Bool {
+        isMine && attachment?.kind == .file && fileUploaded == false && status == .queued
     }
 }
 
@@ -1044,6 +1058,10 @@ struct Conversation: Codable, Identifiable, Equatable {
     var unread = 0
     /// Disappearing-message timer in seconds, or nil for off.
     var disappearAfter: TimeInterval?
+    /// In a direct chat: the order stamp of the timer change in force, and whose it was (your fingerprint for yours), so
+    /// both phones settle on the same change when two cross or arrive out of order (`AppModel.timerChangeWins`).
+    var timerStamp: UInt64? = nil
+    var timerBy: String? = nil
     /// Which of your personas this chat belongs to. Nil is your main identity.
     var persona: UUID?
     /// The description shown on a group or channel.
@@ -1087,6 +1105,7 @@ struct Conversation: Codable, Identifiable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, title, avatar, members, messages, createdAt, pinned, muted, archived, unread, disappearAfter, persona
         case about, owner, admins, mods, postPolicy, version, isOwner, shared, groupID, protectPosts, isRequest
+        case timerStamp, timerBy
     }
 
     init(from decoder: Decoder) throws {
@@ -1112,6 +1131,8 @@ struct Conversation: Codable, Identifiable, Equatable {
         groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
         protectPosts = try? c.decodeIfPresent(Bool.self, forKey: .protectPosts)
         isRequest = try? c.decodeIfPresent(Bool.self, forKey: .isRequest)
+        timerStamp = try? c.decodeIfPresent(UInt64.self, forKey: .timerStamp)
+        timerBy = try? c.decodeIfPresent(String.self, forKey: .timerBy)
         if let owner = try c.decodeIfPresent(String.self, forKey: .owner) {
             self.owner = owner
             postPolicy = (try? c.decodeIfPresent(PostPolicy.self, forKey: .postPolicy)) ?? .everyone
@@ -1148,6 +1169,8 @@ struct Conversation: Codable, Identifiable, Equatable {
         try c.encodeIfPresent(groupID, forKey: .groupID)
         if protectPosts == true { try c.encode(true, forKey: .protectPosts) }
         if isRequest == true { try c.encode(true, forKey: .isRequest) }
+        try c.encodeIfPresent(timerStamp, forKey: .timerStamp)
+        try c.encodeIfPresent(timerBy, forKey: .timerBy)
     }
 
     /// The id the group goes by between devices: in every payload, settings and key.
@@ -1219,7 +1242,8 @@ struct Conversation: Codable, Identifiable, Equatable {
     /// What deleting this chat does, in plain words. Only the owner can delete a group or
     /// channel for everyone; anyone else leaves it.
     var deleteWarning: (title: String, detail: String) {
-        switch kind {
+        if isRequest == true { return ("Delete this message request?", "It's removed from this device only. They aren't told.") }
+        return switch kind {
         case .direct: ("Delete this chat for both of you?", "It disappears from their side too. This can't be undone.")
         case .group where amOwner: ("Delete this group for everyone?", "Every member loses it. This can't be undone.")
         case .group: ("Leave this group?", "It's removed from your iPhone and the others are told you left.")
@@ -1235,7 +1259,8 @@ struct Conversation: Codable, Identifiable, Equatable {
     static func deleteWarning(_ chats: [Conversation]) -> (title: String, detail: String) {
         if chats.count == 1, let only = chats.first { return only.deleteWarning }
         var lines: [String] = []
-        if chats.contains(where: { $0.kind == .direct }) { lines.append("One-to-one chats disappear for both sides.") }
+        if chats.contains(where: { $0.kind == .direct && $0.isRequest != true }) { lines.append("One-to-one chats disappear for both sides.") }
+        if chats.contains(where: { $0.isRequest == true }) { lines.append("Message requests are removed from this device only, and they aren't told.") }
         if chats.contains(where: { ($0.kind == .group || $0.kind == .channel) && $0.amOwner && !$0.isAnnouncements }) {
             lines.append("Groups and channels you own are deleted for everyone in them.")
         }
@@ -1836,7 +1861,7 @@ struct AppData: Codable {
     /// (`SeenPool`): an envelope of that pool sent no later than it may have been one of them, so it is refused. Kept in
     /// `seenEnvelopes` under names no digest can have, so the saved format is unchanged: an older build just keeps
     /// them as more entries, and they age out with the rest.
-    static let seenFloorKeys: Set<String> = [SeenPool.contact.floorKey!, SeenPool.stranger.floorKey!]
+    static let seenFloorKeys: Set<String> = [SeenPool.contact.floorKey!, SeenPool.stranger.floorKey!, SeenPool.ratchet.floorKey!]
     /// Your messages' envelopes the relay took, by `LockedDelivery.digest(of:)`, so a friend's phone can confirm one
     /// while locked (`Payload.collected`). Kept as long as `seenEnvelopes`.
     var sentDigests: [String: SentDigest] = [:]
@@ -2080,8 +2105,9 @@ extension Announcement {
 
 /// The replay table (`AppData.seenEnvelopes`) in three parts, each full on its own, so whoever can write to one can't
 /// push the others' digests out: what strangers can send (friend requests to a public username, hellos to a channel's
-/// code), what only contacts can (everything else outside a session), and ratchet messages read once already (which
-/// need no floor: a replayed one just can't be opened).
+/// code), what only contacts can (everything else outside a session), and ratchet messages read once already. A replayed
+/// ratchet message can't be opened anyway; its pool's floor only stops one the relay replays after its digest was let go
+/// from starting new keys over a healthy chat.
 enum SeenPool {
     case contact, stranger, ratchet
 
@@ -2089,7 +2115,7 @@ enum SeenPool {
         switch self { case .contact: "" case .stranger: "s:" case .ratchet: "r:" }
     }
     var floorKey: String? {
-        switch self { case .contact: "floor" case .stranger: "floor.s" case .ratchet: nil }
+        switch self { case .contact: "floor" case .stranger: "floor.s" case .ratchet: "floor.r" }
     }
     /// Whether a key of the table belongs to this pool (floors belong to none).
     func holds(_ key: String) -> Bool {

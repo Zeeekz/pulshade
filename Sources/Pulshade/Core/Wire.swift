@@ -283,8 +283,9 @@ enum Payload: Codable, Equatable {
     /// "Send me your online status" (true) or "don't" (false). Presence only goes to contacts who asked for it,
     /// so an app that doesn't know it is never sent it.
     case wantsPresence(Bool)
-    /// Turns the disappearing timer on (seconds) or off (nil) for a direct chat (nil) or group.
-    case disappearing(conversation: UUID?, seconds: TimeInterval?)
+    /// Turns the disappearing timer on (seconds) or off (nil) for a direct chat (nil) or group. `stamp` orders the changes
+    /// of the two people in a chat (`AppModel.timerChangeWins`); apps from before build 26 don't send it, and skip it.
+    case disappearing(conversation: UUID?, seconds: TimeInterval?, stamp: UInt64? = nil)
     /// Forget the sender and your chat with them: their burner self-destructed, or they removed you as a contact.
     case burn
     /// "Request accepted: from now on, write to this mailbox instead of my public one."

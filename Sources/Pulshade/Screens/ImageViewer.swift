@@ -43,6 +43,8 @@ struct ImageViewer: View {
     var date: Date?
     /// The words sent with it.
     var caption: String?
+    /// False for someone else's photo sent with forwarding off: no Share, Save or Copy, and the words can't be selected.
+    var canSave = true
 
     @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var model
@@ -143,9 +145,10 @@ struct ImageViewer: View {
                         .font(.system(size: 15)).foregroundStyle(.white)
                         .lineLimit(captionOpen ? nil : 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
+                        .selectable(canSave)
                         .onTapGesture { withAnimation(.snappy) { captionOpen.toggle() } }
                 }
+                if canSave {
                 GlassEffectContainer(spacing: 10) {
                     HStack(spacing: 10) {
                         if let cleaned {
@@ -159,6 +162,7 @@ struct ImageViewer: View {
                         .saveWarning(isPresented: $warning, kind: "photo") { save() }
                         glassButton("doc.on.doc", label: "Copy") { copy() }
                     }
+                }
                 }
             }
             .padding(.horizontal, 20).padding(.top, 36).padding(.bottom, 12)
@@ -295,6 +299,7 @@ struct ImageViewerCover: ViewModifier {
     var title: String? = nil
     var date: Date? = nil
     var caption: String? = nil
+    var canSave = true
     /// The bubble it grows out of.
     var source: (id: UUID, space: Namespace.ID)? = nil
 
@@ -304,15 +309,22 @@ struct ImageViewerCover: ViewModifier {
             if let source {
                 // It grows out of its bubble and, closed with the button, shrinks back into it. The swipe is the
                 // viewer's own, so the transition's pull-down is turned off rather than fighting it.
-                ImageViewer(data: data, title: title, date: date, caption: caption)
+                ImageViewer(data: data, title: title, date: date, caption: caption, canSave: canSave)
                     .navigationTransition(.zoom(sourceID: source.id, in: source.space))
                     .interactiveDismissDisabled()
             } else {
-                ImageViewer(data: data, title: title, date: date, caption: caption)
+                ImageViewer(data: data, title: title, date: date, caption: caption, canSave: canSave)
             }
         }
         #else
-        content.sheet(isPresented: $isPresented) { ImageViewer(data: data, title: title, date: date, caption: caption) } // macOS: test build only
+        content.sheet(isPresented: $isPresented) { ImageViewer(data: data, title: title, date: date, caption: caption, canSave: canSave) } // macOS: test build only
         #endif
+    }
+}
+
+extension View {
+    /// Text that can be selected and copied, or not (someone else's words sent with forwarding off).
+    @ViewBuilder func selectable(_ on: Bool) -> some View {
+        if on { textSelection(.enabled) } else { textSelection(.disabled) }
     }
 }

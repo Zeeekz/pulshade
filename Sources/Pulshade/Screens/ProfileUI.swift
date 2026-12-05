@@ -744,7 +744,8 @@ private struct MediaOpener: ViewModifier {
         } else {
             content.modifier(ImageViewerCover(isPresented: $open, data: model.imageData(for: message) ?? Data(),
                                               date: message.date,
-                                              caption: message.text.isEmpty ? nil : message.text))
+                                              caption: message.text.isEmpty ? nil : message.text,
+                                              canSave: model.canCopy(message)))
         }
     }
 }

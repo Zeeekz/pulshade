@@ -339,6 +339,7 @@ private struct ContactRow: View {
 
 private struct RequestRow: View {
     @Environment(\.theme) private var theme
+    @Environment(AppModel.self) private var model
     var request: FriendRequest
     var accept: () -> Void
     var decline: () -> Void
@@ -355,6 +356,14 @@ private struct RequestRow: View {
                     Text(request.card.name.isEmpty ? "Anonymous" : request.card.name)
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(Ink.text)
+                    if let real = model.lookalike(of: request.card.name, fingerprint: request.fingerprint, persona: request.persona) {
+                        Text("Not your contact \(real)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.red, in: .capsule)
+                            .lineLimit(1)
+                    }
                     Spacer()
                     Text(request.receivedAt.chatStamp).font(.system(size: 11)).foregroundStyle(Ink.faint)
                 }
