@@ -5562,7 +5562,11 @@ final class AppModel {
     /// own lookup lane, so the relay doesn't see two personas' searches on one connection; `lane` picks another.
     func findProfile(_ raw: String, lane: String? = nil) async throws -> DirectoryProfile? {
         guard let handle = DirectoryProfile.validHandle(raw) else { throw DirectoryError.invalidHandle }
-        guard let client = client(nil, lane: lane ?? "lookup|" + (activePersona?.uuidString ?? "main")) else { throw DirectoryError.unreachable }
+        // A search you make goes on a connection of its own, used once: the relay can't tell that two names were looked
+        // up by the same person. A caller that names a lane (a contact's handle being checked) keeps it.
+        let own = lane == nil ? Lanes.once("lookup") : nil
+        defer { if let own { RelayClient.retire(lane: own) } }
+        guard let client = client(nil, lane: lane ?? own ?? "lookup") else { throw DirectoryError.unreachable }
         let found: RelayClient.DirectoryEntry?
         do { found = try await client.lookup(handle) } catch { throw DirectoryError.unreachable }
         guard let entry = found else { return nil }

@@ -193,6 +193,7 @@ enum Platform {
         // A picture isn't left on the clipboard for good, any more than text is.
         UIPasteboard.general.setItems([[UTType.jpeg.identifier: jpeg]],
                                       options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+        ClipboardGuard.shared.own = UIPasteboard.general.changeCount
         #endif
     }
 
@@ -208,9 +209,41 @@ enum Platform {
         } else {
             board.setItems([[UTType.plainText.identifier: text]], options: [.localOnly: true])
         }
+        ClipboardGuard.shared.own = board.changeCount
         #endif
     }
 }
+
+#if os(iOS)
+/// The system's own Copy (on selected text in a message, a note, a code) puts text on the clipboard for good and lets
+/// it travel to the owner's other devices. Whatever is copied inside Pulshade is put there again at once the way
+/// `Platform.copy` does it: on this device only, gone after two minutes.
+@MainActor
+final class ClipboardGuard {
+    static let shared = ClipboardGuard()
+    /// The clipboard's count after Pulshade's own last write, which needs no second one.
+    var own = -1
+    private var installed = false
+
+    func install() {
+        guard !installed else { return }
+        installed = true
+        // Sent only for changes made inside this app.
+        NotificationCenter.default.addObserver(forName: UIPasteboard.changedNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ClipboardGuard.shared.changed() }
+        }
+    }
+
+    private func changed() {
+        let board = UIPasteboard.general
+        guard board.changeCount != own else { return }
+        let items = board.items
+        guard !items.isEmpty else { own = board.changeCount; return }
+        board.setItems(items, options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+        own = board.changeCount
+    }
+}
+#endif
 
 extension Image {
     init(platformImage: PlatformImage) {

@@ -118,7 +118,7 @@ struct RootView: View {
             .simultaneousGesture(TapGesture().onEnded { model.noteActivity() })
             // Drag down on any list or chat to slide the keyboard away; tap outside a text box to close it.
             .scrollDismissesKeyboard(.interactively)
-            .onAppear { KeyboardDismisser.shared.install() }
+            .onAppear { KeyboardDismisser.shared.install(); ClipboardGuard.shared.install() }
             #endif
     }
 
