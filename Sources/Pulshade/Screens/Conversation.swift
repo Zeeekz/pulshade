@@ -56,6 +56,11 @@ struct ConversationView: View {
     /// Updated every scroll frame, so it lives outside view state: only crossing the threshold redraws.
     @State private var scrollTrack = ScrollTrack()
     @State private var showJumpDown = false
+    /// How many of the newest messages are laid out. A long chat opens with its last page and brings in earlier ones
+    /// as you scroll up to them, so opening it costs the same however long it is.
+    @State private var shown = ConversationView.page
+    @State private var bringingEarlier = false
+    static let page = 120
     @State private var unreadBelow = 0
     @State private var swipe: (id: UUID, dx: CGFloat)?
     /// True while a finger is dragging a message sideways. When the drag is taken over by something else (the chat
@@ -459,7 +464,21 @@ struct ConversationView: View {
                             .padding(.top, 120)
                     }
                     let unsent = model.unsentMessages
-                    ForEach(Array(c.messages.enumerated()), id: \.element.id) { i, m in
+                    let start = max(0, c.messages.count - shown)
+                    if start > 0 {
+                        // Reaching it brings the page before; a tap does too, should reaching it ever not.
+                        Button { showEarlier(c, proxy: proxy) } label: {
+                            Text("Earlier messages")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Ink.dim)
+                                .padding(.horizontal, 12).frame(height: 28)
+                                .background(Ink.raised.opacity(0.92), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, 8)
+                        .onAppear { showEarlier(c, proxy: proxy) }
+                    }
+                    ForEach(Array(zip(c.messages.indices[start...], c.messages[start...])), id: \.1.id) { i, m in
                         let prev = i > 0 ? c.messages[i - 1] : nil
                         let next = i + 1 < c.messages.count ? c.messages[i + 1] : nil
                         // One view per message, its day marker inside it, so the list measures and moves each row
@@ -545,7 +564,10 @@ struct ConversationView: View {
             .scrollDismissesKeyboard(.interactively)
             .onTapGesture { focused = false }
             #endif
+            .onChange(of: id) { shown = Self.page }
             .onChange(of: c.messages.count) { old, new in
+                // The page grows with what arrives, so nothing drops off its top while you read.
+                if new > old, old > 0 { shown += new - old }
                 guard new > old, let last = c.messages.last else { return }
                 // Near the bottom, following it (above) brings a new message into view. Scrolled up to read, it
                 // waits below with a count, except your own, which takes you down to it.
@@ -593,7 +615,29 @@ struct ConversationView: View {
         }
     }
 
+    /// Lays out the page of messages before the ones showing, keeping the message that was at the top where it is.
+    private func showEarlier(_ c: Conversation, proxy: ScrollViewProxy) {
+        // Not while the chat is still settling at the bottom as it opens: its top can pass through view for a moment.
+        guard !opening, !bringingEarlier, shown < c.messages.count else { return }
+        let first = c.messages[c.messages.count - shown].id
+        bringingEarlier = true
+        pinnedToEnd = false
+        shown += Self.page
+        DispatchQueue.main.async {
+            proxy.scrollTo(first, anchor: .top)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { bringingEarlier = false }
+        }
+    }
+
     private func jump(to target: UUID, proxy: ScrollViewProxy) {
+        // A message from before the page that's laid out: lay out back to it first.
+        if let c = model.conversation(id), let at = c.messages.firstIndex(where: { $0.id == target }),
+           at < c.messages.count - shown {
+            pinnedToEnd = false
+            shown = c.messages.count - at + 20
+            DispatchQueue.main.async { jump(to: target, proxy: proxy) }
+            return
+        }
         withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo(target, anchor: .center) }
         withAnimation(.easeOut(duration: 0.2)) { flash = target }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
@@ -1330,10 +1374,11 @@ fileprivate struct Bubble: View, Equatable {
 
     /// The shape of the photo or video this message shows, if it shows one.
     private var mediaSize: CGSize? {
-        guard let data = model.imageData(for: message), let img = DecodedImages.image(data, fit: 1100) else {
+        // Only the picture's header is read here; the picture is decoded in the background (`ChatPhoto`).
+        guard let data = model.imageData(for: message), let size = DecodedImages.size(of: data) else {
             return message.isVideo ? CGSize(width: 9, height: 16) : nil
         }
-        return img.size.width > 0 && img.size.height > 0 ? img.size : CGSize(width: 1, height: 1)
+        return size
     }
 
     /// The sender's name in a group, and the message answered: above everything else in the bubble.
@@ -1528,8 +1573,8 @@ fileprivate struct Bubble: View, Equatable {
             .clipped()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Photo, loading")
-        } else if let data = model.imageData(for: message), let img = DecodedImages.image(data, fit: 1100) {
-            Image(platformImage: img).resizable().scaledToFill()
+        } else if let data = model.imageData(for: message) {
+            ChatPhoto(data: data)
                 .frame(width: size.width, height: size.height)
                 .clipped()
                 .contentShape(.rect)

@@ -405,6 +405,12 @@ private struct ChatList: View {
     /// A row being swiped left, and the one left open with its buttons showing.
     @State private var swipe: RowSwipe?
     @State private var opened: Conversation.ID?
+    /// When a sideways swipe on a row last ended. The row moves under the finger, so letting go also counts as a tap on
+    /// it; that tap is ignored, or it would shut the row that was just swiped open.
+    @State private var swipeEnded = Date.distantPast
+    /// True while a finger is swiping a row. A swipe the list takes over (to scroll) never ends, it only stops; this
+    /// going false is what puts the row back.
+    @GestureState private var swipingRow = false
     /// Several chats waiting for "Delete" to be confirmed.
     @State private var confirmDeleteMany: [Conversation.ID] = []
     #if os(iOS)
@@ -544,6 +550,15 @@ private struct ChatList: View {
             }
         }
         .animation(.snappy(duration: 0.3), value: picking)
+        .onChange(of: swipingRow) { _, held in
+            guard !held else { return }
+            // A moment later: a swipe that did end has by then been dealt with where it ended.
+            DispatchQueue.main.async {
+                guard !swipingRow, swipe != nil else { return }
+                swipeEnded = Date()
+                withAnimation(.snappy(duration: 0.3)) { swipe = nil }
+            }
+        }
         .onChange(of: filter) { picked = []; opened = nil }
         .onChange(of: searching) { picked = []; opened = nil }
         .onChange(of: model.archivedConversations.isEmpty) { _, empty in
@@ -706,6 +721,8 @@ private struct ChatList: View {
     // MARK: Picking chats
 
     private func tap(_ c: Conversation) {
+        // The end of a swipe, not a tap.
+        if swipe != nil || Date().timeIntervalSince(swipeEnded) < 0.35 { return }
         if opened != nil {
             withAnimation(.snappy(duration: 0.3)) { opened = nil }
             return
@@ -855,6 +872,7 @@ private struct ChatList: View {
     /// Left only: right is the story camera's. A short swipe leaves Delete and Archive showing; a long one archives.
     private func swipeGesture(_ c: Conversation) -> some Gesture {
         DragGesture(minimumDistance: 14)
+            .updating($swipingRow) { _, held, _ in held = true }
             .onChanged { value in
                 let base: CGFloat = opened == c.id ? -Self.revealWidth : 0
                 if swipe?.id != c.id {
@@ -870,6 +888,7 @@ private struct ChatList: View {
             }
             .onEnded { value in
                 guard let current = swipe, current.id == c.id else { return }
+                swipeEnded = Date()
                 let base: CGFloat = opened == c.id ? -Self.revealWidth : 0
                 let flung = base + value.predictedEndTranslation.width
                 withAnimation(.snappy(duration: 0.3)) {

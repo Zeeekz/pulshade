@@ -157,7 +157,9 @@ struct VideoBubble: View {
 
     var body: some View {
         ZStack {
-            if let data = model.imageData(for: message), let img = DecodedImages.image(data, fit: 1100) {
+            if let fill, let data = model.imageData(for: message), DecodedImages.size(of: data) != nil {
+                ChatPhoto(data: data).frame(width: fill.width, height: fill.height).clipped()
+            } else if let data = model.imageData(for: message), let img = DecodedImages.image(data, fit: 1100) {
                 if let fill {
                     Image(platformImage: img).resizable().scaledToFill().frame(width: fill.width, height: fill.height).clipped()
                 } else {

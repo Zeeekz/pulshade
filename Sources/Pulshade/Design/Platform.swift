@@ -81,8 +81,79 @@ enum DecodedImages {
         return shown
     }
 
+    /// The picture if it has been decoded already, without decoding it now.
+    static func cached(_ data: Data, fit: CGFloat? = nil) -> PlatformImage? {
+        let key = "\(data.count)-\(data.hashValue)-\(Int(fit ?? 0))" as NSString
+        if let hit = cache.object(forKey: key), hit.data == data { return hit.image }
+        return nil
+    }
+
+    /// Decodes away from the main thread, so a chat full of photos scrolls while they're made ready.
+    static func decoded(_ data: Data, fit: CGFloat? = nil) async -> PlatformImage? {
+        if let hit = cached(data, fit: fit) { return hit }
+        return await Task.detached(priority: .userInitiated) { image(data, fit: fit) }.value
+    }
+
+    private static let sizes: NSCache<NSString, NSValue> = {
+        let cache = NSCache<NSString, NSValue>()
+        cache.countLimit = 2000
+        return cache
+    }()
+
+    /// The picture's shape, the way it is shown (turned upright), read from its header alone: enough to lay out a
+    /// bubble before the picture itself is decoded. Nil for anything that isn't a sane picture.
+    static func size(of data: Data) -> CGSize? {
+        let key = "\(data.count)-\(data.hashValue)" as NSString
+        if let hit = sizes.object(forKey: key) {
+            #if os(iOS)
+            return hit.cgSizeValue
+            #else
+            return hit.sizeValue
+            #endif
+        }
+        guard ImageLimits.isReasonable(data),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, CGImageSourceGetPrimaryImageIndex(source), nil) as? [CFString: Any],
+              let width = (info[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+              let height = (info[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+              width > 0, height > 0 else { return nil }
+        // Orientations 5 to 8 are stored on their side.
+        let turned = ((info[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1) >= 5
+        let size = turned ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+        #if os(iOS)
+        sizes.setObject(NSValue(cgSize: size), forKey: key)
+        #else
+        sizes.setObject(NSValue(size: size), forKey: key)
+        #endif
+        return size
+    }
+
     /// Burn and lock: nothing decoded stays behind.
-    static func forget() { cache.removeAllObjects() }
+    static func forget() {
+        cache.removeAllObjects()
+        sizes.removeAllObjects()
+    }
+}
+
+/// A photo in a chat, decoded in the background the first time it shows; a quiet tile stands in for that moment.
+struct ChatPhoto: View {
+    var data: Data
+    var fit: CGFloat = 1100
+    @State private var image: PlatformImage?
+
+    var body: some View {
+        ZStack {
+            if let shown = DecodedImages.cached(data, fit: fit) ?? image {
+                Image(platformImage: shown).resizable().scaledToFill()
+            } else {
+                Ink.text.opacity(0.08)
+            }
+        }
+        .task(id: data.count ^ data.hashValue) {
+            guard DecodedImages.cached(data, fit: fit) == nil else { return }
+            image = await DecodedImages.decoded(data, fit: fit)
+        }
+    }
 }
 
 /// The few system services the screens use, kept in one place. On macOS (the test build only) they do nothing.
