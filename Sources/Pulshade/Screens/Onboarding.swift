@@ -717,27 +717,25 @@ struct UnlockView: View {
     @State private var shake = 0
     @State private var working = false
     @State private var leaving = false
-    /// The wallpaper covers the keypad until it's slid away. `drag` is how far a finger has pulled it: left to open, right to close.
+    /// The cover hides the keypad until it's swiped away. `drag` is how far a finger has pulled it: left to open, right to close.
     @State private var opened = false
     @State private var drag: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
             let width = max(geo.size.width, 1)
-            // 0 is the wallpaper, 1 the keypad. A finger moves it either way, so the page follows it both ways.
+            // 0 is the cover, 1 the keypad. A finger moves it either way, so the page follows it both ways.
             let progress = opened ? 1 - min(max(drag / width, 0), 1) : min(max(-drag / width, 0), 1)
             ZStack {
                 if progress > 0 {
-                    pad
-                        .opacity(0.25 + 0.75 * progress)
-                        .scaleEffect(0.96 + 0.04 * progress)
+                    pad.opacity(0.25 + 0.75 * progress)
                 }
                 LockWallpaper(onOpen: { open() })
                     .offset(x: -width * progress)
                     .allowsHitTesting(!opened)
             }
             .contentShape(.rect)
-            // Slide left to open the keypad, right to put the wallpaper back. Only sideways drags count, so the
+            // Swipe left to open the keypad, right to put the cover back. Only sideways drags count, so the
             // keypad's own buttons and the passcode field keep working.
             .simultaneousGesture(DragGesture(minimumDistance: 12)
                 .onChanged { v in
@@ -756,38 +754,50 @@ struct UnlockView: View {
                     }
                 })
         }
-        .ignoresSafeArea()
         .task { model.warmUp() }
         .onAppear { if model.biometricsOn { unlockWithTouchID() } }
         .sheet(isPresented: $leaving) { LockedLeaveSheet() }
     }
 
     private func open() {
-        withAnimation(.smooth(duration: 0.4)) { opened = true; drag = 0 }
+        withAnimation(.smooth(duration: 0.35)) { opened = true; drag = 0 }
     }
 
     private func close() {
         passcode = ""
-        withAnimation(.smooth(duration: 0.4)) { opened = false; drag = 0 }
+        withAnimation(.smooth(duration: 0.35)) { opened = false; drag = 0 }
     }
 
+    /// The keypad page, top to bottom: Burn or detach in the corner, the mark and what to enter, the keypad or the
+    /// passcode box with its buttons, and the switch between PIN and passcode at the bottom.
     private var pad: some View {
         VStack(spacing: 0) {
-            Spacer()
-            PulseMark(size: 72, animated: true)
-            Text("Welcome back")
-                .font(.system(size: 26, weight: .bold))
+            HStack {
+                Spacer()
+                Button { leaving = true } label: { Image(systemName: "flame") }
+                    .buttonStyle(IconButtonStyle(size: 36))
+                    .help("Burn or detach")
+                    .accessibilityLabel("Burn or detach")
+            }
+            .frame(height: 44)
+            Spacer(minLength: 8)
+            PulseMark(size: 44)
+            Text("Enter your \(style.noun)")
+                .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(Ink.text)
-                .padding(.top, 22)
-            Text("Enter your \(style.noun) to unlock.")
-                .font(.system(size: 15))
+                .padding(.top, 18)
+            Text(branded: "PULSHADE is locked")
+                .font(.system(size: 14))
                 .foregroundStyle(Ink.dim)
-                .padding(.top, 6)
+                .padding(.top, 4)
             Group {
                 if let length = style.length {
                     // The keypad's length is only a hint: a shorter secret (a decoy or panic PIN from before PINs had to be
                     // 6 digits, say) goes in with Enter, so none visibly can't be typed.
-                    PinPad(length: length, text: $passcode, disabled: working, onFull: unlock, onEnter: unlock)
+                    PinPad(length: length, text: $passcode, disabled: working, onFull: unlock, onEnter: unlock,
+                           extra: model.biometricsOn
+                               ? .init(symbol: Vault.biometrySymbol, label: "Unlock with \(Vault.biometryName)", action: unlockWithTouchID)
+                               : nil)
                 } else {
                     PasscodeField(placeholder: "Passcode", text: $passcode, onSubmit: unlock)
                 }
@@ -795,6 +805,23 @@ struct UnlockView: View {
             .modifier(Shake(trigger: shake))
             .disabled(working)
             .padding(.top, 28)
+            // A PIN unlocks by itself on its last digit, or with the keypad's Enter key.
+            if !style.isPIN {
+                VStack(spacing: 12) {
+                    Button(action: unlock) { WorkingLabel(title: "Unlock", working: working) }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .disabled(working || passcode.isEmpty)
+                        .keyboardShortcut(.defaultAction)
+                    if model.biometricsOn {
+                        Button(action: unlockWithTouchID) {
+                            Label("Unlock with \(Vault.biometryName)", systemImage: Vault.biometrySymbol)
+                        }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .disabled(working)
+                    }
+                }
+                .padding(.top, 12)
+            }
             if model.dataUnreadable {
                 Text(branded: "Right passcode, but this account's data couldn't be read. Nothing was changed. An update may fix it.")
                     .font(.system(size: 13, weight: .medium))
@@ -811,41 +838,18 @@ struct UnlockView: View {
                         .padding(.top, 4)
                 }
             }
-            Spacer()
-            VStack(spacing: 12) {
-                // A PIN unlocks by itself on its last digit, or with the keypad's Enter key.
-                if !style.isPIN {
-                    Button(action: unlock) { WorkingLabel(title: "Unlock", working: working) }
-                        .buttonStyle(PrimaryButtonStyle())
-                        .disabled(working || passcode.isEmpty)
-                        .keyboardShortcut(.defaultAction)
-                }
-                if model.biometricsOn {
-                    Button(action: unlockWithTouchID) {
-                        Label("Unlock with \(Vault.biometryName)", systemImage: Vault.biometrySymbol)
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(working)
-                }
-            }
+            Spacer(minLength: 8)
             if model.lockStyle.isPIN {
                 Button(style.isPIN ? "Use passcode instead" : "Use PIN instead") {
                     passcode = ""
                     usePasscode = style.isPIN
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(Ink.dim)
-                .padding(.top, 16)
+                .frame(minHeight: 44)
                 .disabled(working)
             }
-            Button { leaving = true } label: { Image(systemName: "flame.fill") }
-                .buttonStyle(.plain)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Ink.faint)
-                .padding(.top, 20)
-                .help("Burn or detach")
-                .accessibilityLabel("Burn or detach")
         }
         .onboardingColumn()
     }
@@ -901,51 +905,49 @@ struct PasscodeField: View {
 
 /// A number pad with a dot for each digit. Taps and (with a keyboard attached) typed digits both work.
 /// Calls `onFull` as the last digit goes in. With `onEnter`, an Enter key (and Return) hands over however many digits
-/// there are.
+/// there are. `extra` is one more key in the bottom-left corner, shown while nothing is typed (Face ID, say).
 struct PinPad: View {
+    /// A key of the caller's own, in the bottom-left corner.
+    struct Extra {
+        var symbol: String
+        var label: String
+        var action: () -> Void
+    }
+
     @Environment(\.theme) private var theme
     var length: Int
     @Binding var text: String
     var disabled = false
     var onFull: () -> Void
     var onEnter: (() -> Void)?
+    var extra: Extra?
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(spacing: 30) {
-            HStack(spacing: 16) {
+        VStack(spacing: 32) {
+            HStack(spacing: 18) {
                 ForEach(0..<length, id: \.self) { i in
+                    let filled = i < text.count
                     Circle()
-                        .fill(i < text.count ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.hover))
-                        .frame(width: 14, height: 14)
-                        .scaleEffect(i < text.count ? 1.15 : 1)
+                        .fill(filled ? theme.accent : .clear)
+                        .overlay { if !filled { Circle().strokeBorder(Ink.faint, lineWidth: 1.5) } }
+                        .frame(width: 12, height: 12)
                 }
             }
             .animation(.snappy(duration: 0.15), value: text.count)
-            Grid(horizontalSpacing: 20, verticalSpacing: 14) {
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(text.count) of \(length) digits entered")
+            Grid(horizontalSpacing: 24, verticalSpacing: 16) {
                 ForEach(0..<3, id: \.self) { row in
                     GridRow { ForEach(1...3, id: \.self) { col in digit(String(row * 3 + col)) } }
                 }
                 GridRow {
-                    if let onEnter {
-                        Button { if !text.isEmpty { onEnter() } } label: {
-                            Image(systemName: "return").font(.system(size: 22, weight: .medium))
-                                .foregroundStyle(Ink.dim).frame(width: 74, height: 74).contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Enter")
-                        .opacity(text.isEmpty ? 0.35 : 1)
-                    } else {
-                        Color.clear.frame(width: 74, height: 74)
-                    }
+                    corner
                     digit("0")
-                    Button { remove() } label: {
-                        Image(systemName: "delete.left").font(.system(size: 22, weight: .medium))
-                            .foregroundStyle(Ink.dim).frame(width: 74, height: 74).contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Delete")
-                    .opacity(text.isEmpty ? 0.35 : 1)
+                    Button { remove() } label: { Image(systemName: "delete.left") }
+                        .buttonStyle(PinKeyStyle(plain: true))
+                        .accessibilityLabel("Delete")
+                        .opacity(text.isEmpty ? 0.35 : 1)
                 }
             }
         }
@@ -967,17 +969,25 @@ struct PinPad: View {
         .sensoryFeedback(.impact(weight: .light), trigger: text.count)
     }
 
-    private func digit(_ d: String) -> some View {
-        Button { add(d) } label: {
-            Text(d).font(.system(size: 30, weight: .regular, design: .rounded))
-                .foregroundStyle(Ink.text)
-                .frame(width: 74, height: 74)
-                .background(Ink.raised, in: .circle)
-                .overlay(Circle().strokeBorder(Ink.line))
-                .contentShape(Circle())
+    /// Bottom left: Enter once something is typed, the caller's own key before that, or nothing.
+    @ViewBuilder private var corner: some View {
+        if let onEnter, !text.isEmpty {
+            Button(action: onEnter) { Image(systemName: "return") }
+                .buttonStyle(PinKeyStyle(plain: true))
+                .accessibilityLabel("Enter")
+        } else if let extra, text.isEmpty {
+            Button(action: extra.action) { Image(systemName: extra.symbol).font(.system(size: 26, weight: .regular)) }
+                .buttonStyle(PinKeyStyle(plain: true))
+                .accessibilityLabel(extra.label)
+        } else {
+            Color.clear.frame(width: PinKeyStyle.size, height: PinKeyStyle.size)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(d)
+    }
+
+    private func digit(_ d: String) -> some View {
+        Button { add(d) } label: { Text(d) }
+            .buttonStyle(PinKeyStyle())
+            .accessibilityLabel(d)
     }
 
     private func add(_ d: String) {
@@ -989,6 +999,29 @@ struct PinPad: View {
     private func remove() {
         guard !disabled, !text.isEmpty else { return }
         text.removeLast()
+    }
+}
+
+/// One round key of the number pad: a digit on a quiet disc that darkens while pressed. `plain` keys (Delete, Enter,
+/// Face ID) have no disc until they're pressed.
+private struct PinKeyStyle: ButtonStyle {
+    static let size: CGFloat = 76
+    var plain = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: plain ? 22 : 30, weight: plain ? .medium : .regular))
+            .foregroundStyle(plain ? Ink.dim : Ink.text)
+            .frame(width: Self.size, height: Self.size)
+            .background(fill(pressed: configuration.isPressed), in: .circle)
+            .overlay { if !plain { Circle().strokeBorder(Ink.line) } }
+            .contentShape(Circle())
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+
+    private func fill(pressed: Bool) -> Color {
+        if plain { return pressed ? Ink.raised : .clear }
+        return pressed ? Ink.hover : Ink.raised
     }
 }
 

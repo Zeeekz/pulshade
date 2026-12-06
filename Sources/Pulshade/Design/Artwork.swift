@@ -8,157 +8,63 @@ struct Backdrop: View {
     }
 }
 
-/// The signed-out screens' background: near-black with one soft light falling from above in the theme's
-/// colour, a faint dot grid that fades out toward the edges, and a slow breath so it never feels static.
+/// The signed-out and locked screens' background: the theme's darkest surface with one soft, still light falling from
+/// above in the accent colour. Nothing on it moves.
 struct Aurora: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 20)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            let breath = 0.5 + 0.5 * sin(t * 0.35)
-            GeometryReader { geo in
-                let size = geo.size
-                let reach = max(size.width, size.height)
-                ZStack {
-                    Ink.void
-                    // The main light, falling from just above the top edge and fading out with no edge of its own.
-                    Rectangle()
-                        .fill(EllipticalGradient(colors: [theme.accent.opacity(0.20 + 0.05 * breath),
-                                                          theme.accent.opacity(0.06), .clear],
-                                                 center: UnitPoint(x: 0.5, y: -0.08),
-                                                 startRadiusFraction: 0, endRadiusFraction: 0.85))
-                    // A cooler second tone low on the opposite side, barely there.
-                    Circle()
-                        .fill(RadialGradient(colors: [theme.colors[theme.colors.count - 1].opacity(0.07), .clear],
-                                             center: .center, startRadius: 0, endRadius: reach * 0.45))
-                        .frame(width: reach * 0.9, height: reach * 0.9)
-                        .position(x: size.width * 0.85, y: size.height * 1.02)
-                    DotGrid(spacing: 22)
-                        .mask(RadialGradient(colors: [.white, .white.opacity(0.35), .clear],
-                                             center: UnitPoint(x: 0.5, y: 0.22), startRadius: 0, endRadius: reach * 0.62))
-                        .opacity(0.9)
-                    // A hairline of light where the glow meets the dark.
-                    LinearGradient(colors: [.clear, theme.accent.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(height: 1)
-                        .frame(width: size.width * 0.7)
-                        .blur(radius: 0.5)
-                        .position(x: size.width * 0.5, y: 0.5)
-                }
-            }
+        ZStack {
+            Ink.void
+            Rectangle()
+                .fill(EllipticalGradient(colors: [theme.accent.opacity(theme.scheme == .light ? 0.10 : 0.13),
+                                                  theme.accent.opacity(0.03), .clear],
+                                         center: UnitPoint(x: 0.5, y: -0.1),
+                                         startRadiusFraction: 0, endRadiusFraction: 0.8))
         }
-        .background(Ink.void)
-        .overlay(Grain().opacity(0.02))
         .ignoresSafeArea()
         .allowsHitTesting(false)
     }
 }
 
-/// The lock screen's wallpaper: slow clouds of the theme's colours drifting over a faint dot grid, the beating
-/// Pulshade mark in the middle and a hint to slide right. Everything on it moves by itself.
+/// The lock screen's cover: the mark, the name and the word Locked on the plain background, with a quiet hint to swipe
+/// at the bottom. It shows nothing of the account and nothing on it moves.
 struct LockWallpaper: View {
-    @Environment(\.theme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Taps on the hint, for VoiceOver where sliding is awkward.
+    /// Taps on the hint, for VoiceOver where swiping is awkward.
     var onOpen: () -> Void = {}
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1 / 30)) { context in
-            let t = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate
-            GeometryReader { geo in
-                let w = geo.size.width, h = geo.size.height, reach = max(w, h)
-                ZStack {
-                    Ink.void
-                    ForEach(0..<4, id: \.self) { i in
-                        let k = Double(i)
-                        Circle()
-                            .fill(RadialGradient(colors: [theme.colors[i % theme.colors.count].opacity(0.34 + 0.06 * sin(t * 0.3 + k)), .clear],
-                                                 center: .center, startRadius: 0, endRadius: reach * 0.5))
-                            .frame(width: reach, height: reach)
-                            .position(x: w * (0.5 + 0.40 * sin(t * 0.11 + k * 1.7)), y: h * (0.5 + 0.36 * cos(t * 0.09 + k * 2.3)))
-                    }
-                    DotGrid(spacing: 22)
-                        .mask(RadialGradient(colors: [.white, .white.opacity(0.3), .clear], center: .center,
-                                             startRadius: 0, endRadius: reach * 0.6))
-                        .opacity(0.8)
-                    VStack(spacing: 18) {
-                        PulseMark(size: 110, animated: !reduceMotion)
-                        Text("Pulshade")
-                            .font(.system(size: 30, weight: .bold))
-                            .tracking(1.5)
-                            .foregroundStyle(Ink.text)
-                    }
-                    .position(x: w / 2, y: h * 0.42)
-                    hint(t: t).position(x: w / 2, y: h - 72)
+        VStack(spacing: 0) {
+            Spacer()
+            PulseMark(size: 76)
+            Wordmark(size: 19)
+                .padding(.top, 22)
+            Label("Locked", systemImage: "lock.fill")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Ink.faint)
+                .padding(.top, 10)
+            Spacer()
+            Spacer()
+            Button(action: onOpen) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
+                    Text("Swipe to unlock").font(.system(size: 15, weight: .medium))
                 }
+                .foregroundStyle(Ink.dim)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 20)
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .padding(.bottom, 20)
         }
-        .ignoresSafeArea()
-        .overlay(Grain().opacity(0.02).allowsHitTesting(false))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Aurora())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Pulshade is locked")
-        .accessibilityHint("Slide left to enter your passcode")
+        .accessibilityHint("Swipe left to enter your passcode")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onOpen() }
-    }
-
-    /// "Slide to unlock" with a ripple of light running along its arrows.
-    private func hint(t: Double) -> some View {
-        Button(action: onOpen) {
-            HStack(spacing: 8) {
-                Text("Slide to unlock")
-                    .font(.system(size: 15, weight: .medium))
-                HStack(spacing: -2) {
-                    ForEach(0..<3, id: \.self) { i in
-                        let glow = 0.35 + 0.65 * max(0, sin(t * 3 - Double(2 - i) * 0.7))
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 13, weight: .bold))
-                            .opacity(glow)
-                    }
-                }
-            }
-            .foregroundStyle(Ink.dim)
-            .padding(.horizontal, 20).padding(.vertical, 12)
-            .background(Ink.raised.opacity(0.6), in: .capsule)
-            .overlay(Capsule().strokeBorder(Ink.line))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-/// A grid of very faint dots, like graph paper in the dark.
-struct DotGrid: View {
-    var spacing: CGFloat
-
-    var body: some View {
-        Canvas { ctx, size in
-            let dot: CGFloat = 1.2
-            var y = spacing / 2
-            while y < size.height {
-                var x = spacing / 2
-                while x < size.width {
-                    ctx.fill(Path(ellipseIn: CGRect(x: x - dot / 2, y: y - dot / 2, width: dot, height: dot)),
-                             with: .color(Ink.text.opacity(0.1)))
-                    x += spacing
-                }
-                y += spacing
-            }
-        }
-    }
-}
-
-/// Fine static noise that stops gradients looking flat.
-struct Grain: View {
-    var body: some View {
-        Canvas { ctx, size in
-            var rng = SeededRandom(seed: 7)
-            for _ in 0..<Int(size.width * size.height / 90) {
-                let p = CGPoint(x: rng.next() * size.width, y: rng.next() * size.height)
-                ctx.fill(Path(CGRect(origin: p, size: CGSize(width: 1, height: 1))),
-                         with: .color(.white.opacity(rng.next())))
-            }
-        }
-        .allowsHitTesting(false)
     }
 }
 
