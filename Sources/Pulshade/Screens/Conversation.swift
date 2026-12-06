@@ -2172,12 +2172,15 @@ private struct TimerMenu: View {
     var body: some View {
         let on = conversation.disappearAfter != nil
         Menu {
-            Button { model.setDisappearing(nil, in: conversation.id) } label: {
-                Label("Off", systemImage: on ? "circle" : "checkmark.circle.fill")
-            }
-            ForEach(Disappear.allCases) { d in
-                Button { model.setDisappearing(d.rawValue, in: conversation.id) } label: {
-                    Label(d.label, systemImage: conversation.disappearAfter == d.rawValue ? "checkmark.circle.fill" : "circle")
+            // Said plainly: a phone that is locked or closed when a timer ends removes the message when it is next opened.
+            SwiftUI.Section("Messages are removed when their time is up, or the next time Pulshade is opened after that.") {
+                Button { model.setDisappearing(nil, in: conversation.id) } label: {
+                    Label("Off", systemImage: on ? "circle" : "checkmark.circle.fill")
+                }
+                ForEach(Disappear.allCases) { d in
+                    Button { model.setDisappearing(d.rawValue, in: conversation.id) } label: {
+                        Label(d.label, systemImage: conversation.disappearAfter == d.rawValue ? "checkmark.circle.fill" : "circle")
+                    }
                 }
             }
         } label: {

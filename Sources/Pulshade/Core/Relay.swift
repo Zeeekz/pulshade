@@ -399,7 +399,12 @@ struct RelayClient {
     /// reached this phone (`/v1/collected`), which would tell the stranger when it was picked up. Set by `AppModel`.
     private static let quietKeys = OSAllocatedUnfairLock(initialState: Set<Data>())
     static func setQuiet(_ keys: Set<Data>) { quietKeys.withLock { $0 = keys } }
-    private static func quietIndexes(of keys: [Data]) -> [Int] {
+    /// Every mailbox is fetched as quiet: the relay is never told to note when mail reached this phone (the owner turned
+    /// delivery confirmation by the relay off, or uses Tor). Friends still get the phone's own sealed receipt.
+    private static let quietAll = OSAllocatedUnfairLock(initialState: false)
+    static func setQuietAll(_ on: Bool) { quietAll.withLock { $0 = on } }
+    static func quietIndexes(of keys: [Data]) -> [Int] {
+        if quietAll.withLock({ $0 }) { return Array(keys.indices) }
         let quiet = quietKeys.withLock { $0 }
         guard !quiet.isEmpty else { return [] }
         return keys.indices.filter { quiet.contains(keys[$0]) }

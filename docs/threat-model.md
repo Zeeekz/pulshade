@@ -51,14 +51,24 @@ claim that every mechanism has been independently verified.
 
 ## Out of scope (and why)
 
-- **APNs.** Apple sees that a device received a push. The payload is sealed, but the token and timing are
-  visible to Apple. Push stops when notifications are turned off (there is no separate switch); the app documents this rather than claiming otherwise.
+- **APNs.** Apple sees that a device received a push. The payload carries nothing about the message (a fixed text
+  and a random one-time code), but the token and timing are visible to Apple, and Apple can tell a call from a message.
+  A wake-up leaves the relay a random few seconds after the mail that caused it (longer for a group and for a
+  stranger's request), which blurs the timing and does not hide it. Push stops when notifications are turned off (there is no separate switch); the app documents this rather than claiming otherwise.
 - **Traffic analysis by a global observer.** Sizes are padded and, with Tor on, Tor hides the address, but timing and
   volume can still say "someone is active".
 - **A compromised endpoint.** Malware, a keylogger or someone reading an unlocked screen is outside the
   cryptographic guarantees. Decoy/panic passcodes address coercion, not live compromise.
 - **A modified client or relay.** Running a build you changed may weaken every guarantee here.
 - **Contacts keeping what you sent them.** The protocol cannot unsend what the other end already has.
+- **A timer that ends while the phone is fully locked or Pulshade is closed.** The message is removed the next time
+  the app is opened, not at the moment the timer ends. Someone who has both the phone and its passcode before then
+  can still read it.
+- **Group mail waiting on the relay.** A group's sealed posts stay there for the group's holding time (1 to 7 days);
+  an unsend or a Burn removes them from members' phones, not from the relay before then.
+- **Keys in a device backup.** Vault files are left out of iCloud and Finder backups, and their Keychain keys are
+  bound to this device. Whether an older Keychain key can come back from an encrypted backup restored to the same
+  device has not been tested; it would also need the old file's bytes from the flash and the passcode.
 - **The relay's own build.** The server is not published, so its behaviour is not independently checkable.
   That is a verifiability gap, not an assumption that it is malicious.
 

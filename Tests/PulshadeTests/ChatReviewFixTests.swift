@@ -106,6 +106,21 @@ import Foundation
         #expect(model.data.collectWatch == nil)
     }
 
+    /// With Tor, or with delivery confirmation by the relay turned off, every mailbox is fetched as quiet.
+    @Test func theRelayIsNotToldWhenMailWasCollectedWithConfirmationOff() async throws {
+        let model = try await makeModel()
+        defer { model.lock(); RelayClient.setQuietAll(false) }
+        let keys = [Data([1]), Data([2]), Data([3])]
+        model.updateSecurity { $0.lockedDeliveryChosen = true }
+        #expect(model.hidesCollection == model.data.security.tor)
+        RelayClient.setQuietAll(false)
+        #expect(RelayClient.quietIndexes(of: keys).isEmpty)
+        model.updateSecurity { $0.lockedDeliveryChosen = false }
+        #expect(model.hidesCollection)
+        RelayClient.setQuietAll(model.hidesCollection)
+        #expect(RelayClient.quietIndexes(of: keys) == [0, 1, 2])
+    }
+
     // MARK: Requests
 
     /// Deleting a message request from the list goes from this phone only: nothing is sent to the stranger.

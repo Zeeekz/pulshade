@@ -98,8 +98,8 @@ account with the stretch the check already did, so it takes no longer.
 fingerprint match; it unlocks a second sealed copy of your identity. Voice notes are recorded and played from memory, never a
 file. iOS has no way to block screenshots, so Pulshade draws itself in the layer iOS keeps out of them (the one
 behind password fields): they come out blank, and it covers itself while the screen is recorded, mirrored or shared.
-You can turn this off. The message box
-has autocorrect off, so the keyboard doesn't learn what you type. Copies stay on the device they were made on (no
+You can turn this off. Every text box
+has autocorrect off (names, notes and searches as well as messages), so the keyboard doesn't learn what you type. Copies stay on the device they were made on (no
 Universal Clipboard), and the recovery code is never offered for copying. Saving a picture from a chat adds it to Photos, which the app can only add to, never read. Notifications say only "New message"
 unless you choose otherwise, because the system stores notification text in its own database, outside Pulshade's
 encryption, and may keep it after Pulshade clears them, which it does whenever it locks.
@@ -167,7 +167,9 @@ an older app goes the earlier way. A video story is cut into pieces that each fi
 
 **Everything travels the same way.** Reactions, typing dots, unsends, story views, disappearing timers and their
 changes all go through the ratchet like any other message. Disappearing messages are removed from each device when their timer
-runs out.
+runs out, while Pulshade is running there (open, or covered by its auto-lock). A phone that is fully locked or has
+Pulshade closed when the timer ends removes them the next time it is opened, as other messengers do; until then they
+are still in the sealed vault. A copy still waiting to be sent goes with its message, and is never sent late.
 
 ## People
 

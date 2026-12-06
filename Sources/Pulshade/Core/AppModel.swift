@@ -386,6 +386,9 @@ final class AppModel {
         if phase == .locked { warmUp() }
         refreshPush()
         if phase == .unlocked { resendOverdueMessages(force: true) }
+        // A save made while the iPhone was locked can't read the file back, so the key of the copy before it is kept
+        // (`Vault.save`). Saving again now, with the files readable, lets go of it.
+        if phase == .unlocked { save() }
         #if os(iOS)
         // The wake-up banner has done its job once Pulshade is open.
         Task { await Notifier.shared.clearWakeBanners() }
@@ -5946,6 +5949,11 @@ final class AppModel {
         return keys
     }
 
+    /// Whether the relay is kept from noting when mail reached this phone, for every mailbox: with Tor, or with
+    /// "Confirm delivery when locked" off. Anyone who can write to a mailbox could otherwise ask the relay, unseen, when
+    /// its phone last collected. The phone's own sealed delivery receipt still goes to the friend who wrote.
+    var hidesCollection: Bool { data.security.tor || !data.security.lockedDeliveryChosen }
+
     /// Whether the other person in a one-to-one chat is someone not in your contacts.
     func isStranger(in convo: Conversation) -> Bool {
         guard convo.kind == .direct, let fp = convo.members.first, let c = contact(fp, in: convo.persona) else { return false }
@@ -8265,6 +8273,7 @@ final class AppModel {
                 // Group mailboxes are read from where each was left, alongside the lane's own.
                 let cursors = groupCursors(for: lane)
                 RelayClient.setQuiet(quietMailboxes())
+                RelayClient.setQuietAll(hidesCollection)
                 let (envelopes, groupMail, more, readToEnd) = try await client.fetch(Array(mine), groups: cursors.map { ($0.key, $0.after) }, wait: wait)
                 if lane.relay == nil { noteRelay(reached: true) }
                 // Whatever is handled below comes before any housekeeping that reads this.
