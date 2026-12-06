@@ -1649,6 +1649,7 @@ final class AppModel {
         LinkPreviews.forgetLinked()
         StoryImages.forget()
         Self.mediaCache.removeAllObjects()
+        Self.mediaMisses = [:]
         Self.forgetThumbnails()
     }
 
@@ -1672,6 +1673,7 @@ final class AppModel {
         LinkPreviews.forgetLinked()
         StoryImages.forget()
         Self.mediaCache.removeAllObjects()
+        Self.mediaMisses = [:]
         Self.forgetThumbnails()
         sendHolds = [:]
         refusals = [:]
@@ -2343,7 +2345,7 @@ final class AppModel {
         guard !message.isSystem, convo.disappearAfter == nil, message.expiresAt == nil,
               message.note == nil else { return false }
         if !message.isMine, message.noForward == true { return false }
-        if message.isVideo { return videoData(for: message)?.isEmpty == false }
+        if message.isVideo { return hasVideo(for: message) }
         guard message.awaiting == nil, message.attachment == nil || message.attachment?.kind == .photo
                 || message.attachment?.kind == .voice else { return false }
         return !message.text.isEmpty || imageData(for: message) != nil || message.voice != nil
@@ -3404,13 +3406,39 @@ final class AppModel {
         data.mediaFillers = fillers.isEmpty ? nil : fillers
     }
 
+    /// Items that couldn't be read a moment ago. A screen that redraws asks again for each one on every pass, and a
+    /// missing file would be looked for on disk each time; this lets it ask again only after a few seconds.
+    @ObservationIgnored private static var mediaMisses: [String: Date] = [:]
+
     func loadMedia(_ ref: MediaFileRef?) -> Data? {
         guard let ref else { return nil }
         let key = ref.name as NSString
         if let hit = Self.mediaCache.object(forKey: key) { return hit as Data }
-        guard let plain = try? mediaPool().load(ref) else { return nil }
+        if let missed = Self.mediaMisses[ref.name], Date().timeIntervalSince(missed) < 5 { return nil }
+        // Reading an item needs only the pool's folder, not the list of everything in it (which walks every message).
+        guard let plain = try? MediaPool(directory: vault.directory).load(ref) else {
+            Self.mediaMisses[ref.name] = Date()
+            return nil
+        }
+        Self.mediaMisses[ref.name] = nil
         Self.mediaCache.setObject(plain as NSData, forKey: key, cost: plain.count)
         return plain
+    }
+
+    /// Whether an item's sealed file is there, without opening it: for a play button or "Media unavailable", which
+    /// mustn't cost reading and unsealing a whole video each time a chat redraws.
+    func hasMedia(_ ref: MediaFileRef?) -> Bool {
+        guard let ref else { return false }
+        if Self.mediaCache.object(forKey: ref.name as NSString) != nil { return true }
+        guard ref.key.count == 32, MediaPool.isValidName(ref.name) else { return false }
+        let file = MediaPool(directory: vault.directory).mediaDirectory.appendingPathComponent(ref.name)
+        return FileManager.default.fileExists(atPath: file.path)
+    }
+
+    /// Whether a video message has its video here to play.
+    func hasVideo(for message: Message) -> Bool {
+        if let video = message.video, !video.isEmpty { return true }
+        return hasMedia(message.videoFile)
     }
 
     func storeReceivedMedia(_ plain: Data) -> MediaFileRef? {

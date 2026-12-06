@@ -700,7 +700,7 @@ private struct MediaTile: View {
     var message: Message
     @State private var open = false
 
-    private var ready: Bool { model.videoData(for: message)?.isEmpty == false }
+    private var ready: Bool { model.hasVideo(for: message) }
 
     var body: some View {
         Color.clear.aspectRatio(1, contentMode: .fit)
@@ -740,7 +740,8 @@ private struct MediaOpener: ViewModifier {
 
     func body(content: Content) -> some View {
         if message.isVideo {
-            content.modifier(VideoPlayerCover(isPresented: $open, clip: model.videoData(for: message) ?? Data()))
+            // Read only once it's opened, not for every tile in the grid.
+            content.modifier(VideoPlayerCover(isPresented: $open, clip: open ? model.videoData(for: message) ?? Data() : Data()))
         } else {
             content.modifier(ImageViewerCover(isPresented: $open, data: model.imageData(for: message) ?? Data(),
                                               date: message.date,

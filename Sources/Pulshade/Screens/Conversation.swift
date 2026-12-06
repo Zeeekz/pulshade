@@ -58,6 +58,9 @@ struct ConversationView: View {
     @State private var showJumpDown = false
     @State private var unreadBelow = 0
     @State private var swipe: (id: UUID, dx: CGFloat)?
+    /// True while a finger is dragging a message sideways. When the drag is taken over by something else (the chat
+    /// scrolling, the swipe back) it never ends, only stops; this going false is what puts the message back.
+    @GestureState private var swiping = false
     /// A message held on the phone, lifted over the chat with its reactions and actions.
     @State private var lifted: LiftedMessage?
     /// A short note over the chat after saving a video from the hold menu.
@@ -122,6 +125,9 @@ struct ConversationView: View {
                 #endif
             }
             .onChange(of: c.messages.count) { model.markRead(id) }
+            .onChange(of: swiping) { _, held in
+                if !held, swipe != nil { withAnimation(.snappy(duration: 0.3)) { swipe = nil } }
+            }
             .sheet(isPresented: $showInfo) { ConversationInfo(id: id) }
             .alert("Anonymous voice note not sent", isPresented: Binding(get: { anonymousProblem != nil },
                                                                           set: { if !$0 { anonymousProblem = nil } })) {
@@ -428,8 +434,9 @@ struct ConversationView: View {
         } else if !m.text.isEmpty, model.canCopy(m) {
             actions.append(.init(title: "Copy", symbol: "doc.on.doc") { copyToClipboard(m.text, clearAfter: 60) })
         }
-        if let clip = model.videoData(for: m), !clip.isEmpty, model.canCopy(m) {
+        if m.isVideo, model.hasVideo(for: m), model.canCopy(m) {
             actions.append(.init(title: "Save video", symbol: "arrow.down.to.line") {
+                guard let clip = model.videoData(for: m), !clip.isEmpty else { return }
                 if model.data.security.warnBeforeSaving { videoToSave = clip } else { saveVideo(clip) }
             })
         }
@@ -502,11 +509,17 @@ struct ConversationView: View {
                 guard new.content != old.content || new.container != old.container, !scrollTrack.touching else { return }
                 let wasNear = old.content - old.bottom < 120
                 guard pinnedToEnd || wasNear else { return }
+                // Already there: nothing to move. And never more than a set number of moves a second, so rows whose
+                // measured height keeps changing (each move measuring more of them) can't keep the chat busy forever.
+                let now = Date()
+                guard scrollTrack.distance > 0.5, scrollTrack.mayFollow(at: now) else { return }
                 // Rows are only measured as they come into view, so a chat that has just opened settles from a guess:
-                // straight there, not in a glide.
-                if opening {
+                // straight there, not in a glide. The same while an earlier glide is still running, so glides don't
+                // pile up on each other.
+                if opening || now < scrollTrack.glidingUntil {
                     proxy.scrollTo("end", anchor: .bottom)
                 } else {
+                    scrollTrack.glidingUntil = now.addingTimeInterval(0.25)
                     withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo("end", anchor: .bottom) }
                 }
             }
@@ -597,6 +610,7 @@ struct ConversationView: View {
     private func swipeGesture(for message: Message) -> some Gesture {
         // Left only: a right swipe means "go back" on iPhone.
         DragGesture(minimumDistance: 14)
+            .updating($swiping) { _, held, _ in held = true }
             .onChanged { value in
                 guard value.translation.width < 0, abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
                 swipe = (message.id, max(-110, value.translation.width))
@@ -1533,9 +1547,9 @@ fileprivate struct Bubble: View, Equatable {
 
     /// A file-backed item whose sealed file is missing or cannot be opened.
     private var storedMediaMissing: Bool {
-        if message.videoFile != nil { return model.videoData(for: message) == nil }
+        if message.videoFile != nil { return !model.hasMedia(message.videoFile) }
         if message.imageFile != nil { return model.imageData(for: message) == nil }
-        if message.voice?.audioFile != nil { return model.voiceAudio(for: message) == nil }
+        if message.voice?.audioFile != nil { return !model.hasMedia(message.voice?.audioFile) }
         return false
     }
 
@@ -1971,6 +1985,20 @@ private final class ScrollTrack {
     var distance: CGFloat = 0
     /// A finger on the chat, or the chat still gliding from one: it's yours, nothing moves it.
     var touching = false
+    /// Until when a glide to the bottom, started by the chat itself, is still running.
+    var glidingUntil = Date.distantPast
+    private var windowStart = Date.distantPast
+    private var moves = 0
+
+    /// Whether the chat may move itself to the bottom once more: at most 30 times in any one second.
+    func mayFollow(at now: Date) -> Bool {
+        if now.timeIntervalSince(windowStart) > 1 {
+            windowStart = now
+            moves = 0
+        }
+        moves += 1
+        return moves <= 30
+    }
 }
 
 /// The sizes that decide whether the chat should follow the bottom.

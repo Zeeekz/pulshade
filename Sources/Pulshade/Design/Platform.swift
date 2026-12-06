@@ -365,7 +365,19 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        viewControllers.count > 1
+        // Never on the first screen, and never while a screen is still sliding in or out: a swipe back that starts
+        // in the middle of a chat opening leaves the stack half-moved, with the screen frozen until the app is closed.
+        // (iOS checks this itself, but only while it is the gesture's delegate.)
+        guard viewControllers.count > 1, transitionCoordinator == nil else { return false }
+        // The swipe from anywhere only takes a drag that is plainly sideways and towards "back", so scrolling a chat
+        // and swiping a message to reply never start it.
+        if #available(iOS 26.0, *), gestureRecognizer === interactiveContentPopGestureRecognizer,
+           let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            let v = pan.velocity(in: view)
+            let back = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -v.x : v.x
+            return back > 0 && back > abs(v.y) * 1.5
+        }
+        return true
     }
 }
 #endif

@@ -142,9 +142,13 @@ struct VideoBubble: View {
     /// The size it fills inside a media bubble, edge to edge; without one it sits in its own rounded frame.
     var fill: CGSize? = nil
     @State private var playing = false
+    /// The video itself, read and unsealed only when it's tapped: doing that to draw the bubble held up the whole
+    /// chat each time it opened or redrew.
+    @State private var clip: Data?
+    /// Its file was there but couldn't be opened.
+    @State private var broken = false
 
-    private var clip: Data? { model.videoData(for: message) }
-    private var ready: Bool { clip?.isEmpty == false }
+    private var ready: Bool { !broken && model.hasVideo(for: message) }
 
     private var loadingLabel: String {
         guard let got = model.clipProgress(ofMessage: message.id), got.have > 0, got.of > 1 else { return "Loading video" }
@@ -164,7 +168,7 @@ struct VideoBubble: View {
             } else {
                 Rectangle().fill(.black).aspectRatio(9 / 16, contentMode: .fit)
             }
-            if message.videoFile != nil, clip == nil {
+            if message.videoFile != nil, !ready {
                 Text("Media unavailable")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
@@ -193,7 +197,16 @@ struct VideoBubble: View {
         .frame(maxWidth: fill == nil ? 250 : nil, maxHeight: fill == nil ? 340 : nil)
         .clipShape(.rect(cornerRadius: fill == nil ? 10 : 0))
         .contentShape(.rect)
-        .onTapGesture { if ready { playing = true } }
+        .onTapGesture {
+            guard ready else { return }
+            if let data = model.videoData(for: message), !data.isEmpty {
+                clip = data
+                playing = true
+            } else {
+                broken = true
+            }
+        }
+        .onChange(of: playing) { _, now in if !now { clip = nil } }
         .modifier(VideoPlayerCover(isPresented: $playing, clip: clip ?? Data(), canSave: model.canCopy(message)))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ready ? "Video" : loadingLabel)

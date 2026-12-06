@@ -203,6 +203,20 @@ private struct PhoneMainView: View {
     /// The active persona's picture as a round image for the tab bar, which only takes images, and turns any image
     /// into a one-colour shape unless it's marked to keep its own colours.
     private var accountIcon: Image {
+        // Drawn once per picture: this runs every time anything on the main screen changes, and a new image each
+        // time also makes iOS rebuild the tab bar.
+        let avatar = model.activeProfile.avatar
+        let key = avatar.map { "p-\($0.count)-\($0.hashValue)" }
+            ?? "a-\(model.fingerprint)-\(Signature.tint(for: model.fingerprint, model: model))"
+        if let kept = Self.keptIcon, kept.key == key { return kept.image }
+        let made = drawAccountIcon()
+        Self.keptIcon = (key, made)
+        return made
+    }
+
+    private static var keptIcon: (key: String, image: Image)?
+
+    private func drawAccountIcon() -> Image {
         let size = CGSize(width: 28, height: 28)
         let picture: UIImage? = model.activeProfile.avatar.flatMap(UIImage.init(data:)) ?? {
             let renderer = ImageRenderer(content: PulseArt(tint: Signature.tint(for: model.fingerprint, model: model), size: 28)
