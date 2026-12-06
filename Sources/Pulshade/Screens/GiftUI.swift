@@ -128,6 +128,7 @@ struct GiftSheet: View {
                     }
                     .background(Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
                     TextField("Add a note", text: $note)
+                        .autocorrectionDisabled()
                         .textFieldStyle(.plain)
                         .font(.system(size: 15))
                         .padding(12)

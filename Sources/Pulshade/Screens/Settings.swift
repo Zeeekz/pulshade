@@ -591,6 +591,7 @@ struct ProfileEditScreen: View {
             .padding(.top, 4)
             SettingsGroup("Name") {
                 TextField("", text: $name, prompt: Text("Your name").foregroundStyle(Ink.faint))
+                    .autocorrectionDisabled()
                     .textFieldStyle(.plain)
                     .font(.system(size: 16))
                     .foregroundStyle(Ink.text)
@@ -600,6 +601,7 @@ struct ProfileEditScreen: View {
             SettingsGroup("Bio", footer: "Shown on your profile.") {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     TextField("", text: $bio, prompt: Text("Write something about yourself").foregroundStyle(Ink.faint), axis: .vertical)
+                        .autocorrectionDisabled()
                         .textFieldStyle(.plain)
                         .font(.system(size: 16))
                         .foregroundStyle(Ink.text)

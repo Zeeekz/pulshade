@@ -619,6 +619,7 @@ private struct ChatList: View {
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Ink.faint)
                 TextField("", text: $search, prompt: Text("Search chats, people or @username").foregroundStyle(Ink.faint))
+                    .autocorrectionDisabled()
                     .textFieldStyle(.plain)
                     .font(.system(size: 16))
                     .foregroundStyle(Ink.text)
@@ -1296,6 +1297,7 @@ private struct PersonaSwitcher: View {
             if adding {
                 HStack(spacing: 8) {
                     TextField("", text: $name, prompt: Text("Persona name").foregroundStyle(Ink.faint))
+                        .autocorrectionDisabled()
                         .textFieldStyle(PulseFieldStyle())
                         .onSubmit(create)
                     Button(action: create) { Image(systemName: "checkmark") }

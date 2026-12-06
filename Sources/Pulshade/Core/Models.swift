@@ -1868,6 +1868,8 @@ struct AppData: Codable {
     /// Your messages the relay has, by their stamp's hash in hex, until it says they reached their phone or a week
     /// passes (`CollectWatch`). Nil when there are none.
     var collectWatch: [String: CollectWatch]?
+    /// Backups were turned off and the relay hasn't yet confirmed its copy is erased: asked again until it has.
+    var backupDeleteOwed: Bool?
     /// Leftover handles from older versions have been looked for. Done once, not at every unlock.
     var handlesTidied = false
     /// Which profile fields have been sent to contacts once since they started travelling with profiles: 1 bios,
@@ -2059,6 +2061,7 @@ struct AppData: Codable {
         seenEnvelopes = (try? c.decodeIfPresent([String: Date].self, forKey: .seenEnvelopes)) ?? [:]
         sentDigests = (try? c.decodeIfPresent([String: SentDigest].self, forKey: .sentDigests)) ?? [:]
         collectWatch = try? c.decodeIfPresent([String: CollectWatch].self, forKey: .collectWatch)
+        backupDeleteOwed = try? c.decodeIfPresent(Bool.self, forKey: .backupDeleteOwed)
         handlesTidied = (try? c.decodeIfPresent(Bool.self, forKey: .handlesTidied)) ?? false
         profileShared = (try? c.decodeIfPresent(Int.self, forKey: .profileShared)) ?? 0
         storyChoices = (try? c.decodeIfPresent([String: StoryChoice].self, forKey: .storyChoices)) ?? [:]

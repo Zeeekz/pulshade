@@ -77,6 +77,7 @@ struct NewConversationSheet: View {
         HStack(spacing: 14) {
             AvatarPicker(image: $avatar, seed: seed, size: 64)
             TextField("", text: $title, prompt: Text(step == .channel ? "Channel name" : "Group name").foregroundStyle(Ink.faint))
+                .autocorrectionDisabled()
                 .font(.system(size: 17)).foregroundStyle(Ink.text)
                 .submitLabel(.done)
         }
@@ -228,6 +229,7 @@ private struct ChatLinkForm: View {
 
                 HStack(spacing: 8) {
                     TextField("", text: $theirLink, prompt: Text("Have a link or code? Enter it here").foregroundStyle(Ink.faint))
+                        .autocorrectionDisabled()
                         .textFieldStyle(PulseFieldStyle())
                         .font(.system(size: 12, design: .monospaced))
                         .onSubmit(join)

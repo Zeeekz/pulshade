@@ -335,6 +335,7 @@ struct CreateFlow: View {
             VStack(spacing: 22) {
                 AvatarPicker(image: $profile.avatar, seed: identity.fingerprint, size: 112)
                 TextField("", text: $profile.name, prompt: Text("Name").foregroundStyle(Ink.faint))
+                    .autocorrectionDisabled()
                     .textFieldStyle(LargeFieldStyle())
                     .onSubmit(next)
             }

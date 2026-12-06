@@ -64,17 +64,26 @@ import PulshadeShared
                               agreementKey: them.card.agreement, sendID: Mailbox.make().sendID)
         #expect(!contact.devices.isEmpty)
         let written = Message(sender: "me", text: "not sent yet", date: Date(), status: .queued)
-        contact.devices[0].pending = [PendingPayload(payload: .receipt(ids: [UUID()], read: nil), message: nil),
-                                      PendingPayload(payload: .receipt(ids: [UUID()], read: nil), message: written.id)]
+        let story = Payload.story(id: UUID(), style: .text("a story", palette: 0), date: Date())
+        contact.devices[0].pending = [PendingPayload(payload: .mailbox(sendID: Mailbox.make().sendID), message: nil),
+                                      PendingPayload(payload: .receipt(ids: [UUID()], read: nil), message: written.id),
+                                      // Chat that waits without a message of its own: a story, group keys, a receipt.
+                                      PendingPayload(payload: story, message: nil),
+                                      PendingPayload(payload: .groupChainKeys(group: UUID(), keys: []), message: nil),
+                                      PendingPayload(payload: .receipt(ids: [UUID()], read: nil), message: nil),
+                                      PendingPayload(payload: .mailbox(sendID: Mailbox.make().sendID), resendOf: written.id)]
         var data = AppData()
         data.contacts = [contact]
+        data.sentDigests = ["aa": SentDigest(message: written.id, at: Date())]
+        data.collectWatch = ["bb": CollectWatch(message: written.id, relay: nil, at: Date())]
         data.decoySeed = Data(repeating: 7, count: 32)
         data.panicSeed = Data(repeating: 8, count: 32)
 
         let kept = AppModel.backupContents(of: data)
         #expect(kept.contacts.map(\.name) == ["Kai"], "Contacts themselves come back")
         #expect(kept.contacts[0].devices[0].pending.count == 1, "Only what isn't a message of yours stays queued")
-        #expect(kept.contacts[0].devices[0].pending.allSatisfy { $0.message == nil })
+        #expect(kept.contacts[0].devices[0].pending.allSatisfy { $0.message == nil && !$0.payload.staysOutOfBackup })
+        #expect(kept.sentDigests.isEmpty && kept.collectWatch == nil && kept.partingPosts.isEmpty)
         #expect(kept.decoySeed == nil && kept.panicSeed == nil && kept.clipParts.isEmpty)
     }
 

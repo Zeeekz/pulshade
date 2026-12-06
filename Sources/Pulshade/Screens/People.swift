@@ -152,6 +152,7 @@ struct PeopleView: View {
                 if parsed != nil {
                     if parsed?.kind != .channel {
                         TextField("", text: $nickname, prompt: Text("Nickname (optional)").foregroundStyle(Ink.faint))
+                            .autocorrectionDisabled()
                             .textFieldStyle(.plain)
                             .font(.system(size: 14))
                             .foregroundStyle(Ink.text)

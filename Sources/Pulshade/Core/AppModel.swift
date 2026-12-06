@@ -1210,6 +1210,8 @@ final class AppModel {
                 HelperStore.clear()
                 helperWritten = nil
                 helperKnown = false
+                // Nor its notification settings and the announcements it had seen, kept outside the vault.
+                AnnouncementWatch.forget()
                 // The real account's mailboxes can't be named any more: take this phone's token off the relay instead.
                 withdrawPush()
                 let stored = try storedData(landing)
@@ -1223,6 +1225,7 @@ final class AppModel {
             openedWithShortDigits = LockStyle.isShortDigits(passcode)
             didUnlock()
             if data.pendingBackupForget != nil { Task { await forgetPendingBackup() } }
+            eraseOwedBackup()
             // A decoy is an empty account: the real one's wake-ups stop until the real one is unlocked again.
             if !isPrimary { withdrawPush() }
             moveLockSettingsIntoVault()
@@ -2489,6 +2492,8 @@ final class AppModel {
     @ObservationIgnored var settingsFetchSeen: [UUID: Set<String>] = [:]
     /// `flushPartingPosts` is running.
     @ObservationIgnored var partingFlushing = false
+    @ObservationIgnored var backupDeleting = false
+    @ObservationIgnored var backupDeleteTried = Date.distantPast
     /// When each group mailbox was last read to the end in this run, by group and epoch: a post that hasn't come back is
     /// only posted again once its mailbox has been read since it was sent.
     @ObservationIgnored var groupFetchedAt: [String: Date] = [:]
@@ -4078,6 +4083,34 @@ final class AppModel {
         return !onItsWay
     }
 
+    /// Messages that are going from this phone (their chat was deleted, or their timer ran out) leave nothing behind in
+    /// the queues: no copy still waiting for a device's keys, no envelope not yet handed to the relay, and no note of
+    /// when they were sent. An envelope being handed over right now can't be called back.
+    func dropQueued(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        for id in ids where fileTasks[id] != nil || clipUploads[id] != nil { withdrawOutgoing(id) }
+        unsentMessages.subtract(ids)
+        let waiting: (Outgoing) -> Bool = { item in item.message.map(ids.contains) == true && !self.sendingIDs.contains(item.id) }
+        if data.outbox.contains(where: waiting) { data.outbox.removeAll(where: waiting) }
+        let queued: (PendingPayload) -> Bool = { item in
+            if item.message.map(ids.contains) == true || item.resendOf.map(ids.contains) == true { return true }
+            if case let .clipBlob(id, _) = item.payload { return ids.contains(id) }
+            return false
+        }
+        for c in data.contacts.indices {
+            for d in data.contacts[c].devices.indices where data.contacts[c].devices[d].pending.contains(where: queued) {
+                data.contacts[c].devices[d].pending.removeAll(where: queued)
+            }
+        }
+        if data.sentDigests.contains(where: { ids.contains($0.value.message) }) {
+            data.sentDigests = data.sentDigests.filter { !ids.contains($0.value.message) }
+        }
+        if let watch = data.collectWatch, watch.contains(where: { ids.contains($0.value.message) }) {
+            let rest = watch.filter { !ids.contains($0.value.message) }
+            data.collectWatch = rest.isEmpty ? nil : rest
+        }
+    }
+
     /// Tapping the same emoji again removes it.
     func react(_ emoji: String, to messageID: UUID, in id: Conversation.ID) {
         guard let i = index(of: id), let m = data.conversations[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
@@ -4233,7 +4266,7 @@ final class AppModel {
         var changed = false
         for i in data.conversations.indices where data.conversations[i].messages.contains(where: { ($0.expiresAt ?? .distantFuture) <= now }) {
             let going = data.conversations[i].messages.filter { ($0.expiresAt ?? .distantFuture) <= now }
-            for m in going where m.isMine && (fileTasks[m.id] != nil || clipUploads[m.id] != nil) { withdrawOutgoing(m.id) }
+            dropQueued(Set(going.filter(\.isMine).map(\.id)))
             // Its banner may still show the words (with full notifications on): gone with it.
             if going.contains(where: { !$0.isMine }) { Notifier.shared.clear(data.conversations[i].id) }
             eraseFiles(in: going)
@@ -4387,7 +4420,7 @@ final class AppModel {
 
     func removeLocally(_ id: Conversation.ID) {
         if let convo = conversation(id) {
-            for m in convo.messages where m.isMine && (fileTasks[m.id] != nil || clipUploads[m.id] != nil) { withdrawOutgoing(m.id) }
+            dropQueued(Set(convo.messages.filter(\.isMine).map(\.id)))
             eraseFiles(in: convo.messages)
             deleteStoredMedia(in: convo.messages)
         }
@@ -4815,8 +4848,10 @@ final class AppModel {
         save()
     }
 
-    /// Whether a view of this story can be reported: never from a one-time chat, never to a hidden contact.
+    /// Whether a view of this story can be reported: never with read receipts off, from a one-time chat, or to a hidden contact.
     private func canReportView(of story: Story) -> Bool {
+        // A view is a read receipt for a story: with those off, none is sent.
+        guard data.security.readReceipts else { return false }
         guard data.personas.first(where: { $0.id == story.persona })?.oneTimeChat != true else { return false }
         return contact(story.author, in: story.persona).map { !$0.hidden } ?? false
     }
@@ -8030,6 +8065,7 @@ final class AppModel {
     private func tick() {
         guard phase == .unlocked else { return }
         purgeExpired()
+        eraseOwedBackup()
         sendDueReceipts()
         burnExpired()
         tickPresence()
@@ -11291,7 +11327,7 @@ extension AppModel {
         // accepted yet keeps its half of the handshake, since nothing else can finish it.
         for c in kept.contacts.indices {
             for d in kept.contacts[c].devices.indices {
-                kept.contacts[c].devices[d].pending.removeAll { $0.message != nil }
+                kept.contacts[c].devices[d].pending.removeAll { $0.message != nil || $0.resendOf != nil || $0.payload.staysOutOfBackup }
                 guard !kept.contacts[c].awaitingAcceptance else { continue }
                 kept.contacts[c].devices[d].session = nil
                 kept.contacts[c].devices[d].handshake = nil
@@ -11305,6 +11341,11 @@ extension AppModel {
         // Nor story video still arriving, or the decoy and panic identities, which live only on the device
         // they were set up on.
         kept.clipParts = [:]
+        // Nor the last posts of groups you left or deleted, or the notes of when your messages were handed to the relay:
+        // both are about chat on this device.
+        kept.partingPosts = []
+        kept.sentDigests = [:]
+        kept.collectWatch = nil
         // Nor this device's own keys, which never leave it, nor the spares they signed: a copy of the backup must not be
         // able to finish one in this device's name. A recovered account makes new ones, with new keys.
         kept.deviceKey = nil
@@ -11441,15 +11482,35 @@ extension AppModel {
     func setKeepBackup(_ on: Bool) {
         data.security.keepBackup = on
         if on {
+            data.backupDeleteOwed = nil
             scheduleBackup(after: 0...5)
         } else {
             backupTask?.cancel()
             backupTask = nil
             data.backupSavedAt = nil
             data.backupDigest = nil
-            if let identity { Task { try? await deleteBackup(of: identity) } }
+            data.backupDeleteOwed = true
+            backupDeleteTried = .distantPast
+            eraseOwedBackup()
         }
         save()
+    }
+
+    /// With backups off, the relay's copy is asked to go until the relay has said it is gone: once is not enough when
+    /// the phone was offline or the relay didn't answer. Tried at unlock and every few minutes while open.
+    func eraseOwedBackup() {
+        guard data.backupDeleteOwed == true, !data.security.keepBackup, isPrimary, phase == .unlocked, !backupDeleting,
+              let identity, Date().timeIntervalSince(backupDeleteTried) >= 300 else { return }
+        backupDeleting = true
+        backupDeleteTried = Date()
+        Task { [weak self] in
+            let done = (try? await self?.deleteBackup(of: identity)) != nil
+            guard let self else { return }
+            self.backupDeleting = false
+            guard done, self.identity?.fingerprint == identity.fingerprint, !self.data.security.keepBackup else { return }
+            self.data.backupDeleteOwed = nil
+            self.save()
+        }
     }
 
     /// `label | backup key | ts`, plus the contents' hash for an upload, signed with the backup key.

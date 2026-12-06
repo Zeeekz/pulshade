@@ -71,6 +71,41 @@ import Foundation
         #expect(model.data.conversations[i].messages.last?.reply?.snippet == "Message deleted")
     }
 
+    // MARK: Queued copies
+
+    /// A message still waiting for a device (its keys, or an update) goes with its chat: no copy stays in the queues to
+    /// be read on this phone or sent later, and neither does the note of when it was handed over.
+    @Test func deletingAChatDropsWhatWasStillWaitingToGo() async throws {
+        let model = try await makeModel()
+        defer { model.lock() }
+        let contact = makeContact()
+        model.data.contacts = [contact]
+        let i = try openDirectChat(model, with: contact)
+        let id = model.data.conversations[i].id
+        let mine = Message(sender: "me", text: "not sent yet", date: Date(), status: .queued)
+        let kept = Message(sender: "me", text: "another chat's", date: Date(), status: .queued)
+        model.data.conversations[i].messages.append(mine)
+        let wire = WireMessage(id: mine.id, conversation: nil, kind: .direct, text: mine.text, date: mine.date)
+        let c = try #require(model.data.contacts.firstIndex { $0.fingerprint == contact.fingerprint })
+        model.data.contacts[c].devices[0].pending = [
+            PendingPayload(payload: .message(wire), message: mine.id),
+            PendingPayload(payload: .message(wire), resendOf: mine.id),
+            PendingPayload(payload: .receipt(ids: [UUID()], read: nil), message: kept.id),
+        ]
+        model.data.outbox = [Outgoing(sendID: contact.sendID, blob: Data([1]), message: mine.id),
+                             Outgoing(sendID: contact.sendID, blob: Data([2]), message: kept.id)]
+        model.data.sentDigests = ["aa": SentDigest(message: mine.id, at: Date()), "bb": SentDigest(message: kept.id, at: Date())]
+        model.data.collectWatch = ["cc": CollectWatch(message: mine.id, relay: nil, at: Date())]
+
+        model.removeLocally(id)
+
+        let left = model.data.contacts[c].devices[0].pending
+        #expect(left.count == 1 && left[0].message == kept.id, "Only the other chat's copy still waits")
+        #expect(model.data.outbox.map(\.message) == [kept.id])
+        #expect(Array(model.data.sentDigests.keys) == ["bb"])
+        #expect(model.data.collectWatch == nil)
+    }
+
     // MARK: Requests
 
     /// Deleting a message request from the list goes from this phone only: nothing is sent to the stranger.

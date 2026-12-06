@@ -408,6 +408,20 @@ enum Payload: Codable, Equatable {
         }
     }
 
+    /// Chat itself, or a key that opens chat: what you wrote, a story, earlier posts handed on, where a group's message
+    /// keys are, a report's quoted messages, or a signal about a single message. None of it goes in the account's backup
+    /// while it waits to be sent (`AppModel.backupContents`).
+    var staysOutOfBackup: Bool {
+        switch self {
+        case .message, .story, .storyPart, .clipBlob, .channelHistory, .groupHistory, .groupChainKeys, .groupDirect,
+             .report, .reaction, .receipt, .collected, .storyViewed, .storyViewedAck, .storyReceived, .storyWant,
+             .typing, .presence, .callOffer, .callAnswer, .callEnd:
+            true
+        default:
+            false
+        }
+    }
+
     /// For a signal, the kind the relay may replace with the next one like it: only the newest "typing" or "I'm here"
     /// is worth holding for a device that isn't collecting.
     var collapseKind: String? {

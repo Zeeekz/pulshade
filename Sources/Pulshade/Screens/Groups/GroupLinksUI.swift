@@ -85,6 +85,7 @@ struct JoinGroupSheet: View {
                 if p.approval {
                     VStack(alignment: .trailing, spacing: 4) {
                         TextField("", text: $note, prompt: Text("Add a note for the admins (optional)").foregroundStyle(Ink.faint), axis: .vertical)
+                            .autocorrectionDisabled()
                             .textFieldStyle(.plain)
                             .font(.system(size: 13))
                             .lineLimit(1...3)
@@ -371,6 +372,7 @@ private struct NewJoinLinkSheet: View {
                 SheetHeader(symbol: "link.badge.plus", title: "New join link")
                 VStack(alignment: .trailing, spacing: 4) {
                     TextField("", text: $label, prompt: Text("Name (members can see it)").foregroundStyle(Ink.faint))
+                        .autocorrectionDisabled()
                         .textFieldStyle(PulseFieldStyle())
                         .onChange(of: label) { _, new in if new.count > 40 { label = String(new.prefix(40)) } }
                     Text("\(label.count)/40").font(.system(size: 10)).foregroundStyle(Ink.faint)

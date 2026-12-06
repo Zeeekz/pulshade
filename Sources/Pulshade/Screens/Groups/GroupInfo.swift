@@ -36,6 +36,7 @@ extension ConversationInfo {
             VStack(spacing: 0) {
                 if editable {
                     TextField("", text: $title, prompt: Text("Name").foregroundStyle(Ink.faint))
+                        .autocorrectionDisabled()
                         .textFieldStyle(.plain)
                         .font(.system(size: 24, weight: .bold))
                         .multilineTextAlignment(.center)
@@ -86,6 +87,7 @@ extension ConversationInfo {
     @ViewBuilder private func aboutField(_ c: Conversation, editable: Bool) -> some View {
         if editable {
             TextField("", text: $about, prompt: Text("Add a description").foregroundStyle(Ink.faint), axis: .vertical)
+                .autocorrectionDisabled()
                 .textFieldStyle(.plain)
                 .font(.system(size: 15))
                 .multilineTextAlignment(.center)

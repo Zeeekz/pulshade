@@ -383,6 +383,7 @@ struct NoteEditSheet: View {
 
     private func field(_ prompt: String, _ binding: Binding<String>) -> some View {
         TextField("", text: binding, prompt: Text(prompt).foregroundStyle(Ink.faint))
+            .autocorrectionDisabled()
             .textFieldStyle(.plain).font(.system(size: 15)).foregroundStyle(Ink.text)
             .padding(.horizontal, 16).frame(minHeight: 50)
     }

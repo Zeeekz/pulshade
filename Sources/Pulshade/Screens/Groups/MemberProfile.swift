@@ -88,6 +88,7 @@ struct MemberProfileSheet: View {
             ProfileStatusPill(title: "Asked to be friends", symbol: "clock")
         case .canAsk:
             TextField("Add a note (optional)", text: $note, axis: .vertical)
+                .autocorrectionDisabled()
                 .lineLimit(1...3)
                 .textFieldStyle(.plain)
                 .padding(10)
