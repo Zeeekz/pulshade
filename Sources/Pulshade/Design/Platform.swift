@@ -424,6 +424,17 @@ final class KeyboardDismisser: NSObject, UIGestureRecognizerDelegate {
 }
 #endif
 
+/// Where on screen the open chat's received messages are. A swipe to the right that starts on one replies to it, so
+/// there the swipe back from anywhere stands aside (the one from the screen's left edge still goes back).
+@MainActor final class ReplySwipeZones {
+    static let shared = ReplySwipeZones()
+    var frames: [UUID: CGRect] = [:]
+
+    func contains(_ point: CGPoint) -> Bool {
+        frames.values.contains { $0.contains(point) }
+    }
+}
+
 #if os(iOS)
 /// Hiding the system navigation bar also switches off iOS's swipe-from-the-edge to go back.
 /// This turns it back on for every navigation stack in the app, both from the edge and from anywhere on the screen.
@@ -444,6 +455,11 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
         // and swiping a message to reply never start it.
         if #available(iOS 26.0, *), gestureRecognizer === interactiveContentPopGestureRecognizer,
            let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            // Not over a received message in the open chat (the stack on the main screen, not one inside a sheet):
+            // there a swipe to the right replies.
+            let started = pan.location(in: nil), moved = pan.translation(in: nil)
+            if presentingViewController == nil,
+               ReplySwipeZones.shared.contains(CGPoint(x: started.x - moved.x, y: started.y - moved.y)) { return false }
             let v = pan.velocity(in: view)
             let back = view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? -v.x : v.x
             return back > 0 && back > abs(v.y) * 1.5

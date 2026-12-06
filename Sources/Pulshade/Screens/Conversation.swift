@@ -123,6 +123,7 @@ struct ConversationView: View {
             }
             .onDisappear {
                 if model.openConversation == id { model.openConversation = nil }
+                ReplySwipeZones.shared.frames = [:]
                 recorder.cancel()
                 previewTask?.cancel()
                 #if os(iOS)
@@ -131,7 +132,13 @@ struct ConversationView: View {
             }
             .onChange(of: c.messages.count) { model.markRead(id) }
             .onChange(of: swiping) { _, held in
-                if !held, swipe != nil { withAnimation(.snappy(duration: 0.3)) { swipe = nil } }
+                guard !held else { return }
+                // A moment later: a swipe that did end has by then been dealt with where it ended.
+                DispatchQueue.main.async {
+                    guard !swiping else { return }
+                    scrollTrack.swipeTaken = nil
+                    if swipe != nil { withAnimation(.snappy(duration: 0.25)) { swipe = nil } }
+                }
             }
             .sheet(isPresented: $showInfo) { ConversationInfo(id: id) }
             .alert("Anonymous voice note not sent", isPresented: Binding(get: { anonymousProblem != nil },
@@ -513,6 +520,8 @@ struct ConversationView: View {
                 Color.clear.frame(height: 1).id("end")
             }
             .scrollIndicators(.automatic)
+            // The chat holds still while a message is swiped, instead of sliding up and down under the finger.
+            .scrollDisabled(swipe != nil)
             // Opens at the newest message, and a short chat sits at the bottom like any messenger.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .alignment)
@@ -650,18 +659,36 @@ struct ConversationView: View {
         focused = true
     }
 
-    /// On iPhone: drag a message sideways to reply.
+    /// On iPhone: drag a message sideways to reply, towards the middle of the screen: your own to the left, someone
+    /// else's to the right. (Over their messages the swipe back from anywhere gives way to it, see `ReplySwipeZones`;
+    /// from the screen's left edge it is always "go back".)
     private func swipeGesture(for message: Message) -> some Gesture {
-        // Left only: a right swipe means "go back" on iPhone.
-        DragGesture(minimumDistance: 14)
+        let way: CGFloat = message.isMine ? -1 : 1
+        return DragGesture(minimumDistance: 14, coordinateSpace: .global)
             .updating($swiping) { _, held, _ in held = true }
             .onChanged { value in
-                guard value.translation.width < 0, abs(value.translation.width) > abs(value.translation.height) * 1.4 else { return }
-                swipe = (message.id, max(-110, value.translation.width))
+                // Decided once, as the drag starts: sideways and the right way for this message, it is a reply swipe
+                // until the finger lifts, however it wanders after; anything else is the chat scrolling (or, from the
+                // left edge, going back), and never becomes one part-way.
+                if scrollTrack.swipeTaken == nil {
+                    scrollTrack.swipeTaken = lifted == nil && value.translation.width * way > 0
+                        && abs(value.translation.width) > abs(value.translation.height) * 1.4
+                        && value.startLocation.x > 28
+                }
+                guard scrollTrack.swipeTaken == true else { return }
+                // The message follows the finger, then gives less and less past the point where letting go replies.
+                let raw = max(0, value.translation.width * way)
+                let give = replyThreshold + 8
+                let pulled = min(96, raw < give ? raw : give + (raw - give) * 0.25)
+                // A tick on crossing that point, either way, so you can feel when to let go.
+                if (abs(swipe?.dx ?? 0) >= replyThreshold) != (pulled >= replyThreshold) { Haptics.tick() }
+                swipe = (message.id, pulled * way)
             }
-            .onEnded { value in
-                if value.translation.width <= -replyThreshold, !message.isSystem { startReply(message) }
-                withAnimation(.snappy(duration: 0.3)) { swipe = nil }
+            .onEnded { _ in
+                let taken = scrollTrack.swipeTaken == true
+                scrollTrack.swipeTaken = nil
+                if taken, let swipe, swipe.id == message.id, abs(swipe.dx) >= replyThreshold, !message.isSystem { startReply(message) }
+                withAnimation(.snappy(duration: 0.25)) { swipe = nil }
             }
     }
 
@@ -1263,20 +1290,24 @@ fileprivate struct Bubble: View, Equatable {
                     .transition(.opacity)
                 }
             }
-            .offset(x: swipe * 0.6)
-            .overlay(alignment: mine ? .leading : .trailing) {
-                // The reply arrow that appears as you swipe.
+            if !mine { Spacer(minLength: 44) }
+        }
+        .offset(x: swipe)
+        .overlay(alignment: swipe < 0 ? .trailing : .leading) {
+            // The reply arrow, in the room the message leaves as it slides: at the right edge for yours, the left for
+            // theirs. It fills in as you pull and turns to the accent once letting go will reply.
+            if swipe != 0 {
+                let pulled = abs(swipe), armed = pulled >= 56
                 Image(systemName: "arrowshape.turn.up.left.fill")
                     .font(.system(size: 13))
-                    .foregroundStyle(abs(swipe) >= 56 ? theme.accent : Ink.faint)
-                    .frame(width: 28, height: 28)
+                    .foregroundStyle(armed ? theme.accent : Ink.faint)
+                    .frame(width: 30, height: 30)
                     .background(Circle().fill(Ink.raised))
-                    .opacity(min(1, abs(swipe) / 40))
-                    .scaleEffect(abs(swipe) >= 56 ? 1.1 : 0.85)
-                    .offset(x: swipe < 0 ? (mine ? -36 : 36) : (mine ? -36 : 36))
+                    .opacity(min(1, pulled / 40))
+                    .scaleEffect(armed ? 1.1 : 0.6 + 0.4 * min(1, pulled / 56))
+                    .animation(.snappy(duration: 0.15), value: armed)
                     .allowsHitTesting(false)
             }
-            if !mine { Spacer(minLength: 44) }
         }
         .padding(.top, first ? 8 : 0)
         .padding(.bottom, message.reactions.isEmpty ? 0 : 8)
@@ -1286,7 +1317,12 @@ fileprivate struct Bubble: View, Equatable {
                 .padding(.horizontal, -8)
         }
         .opacity(isLifted ? 0 : 1)
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { rowBox.rect = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+            rowBox.rect = $0
+            // Where a swipe to the right is a reply, not "go back". The copy lifted over the chat has no swipe.
+            if !mine, lift != nil { ReplySwipeZones.shared.frames[message.id] = $0 }
+        }
+        .onDisappear { ReplySwipeZones.shared.frames[message.id] = nil }
         .modifier(HoldToLift(lift: lift.map { lift in { lift(rowBox.rect) } }, menu: AnyView(menuItems)))
     }
 
@@ -2032,6 +2068,8 @@ private final class ScrollTrack {
     var touching = false
     /// Until when a glide to the bottom, started by the chat itself, is still running.
     var glidingUntil = Date.distantPast
+    /// The drag under way: true once it's a swipe to reply, false once it's anything else, nil between drags.
+    var swipeTaken: Bool?
     private var windowStart = Date.distantPast
     private var moves = 0
 
@@ -2311,6 +2349,7 @@ struct ConversationInfo: View {
                 }
                 if editable {
                     TextField("", text: $title, prompt: Text("Name").foregroundStyle(Ink.faint))
+                        .autocorrectionDisabled()
                         .textFieldStyle(.plain)
                         .font(.system(size: 18, weight: .semibold))
                         .multilineTextAlignment(.center)
@@ -2413,6 +2452,7 @@ struct ConversationInfo: View {
                         manageRow("pencil", "Nickname") {
                             TextField("", text: $nickname, prompt: Text(contact.name.isEmpty ? "Add one" : contact.name)
                                 .foregroundStyle(Ink.faint))
+                                .autocorrectionDisabled()
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 15))
                                 .foregroundStyle(Ink.text)
