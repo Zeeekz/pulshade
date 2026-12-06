@@ -2496,6 +2496,11 @@ final class AppModel {
     /// `flushPartingPosts` is running.
     @ObservationIgnored var partingFlushing = false
     @ObservationIgnored var backupDeleting = false
+    @ObservationIgnored var nameAuditing = false
+    /// The first check comes some minutes after unlocking, then about once a day.
+    @ObservationIgnored var nextNameAudit = Date().addingTimeInterval(.random(in: 120...900))
+    /// Names that answered under a different key than before, since Pulshade was opened.
+    private(set) var changedNames: Set<String> = []
     @ObservationIgnored var backupDeleteTried = Date.distantPast
     /// When each group mailbox was last read to the end in this run, by group and epoch: a post that hasn't come back is
     /// only posted again once its mailbox has been read since it was sent.
@@ -5570,6 +5575,7 @@ final class AppModel {
         let found: RelayClient.DirectoryEntry?
         do { found = try await client.lookup(handle) } catch { throw DirectoryError.unreachable }
         guard let entry = found else { return nil }
+        if let profile = verified(entry, handle: handle), own != nil { noteSeen(profile) }
         guard let profile = verified(entry, handle: handle) else {
             // A group's or channel's public name, from the same pool of names.
             // Nothing is opened here: this runs in the background too (a contact's handle being checked), and only
@@ -5581,6 +5587,69 @@ final class AppModel {
             throw DirectoryError.invalid
         }
         return profile
+    }
+
+    // MARK: Watching names
+
+    /// The relay hands out the key behind a username, and could hand out another. Two checks need nothing from it:
+    /// a name you looked up before that now answers under a different key is pointed out, and this device asks for its
+    /// own names now and then, on a connection of its own like any stranger would, and says so if the key isn't its own.
+    static func nameTag(_ handle: String) -> String {
+        Data(SHA256.hash(data: Data("pulshade.seen-name.v1|\(handle.lowercased())".utf8))).prefix(8).hex
+    }
+    static let seenNamesKept = 500
+
+    /// Remembers who answered for a name you searched, and notes when that isn't who answered last time.
+    func noteSeen(_ profile: DirectoryProfile) {
+        let tag = Self.nameTag(profile.handle)
+        var seen = data.seenNames ?? [:]
+        if let before = seen[tag], before != profile.fingerprint { changedNames.insert(profile.handle) }
+        guard seen[tag] != profile.fingerprint else { return }
+        if seen.count >= Self.seenNamesKept, seen[tag] == nil, let any = seen.keys.randomElement() { seen[any] = nil }
+        seen[tag] = profile.fingerprint
+        data.seenNames = seen
+        save()
+    }
+
+    /// Whether this name answered under a different key than the last time you looked it up (since Pulshade was opened).
+    func nameChanged(_ profile: DirectoryProfile) -> Bool { changedNames.contains(profile.handle) }
+
+    /// Asks the relay for each of this account's usernames, as a stranger would, and keeps a note of any that came back
+    /// signed by another key. A name that isn't listed is left alone: it may have been let go, held or taken down.
+    func auditOwnNames() {
+        guard phase == .unlocked, isPrimary, !nameAuditing, Date() >= nextNameAudit else { return }
+        nextNameAudit = Date().addingTimeInterval(.random(in: 20 * 3600...28 * 3600))
+        var mine: [(handle: String, key: Data)] = []
+        for persona in [nil] + data.personas.filter({ !$0.isBurner }).map(\.id) {
+            guard let me = me(persona) else { continue }
+            for handle in profile(for: persona).activeHandles { mine.append((handle, me.card.signing)) }
+        }
+        guard !mine.isEmpty else { return }
+        nameAuditing = true
+        Task { [weak self] in
+            var wrong: [String] = [], right: [String] = []
+            for (handle, key) in mine.shuffled() {
+                try? await Task.sleep(for: .seconds(self?.trafficShaping == false ? 0 : Double.random(in: 5...90)))
+                let lane = Lanes.once("lookup")
+                defer { RelayClient.retire(lane: lane) }
+                guard let self, let client = self.client(nil, lane: lane),
+                      let entry = try? await client.lookup(handle), let found = self.verified(entry, handle: handle) else { continue }
+                if found.signingKey == key { right.append(handle) } else { wrong.append(handle) }
+            }
+            guard let self else { return }
+            self.nameAuditing = false
+            self.settleNameAudit(wrong: wrong, right: right)
+        }
+    }
+
+    func settleNameAudit(wrong: [String], right: [String]) {
+        var alerts = Set(data.nameAlerts ?? [])
+        alerts.formUnion(wrong)
+        alerts.subtract(right)
+        let next = alerts.isEmpty ? nil : alerts.sorted()
+        guard next != data.nameAlerts else { return }
+        data.nameAlerts = next
+        save()
     }
 
     /// A directory entry's profile, if it's for this handle and really signed by the key it names.
@@ -8078,6 +8147,7 @@ final class AppModel {
         guard phase == .unlocked else { return }
         purgeExpired()
         eraseOwedBackup()
+        auditOwnNames()
         sendDueReceipts()
         burnExpired()
         tickPresence()
@@ -11357,6 +11427,8 @@ extension AppModel {
         // Nor the last posts of groups you left or deleted, or the notes of when your messages were handed to the relay:
         // both are about chat on this device.
         kept.partingPosts = []
+        kept.seenNames = nil
+        kept.nameAlerts = nil
         kept.sentDigests = [:]
         kept.collectWatch = nil
         // Nor this device's own keys, which never leave it, nor the spares they signed: a copy of the backup must not be

@@ -828,6 +828,13 @@ struct FoundProfileView: View {
                         subtitle: model.isMine(profile.fingerprint) ? "This is you" : nil,
                         handle: profile.handle, bio: ProfileText.bio(profile.bio),
                         links: profile.links ?? [], isMine: model.isMine(profile.fingerprint), signingKey: profile.signingKey) { actions }
+            if model.nameChanged(profile), model.earlierOwner(of: profile) == nil, !model.isMine(profile.fingerprint) {
+                Label("@\(profile.handle) answered with a different key the last time you looked it up. It may have changed hands, so check with them another way before you trust it.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let earlier = model.earlierOwner(of: profile) {
                 Label("@\(profile.handle) used to be \(earlier.displayName). This is a different account.",
                       systemImage: "exclamationmark.triangle.fill")

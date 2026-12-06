@@ -121,6 +121,38 @@ import Foundation
         #expect(RelayClient.quietIndexes(of: keys) == [0, 1, 2])
     }
 
+    // MARK: Watching names
+
+    /// A name that answers under another key than the last time it was looked up is pointed out; the same key is not.
+    @Test func aNameThatChangesKeyBetweenLookupsIsPointedOut() async throws {
+        let model = try await makeModel()
+        defer { model.lock() }
+        func profile(_ identity: Identity) -> DirectoryProfile {
+            DirectoryProfile(handle: "nova", name: "Nova", bio: "", signingKey: identity.card.signing,
+                             agreementKey: identity.card.agreement, sendID: Mailbox.make().sendID)
+        }
+        let (first, second) = (Identity.generate(), Identity.generate())
+        model.noteSeen(profile(first))
+        model.noteSeen(profile(first))
+        #expect(!model.nameChanged(profile(first)))
+        #expect(model.data.seenNames?[AppModel.nameTag("NOVA")] == first.fingerprint, "kept by a hash of the name, whatever its case")
+        model.noteSeen(profile(second))
+        #expect(model.nameChanged(profile(second)))
+        #expect(AppModel.backupContents(of: model.data).seenNames == nil, "what you looked up never goes in the backup")
+    }
+
+    /// One of your own names answering under someone else's key is kept as a warning until it answers under yours again.
+    @Test func anOwnNameUnderAnotherKeyIsKeptAsAWarningUntilItIsRightAgain() async throws {
+        let model = try await makeModel()
+        defer { model.lock() }
+        model.settleNameAudit(wrong: ["nova"], right: ["other"])
+        #expect(model.data.nameAlerts == ["nova"])
+        model.settleNameAudit(wrong: [], right: [])
+        #expect(model.data.nameAlerts == ["nova"], "an unanswered check changes nothing")
+        model.settleNameAudit(wrong: [], right: ["nova"])
+        #expect(model.data.nameAlerts == nil)
+    }
+
     // MARK: Requests
 
     /// Deleting a message request from the list goes from this phone only: nothing is sent to the stranger.

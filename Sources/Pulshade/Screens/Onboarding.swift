@@ -64,12 +64,12 @@ struct ConnectionChoice: View {
 
     var body: some View {
         OnboardingPage(title: "How should PULSHADE connect?",
-                       subtitle: "Tor is set for you. You can change it later in Settings.", back: nil) {
+                       subtitle: "Tor is set for you, and it's the one we recommend. You can change it later in Settings.", back: nil) {
             VStack(spacing: 14) {
                 option(symbol: "lock.shield.fill", title: "Private, through Tor (recommended)",
                        detail: "The server never sees your IP address. Slower.", tor: true)
-                option(symbol: "bolt.fill", title: "Fast",
-                       detail: "Quicker, but the server sees your IP address.", tor: false)
+                option(symbol: "bolt.fill", title: "Fast, less private",
+                       detail: "Quicker, but the server sees your IP address and roughly where you are.", tor: false)
                 ConnectionTradeOffs(tor: tor)
                 AgreeBox(text: tor ? "I understand Tor's trade-offs" : "I understand what Fast gives away", agreed: $agreed)
             }

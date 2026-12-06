@@ -754,6 +754,12 @@ struct HandlesEditor: View {
                             .background(theme.accent, in: .capsule)
                     }
                 }
+                if model.data.nameAlerts?.contains(handle) == true {
+                    Label("The server answered for this name with a key that isn't yours. People who look it up may reach someone else.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if main || active.count == 1 {
                     Text(active.count > 1 ? "Shown on your profile" : "On · anyone can find you by it")
                         .font(.system(size: 12)).foregroundStyle(Ink.faint)

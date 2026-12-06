@@ -1868,6 +1868,12 @@ struct AppData: Codable {
     /// Your messages the relay has, by their stamp's hash in hex, until it says they reached their phone or a week
     /// passes (`CollectWatch`). Nil when there are none.
     var collectWatch: [String: CollectWatch]?
+    /// Your own usernames that the relay answered for with a key that isn't yours, when this device last checked
+    /// (`AppModel.auditOwnNames`). Nil when there are none.
+    var nameAlerts: [String]?
+    /// Usernames you have looked up, each as a short hash, with the fingerprint that answered: a later answer under
+    /// another key is pointed out (`AppModel.nameChanged`). Never in a backup.
+    var seenNames: [String: String]?
     /// Backups were turned off and the relay hasn't yet confirmed its copy is erased: asked again until it has.
     var backupDeleteOwed: Bool?
     /// Leftover handles from older versions have been looked for. Done once, not at every unlock.
@@ -2062,6 +2068,8 @@ struct AppData: Codable {
         sentDigests = (try? c.decodeIfPresent([String: SentDigest].self, forKey: .sentDigests)) ?? [:]
         collectWatch = try? c.decodeIfPresent([String: CollectWatch].self, forKey: .collectWatch)
         backupDeleteOwed = try? c.decodeIfPresent(Bool.self, forKey: .backupDeleteOwed)
+        nameAlerts = try? c.decodeIfPresent([String].self, forKey: .nameAlerts)
+        seenNames = try? c.decodeIfPresent([String: String].self, forKey: .seenNames)
         handlesTidied = (try? c.decodeIfPresent(Bool.self, forKey: .handlesTidied)) ?? false
         profileShared = (try? c.decodeIfPresent(Int.self, forKey: .profileShared)) ?? 0
         storyChoices = (try? c.decodeIfPresent([String: StoryChoice].self, forKey: .storyChoices)) ?? [:]
