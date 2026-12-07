@@ -837,7 +837,7 @@ background has about half a minute in all, so there the wait is cut to what is l
 second); a receipt still waiting when iOS suspends the app goes when Pulshade next runs. A message that arrives again
 (sent twice) is answered with a receipt at most once a day, and at most 20 times an hour for each contact, so sending
 the same message over and over doesn't tell a contact when each of your devices is running. *Code: `queueReceipt`,
-`Lanes.receiptWait`.* This blurs the timing; it doesn't remove it (see "What the relay can still infer" in section 6).
+`Lanes.receiptWait`.* This blurs the timing; it doesn't remove it (see "What the relay can still infer" in section 6). From build 27 an app being put away brings its waiting receipts forward to fit the 20 seconds it keeps sending for, rather than holding them until it is next opened; and over a direct connection, where the fetch and the receipt come from one address whatever the timing, the wait is about a second.
 
 **The problem.** When the recipient's iPhone is locked, the app is not running, so it cannot send a receipt, and the
 sender sees one tick until the recipient unlocks.

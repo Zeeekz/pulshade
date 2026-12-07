@@ -352,6 +352,7 @@ final class AppModel {
         // the way back. But a message that hasn't left yet goes first (`finishSendingBehind`): closing now would leave
         // it in the outbox until Pulshade was next opened, with its sender sure it had gone.
         if !carryingOn {
+            hurryReceipts()
             if owesMail { finishSendingBehind() } else { RelayClient.closeAll() }
         }
     }
@@ -388,6 +389,7 @@ final class AppModel {
                 #if os(iOS)
                 if time.isOver { break }
                 #endif
+                self.sendDueReceipts()
                 await self.flush()
                 try? await Task.sleep(for: .milliseconds(300))
             }
@@ -11515,7 +11517,7 @@ final class AppModel {
     /// connection used for nothing else (`Lanes.once`), so a receipt doesn't follow the fetch that brought the message
     /// closely enough, or on the same circuit as anything else, to show the relay who was writing to whom.
     /// Read receipts are batched the same way.
-    private func queueReceipt(_ id: UUID, to sender: Contact, read: Bool = false, duplicate: Bool = false) {
+    func queueReceipt(_ id: UUID, to sender: Contact, read: Bool = false, duplicate: Bool = false) {
         lastIncomingAt = Date()
         if duplicate, !allowDuplicateReceipt(id, from: sender) { return }
         // Delivery receipts always go (the sender would otherwise keep sending again); read receipts only with the setting on.
@@ -11524,7 +11526,7 @@ final class AppModel {
             if !pendingReceipts[i].ids.contains(id) { pendingReceipts[i].ids.append(id) }
             return
         }
-        let wait = trafficShaping ? Lanes.receiptWait(room: appActive ? nil : backgroundRoom) : 0
+        let wait = trafficShaping ? Lanes.receiptWait(room: appActive ? nil : backgroundRoom, spread: isolatesLanes) : 0
         pendingReceipts.append(ReceiptBatch(fingerprint: sender.fingerprint, persona: sender.persona, ids: [id], read: read,
                                             due: Date().addingTimeInterval(wait)))
     }
@@ -11550,9 +11552,27 @@ final class AppModel {
     /// Seconds left of the time iOS gives a wake-up push, less what sending a receipt on a fresh circuit takes. Nil when
     /// there is no such limit (the app in front, the macOS test build, or no push being handled).
     private var backgroundRoom: TimeInterval? {
-        guard let started = pushHandlingSince else { return nil }
-        return Self.pushWindow - Date().timeIntervalSince(started) - Self.receiptSendTime
+        if let started = pushHandlingSince {
+            return Self.pushWindow - Date().timeIntervalSince(started) - Self.receiptSendTime
+        }
+        // Put away, with the little time `finishSendingBehind` has.
+        guard let backgroundedAt else { return nil }
+        return Self.sendBehindFor - Date().timeIntervalSince(backgroundedAt) - Self.receiptSendTime
     }
+
+    /// Pulshade is being put away: receipts still waiting their moment are brought forward to fit the time iOS leaves
+    /// (`finishSendingBehind`). Left as they were they stayed in memory until the app was next opened, and the sender
+    /// saw one tick until then.
+    func hurryReceipts(now: Date = Date()) {
+        let room = max(0.5, Self.sendBehindFor - Self.receiptSendTime)
+        for i in pendingReceipts.indices where pendingReceipts[i].due > now.addingTimeInterval(room) {
+            pendingReceipts[i].due = now.addingTimeInterval(trafficShaping ? .random(in: 0.5...room) : 0)
+        }
+    }
+    #if DEBUG
+    /// Tests: when each waiting receipt is due.
+    var receiptsDueForTests: [Date] { pendingReceipts.map(\.due) }
+    #endif
     /// When the wake-up push being handled now arrived. Memory only.
     @ObservationIgnored private var pushHandlingSince: Date?
     /// About what iOS allows a woken app, and what a receipt on a fresh circuit needs of it.

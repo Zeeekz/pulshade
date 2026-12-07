@@ -49,12 +49,15 @@ enum Lanes {
     /// The wait before a delivery receipt goes out: long enough that it doesn't follow the fetch that brought the
     /// message closely enough to pair the two mailboxes on the relay.
     static let receiptDelay: ClosedRange<Double> = 5...20
+    static let receiptDelayDirect: ClosedRange<Double> = 0.3...1.2
 
     /// How long a receipt waits. In the background, after a wake-up push, iOS gives Pulshade about half a minute in all;
     /// the receipt must leave inside it (a fresh Tor circuit takes some seconds), so it waits only as long as what's
     /// left of that allows, `room` seconds. Nil `room` is the app in front.
-    static func receiptWait(room: TimeInterval?) -> TimeInterval {
-        let wanted = Double.random(in: receiptDelay)
+    /// `spread` false is a direct connection: the fetch and the receipt come from the one address whenever they are
+    /// sent, so the wait hides nothing there and is a moment only.
+    static func receiptWait(room: TimeInterval?, spread: Bool = true) -> TimeInterval {
+        let wanted = Double.random(in: spread ? receiptDelay : receiptDelayDirect)
         guard let room else { return wanted }
         return max(0.5, min(wanted, room))
     }

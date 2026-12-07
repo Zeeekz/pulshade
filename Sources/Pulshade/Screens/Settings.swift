@@ -11,6 +11,13 @@ enum SettingsPage: String, Hashable {
 /// Settings, laid out like a phone's own: your profile on top, then a short list of rows,
 /// each opening its own page.
 struct SettingsView: View {
+    /// "1.1", with the build in brackets when it has one of its own ("1.1 (27)"); a build put on a phone straight from
+    /// the Mac is numbered 1, which says nothing.
+    static var versionLine: String? {
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, !version.isEmpty else { return nil }
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        return build.map { $0.isEmpty || $0 == "1" ? version : "\(version) (\($0))" } ?? version
+    }
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     @State private var path: [SettingsPage] = []
@@ -56,6 +63,11 @@ struct SettingsView: View {
                     HStack(spacing: 8) {
                         PulseMark(size: 18)
                         Wordmark(size: 9, color: Ink.faint)
+                        // Which version this is, for when someone is asked "what are you on?".
+                        if let version = Self.versionLine {
+                            Text(version).font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(Ink.faint)
+                                .accessibilityLabel("Version \(version)")
+                        }
                     }
                     .padding(.vertical, 6)
                 }

@@ -140,6 +140,41 @@ import UniformTypeIdentifiers
         }
     }
 
+    @Test func overADirectConnectionAReceiptGoesAtOnce() {
+        for _ in 0..<200 { #expect((0.3...1.2).contains(Lanes.receiptWait(room: nil, spread: false))) }
+    }
+
+    /// A receipt still waiting when the app is put away is brought forward, so it leaves in the time iOS gives.
+    @Test @MainActor func puttingTheAppAwayBringsWaitingReceiptsForward() throws {
+        let model = AppModel.demo()
+        model.trafficShaping = true
+        model.isolateLanesForTests = true
+        let friend = try #require(model.data.contacts.first)
+        let now = Date()
+        var late = false
+        for _ in 0..<40 where !late {
+            model.lock()
+            let again = AppModel.demo()
+            again.trafficShaping = true
+            again.isolateLanesForTests = true
+            again.queueReceipt(UUID(), to: friend)
+            let due = try #require(again.receiptsDueForTests.first)
+            guard due.timeIntervalSince(now) > 13 else { continue }
+            late = true
+            again.hurryReceipts(now: now)
+            let hurried = try #require(again.receiptsDueForTests.first)
+            #expect(hurried.timeIntervalSince(now) <= AppModel.sendBehindFor - AppModel.receiptSendTime + 0.01)
+            #expect(hurried.timeIntervalSince(now) >= 0.5)
+        }
+        #expect(late, "one of forty waits is long")
+        // One already due soon is left alone.
+        model.isolateLanesForTests = false
+        model.queueReceipt(UUID(), to: friend)
+        let soon = model.receiptsDueForTests
+        model.hurryReceipts()
+        #expect(model.receiptsDueForTests == soon)
+    }
+
     @Test func aDuplicateIsAnsweredOnceADayAndOnlySoOftenPerContact() async throws {
         let model = try await makeModel()
         defer { model.lock() }
