@@ -205,7 +205,9 @@ enum Payload: Codable, Equatable {
     case message(WireMessage)
     /// The messages reached the device (`read` nil or false), or were seen in the open chat. Older apps ignore
     /// `read`, so a read receipt still counts as delivered there.
-    case receipt(ids: [UUID], read: Bool? = nil)
+    /// `head` is the newest head of the relay's name record the sender has (`NameRecord`), sent along now and then so
+    /// friends can tell whether the relay shows them the same record. Apps from before skip it.
+    case receipt(ids: [UUID], read: Bool? = nil, head: SeenHead? = nil)
     /// Over a 1:1 chat: you're being added to a group that shares one mailbox (see `GroupInvite`). Only sent to apps
     /// that said they take part in those.
     case groupInvite(GroupInvite)

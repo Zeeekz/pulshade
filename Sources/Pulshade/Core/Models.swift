@@ -703,8 +703,14 @@ struct Message: Codable, Identifiable, Equatable {
     var voice: VoiceNote?
     var date = Date()
     var status: MessageStatus = .queued
-    /// When it disappears from every device, if the chat has a timer.
+    /// When it disappears from this device, if the chat has a timer. Your own: counted from when you sent it.
     var expiresAt: Date?
+    /// A received message whose timer hasn't started: how long it stays once you have seen it (`AppModel.startTimers`).
+    /// Counted from when it was sent, as it used to be, a message that took a while to arrive showed for a moment and
+    /// went, or never showed at all.
+    var expiresAfter: TimeInterval? = nil
+    /// On a timer, started or not.
+    var hasTimer: Bool { expiresAt != nil || expiresAfter != nil }
     /// Who reacted with what: fingerprint or "me" → emoji.
     var reactions: [String: String] = [:]
     var reply: ReplyRef?
@@ -809,6 +815,7 @@ struct Message: Codable, Identifiable, Equatable {
         date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
         status = try c.decodeIfPresent(MessageStatus.self, forKey: .status) ?? .sent
         expiresAt = try c.decodeIfPresent(Date.self, forKey: .expiresAt)
+        expiresAfter = try? c.decodeIfPresent(TimeInterval.self, forKey: .expiresAfter)
         reactions = try c.decodeIfPresent([String: String].self, forKey: .reactions) ?? [:]
         reply = try? c.decodeIfPresent(ReplyRef.self, forKey: .reply)
         preview = try? c.decodeIfPresent(LinkPreview.self, forKey: .preview)
@@ -1816,7 +1823,12 @@ struct AppData: Codable {
     /// Also in 31: mail from a friend that came before their keys did, kept sealed until it can be read (`awaitingKeys`).
     /// Also in 31: your messages waiting to hear from the relay that they reached their phone (`collectWatch`), and when
     /// each of your messages was sent, delivered and read (`Message.sentAt`, `deliveredAt`, `readAt`, `reachedAt`).
-    static let currentFormat = 31
+    /// 32: the record of which key each username belongs to and what this device has seen of it (`nameChain`, `seenNames`,
+    /// `nameAlerts` and the other `name…` fields, `ownNameVersions`), wake-up registrations the relay has taken
+    /// (`pushConfirmed`), a relay backup still to be deleted (`backupDeleteOwed`), a received message's timer waiting to
+    /// be seen (`Message.expiresAfter`), whether a file is up (`Message.fileUploaded`) and timer changes in order
+    /// (`timerStamp`, `timerBy`). All optional.
+    static let currentFormat = 32
     var profile = Profile()
     var contacts: [Contact] = []
     var invites: [OpenInvite] = []
@@ -1874,6 +1886,38 @@ struct AppData: Codable {
     /// Usernames you have looked up, each as a short hash, with the fingerprint that answered: a later answer under
     /// another key is pointed out (`AppModel.nameChanged`). Never in a backup.
     var seenNames: [String: String]?
+    /// The newest heads of the relay's name record this device has checked (`NameRecord`), oldest first and numbered
+    /// one after another: each newer one has to follow from the last, and friends' heads are compared against these.
+    /// Never in a backup.
+    var nameChain: [SeenHead]?
+    var nameHead: SeenHead? { nameChain?.last }
+    /// How often lately a head couldn't be followed because the relay held back the heads in between or answered with
+    /// an old one: up one each time, down one for each that could. Never in a backup.
+    var nameUnchecked: Int?
+    /// The newest head of this device's that the outside witnesses were found to have signed, and when; and the head
+    /// this device had when it last asked, which they are waited on to reach. Never in a backup.
+    var nameWitnessed: SeenHead?
+    var nameWitnessAsked: SeenHead?
+    /// When a head last couldn't be followed; how many days running the daily fetch of the newest head has failed; and
+    /// when this device let go of each of its names lately, by short hash. Never in a backup.
+    var nameUncheckedAt: Date?
+    var nameHeadMisses: Int?
+    var nameLetGo: [String: Date]?
+    /// Which mailboxes the relay has taken this phone's wake-up registration for, and when (`PushConfirmed`), so a round
+    /// cut short carries on where it stopped and a mailbox never registered goes first. Never in a backup.
+    var pushConfirmed: PushConfirmed?
+    /// Friends' heads that are ahead of this device's, by friend, until its record reaches them. Never in a backup.
+    var nameWaiting: [String: WaitingHead]?
+    /// The head each identity tells its friends, by persona id ("" for the main one). Each is fetched on its own, at
+    /// its own time, so two personas never tell the same friend the same stale head. Never in a backup.
+    var nameReports: [String: SeenHead]?
+    /// How many times each of your usernames has changed owner by the record, by short hash: a higher count than this
+    /// device remembers means the name was somewhere else in between.
+    var ownNameVersions: [String: UInt64]?
+    /// Your usernames whose count went up without this device letting go of them, until you have seen it.
+    var nameSlips: [String]?
+    /// Something wrong with the record itself, until you have seen it. Never in a backup.
+    var nameTrouble: NameTrouble?
     /// Backups were turned off and the relay hasn't yet confirmed its copy is erased: asked again until it has.
     var backupDeleteOwed: Bool?
     /// Leftover handles from older versions have been looked for. Done once, not at every unlock.
@@ -2070,6 +2114,19 @@ struct AppData: Codable {
         backupDeleteOwed = try? c.decodeIfPresent(Bool.self, forKey: .backupDeleteOwed)
         nameAlerts = try? c.decodeIfPresent([String].self, forKey: .nameAlerts)
         seenNames = try? c.decodeIfPresent([String: String].self, forKey: .seenNames)
+        nameChain = try? c.decodeIfPresent([SeenHead].self, forKey: .nameChain)
+        nameWaiting = try? c.decodeIfPresent([String: WaitingHead].self, forKey: .nameWaiting)
+        nameUnchecked = try? c.decodeIfPresent(Int.self, forKey: .nameUnchecked)
+        nameWitnessed = try? c.decodeIfPresent(SeenHead.self, forKey: .nameWitnessed)
+        nameWitnessAsked = try? c.decodeIfPresent(SeenHead.self, forKey: .nameWitnessAsked)
+        nameUncheckedAt = try? c.decodeIfPresent(Date.self, forKey: .nameUncheckedAt)
+        nameHeadMisses = try? c.decodeIfPresent(Int.self, forKey: .nameHeadMisses)
+        nameLetGo = try? c.decodeIfPresent([String: Date].self, forKey: .nameLetGo)
+        pushConfirmed = try? c.decodeIfPresent(PushConfirmed.self, forKey: .pushConfirmed)
+        nameReports = try? c.decodeIfPresent([String: SeenHead].self, forKey: .nameReports)
+        ownNameVersions = try? c.decodeIfPresent([String: UInt64].self, forKey: .ownNameVersions)
+        nameSlips = try? c.decodeIfPresent([String].self, forKey: .nameSlips)
+        nameTrouble = try? c.decodeIfPresent(NameTrouble.self, forKey: .nameTrouble)
         handlesTidied = (try? c.decodeIfPresent(Bool.self, forKey: .handlesTidied)) ?? false
         profileShared = (try? c.decodeIfPresent(Int.self, forKey: .profileShared)) ?? 0
         storyChoices = (try? c.decodeIfPresent([String: StoryChoice].self, forKey: .storyChoices)) ?? [:]
@@ -2224,4 +2281,12 @@ extension AppData {
         guard JSONSerialization.isValidJSONObject([value]) else { return nil }
         return try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
     }
+}
+
+/// The wake-up registrations the relay has answered yes to. `mark` is a hash of what they were made with (the device
+/// token, sound, tone, call token): anything else and they all count as not made. `keys` are receive keys in hex, each
+/// with when the relay last took it.
+struct PushConfirmed: Codable, Equatable {
+    var mark: String
+    var keys: [String: Date]
 }

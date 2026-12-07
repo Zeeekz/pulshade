@@ -450,6 +450,44 @@ import UniformTypeIdentifiers
         #expect(model.pushParts().count > 1, "over Tor the parts are kept apart")
     }
 
+    /// A mailbox the relay has never taken goes first, with no pause, and a round cut short carries on where it stopped.
+    @Test func wakeUpsNeverRegisteredGoFirstAndARoundCarriesOn() {
+        let now = Date()
+        let (a, b, c, d) = (Set([Data.random(32), Data.random(32)]), Set([Data.random(32)]), Set([Data.random(32)]), Set([Data.random(32)]))
+        // Nothing taken yet: every part is new, none waits.
+        var round = AppModel.pushRound(parts: [a, b, c], confirmed: [:], now: now)
+        #expect(round.count == 3 && round.allSatisfy(\.fresh))
+        // `b` went through an hour ago, `c` two hours ago, `d` a minute ago; one of `a`'s mailboxes is new (a new friend).
+        var confirmed: [String: Date] = [:]
+        for key in b { confirmed[key.hex] = now.addingTimeInterval(-3600) }
+        for key in c { confirmed[key.hex] = now.addingTimeInterval(-7200) }
+        for key in d { confirmed[key.hex] = now.addingTimeInterval(-60) }
+        confirmed[a.first!.hex] = now.addingTimeInterval(-60)
+        round = AppModel.pushRound(parts: [d, b, c, a], confirmed: confirmed, now: now)
+        #expect(round.map(\.part) == [a, c, b], "the part with a new mailbox first, then the longest unrenewed; one just renewed is left")
+        #expect(round.map(\.fresh) == [true, false, false])
+        // Everything renewed a moment ago: nothing to send.
+        for key in a.union(b).union(c) { confirmed[key.hex] = now }
+        #expect(AppModel.pushRound(parts: [a, b, c, d], confirmed: confirmed, now: now).isEmpty)
+        // A clock set back doesn't leave a part unrenewed for good.
+        for key in b { confirmed[key.hex] = now.addingTimeInterval(86_400) }
+        #expect(AppModel.pushRound(parts: [a, b], confirmed: confirmed, now: now).map(\.part) == [b])
+        // A different token, sound, tone or call token is a different registration.
+        let mark = AppModel.pushMark(token: "aa", sandbox: false, sound: true, tone: .standard, voip: nil)
+        #expect(mark == AppModel.pushMark(token: "aa", sandbox: false, sound: true, tone: .standard, voip: nil))
+        #expect(mark != AppModel.pushMark(token: "ab", sandbox: false, sound: true, tone: .standard, voip: nil))
+        #expect(mark != AppModel.pushMark(token: "aa", sandbox: false, sound: false, tone: .standard, voip: nil))
+        #expect(mark != AppModel.pushMark(token: "aa", sandbox: false, sound: true, tone: .standard, voip: "cc"))
+    }
+
+    /// The relay is asked about a message just sent every few seconds, then every quarter-minute, then seldom.
+    @Test func theSecondTickIsAskedForSoonAfterSending() {
+        #expect(AppModel.collectedWait(sinceNewest: 3) == AppModel.collectedSoonEvery)
+        #expect(AppModel.collectedWait(sinceNewest: AppModel.collectedSoonFor + 1) == AppModel.collectedAskEvery)
+        #expect(AppModel.collectedWait(sinceNewest: AppModel.collectedSlowAfter + 1) == AppModel.collectedAskEvery * 4)
+        #expect(AppModel.collectedLaneUses < 8, "under what the relay asks more work for from one connection")
+    }
+
     /// Mailboxes no longer woken for are taken off in the parts they were registered in, not one request each.
     @Test func wakeUpsNoLongerWantedGoOffTogether() {
         let a = Set((0..<300).map { _ in Data.random(32) }), group = Data.random(32), kept = Data.random(32)

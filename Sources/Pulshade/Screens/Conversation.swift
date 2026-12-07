@@ -113,6 +113,7 @@ struct ConversationView: View {
             .onAppear {
                 model.openConversation = id
                 model.markRead(id)
+                model.readySendLane(for: id)
                 #if DEBUG
                 // Screenshots: PULSHADE_DEMO_INFO=1 opens the chat's details.
                 if AppModel.demoRequested, ProcessInfo.processInfo.environment["PULSHADE_DEMO_INFO"] != nil { showInfo = true }
@@ -1537,7 +1538,7 @@ fileprivate struct Bubble: View, Equatable {
 
     private func timeLine(on backdrop: StatusTicks.Backdrop) -> some View {
         HStack(spacing: 4) {
-            if message.expiresAt != nil { Image(systemName: "timer") }
+            if message.hasTimer { Image(systemName: "timer") }
             Text(message.date.formatted(date: .omitted, time: .shortened))
             if message.isMine {
                 StatusTicks(status: message.shownStatus, on: backdrop).animation(.snappy(duration: 0.2), value: message.shownStatus)

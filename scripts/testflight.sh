@@ -18,6 +18,12 @@ relay="http://$(cat relay/pulshade-onion/hostname 2>/dev/null)"
 # check, or can't reach, the relay.
 pin="${PULSHADE_RELAY_PIN:-$(cat relay/relay-pin 2>/dev/null)}"
 direct="${PULSHADE_RELAY_DIRECT:-$(cat relay/direct-address 2>/dev/null)}"
+# And the key the relay signs its name record with (`GET /v1/names/key`, saved in relay/record-key).
+record_key="${PULSHADE_RECORD_KEY:-$(cat relay/record-key 2>/dev/null)}"
+[[ -n "$record_key" ]] || { echo "No record key (relay/record-key or PULSHADE_RECORD_KEY): refusing to upload a release that can't check the name record's signatures."; exit 1; }
+# The outside witnesses of the name record, once there are any (relay/witnesses: the record's name, how many have to
+# sign, then each witness's key, on one line). Without the file the build asks for no witnessing.
+witnesses="${PULSHADE_WITNESSES:-$(cat relay/witnesses 2>/dev/null || true)}"
 [[ -n "$pin" ]] || { echo "No relay pin (relay/relay-pin or PULSHADE_RELAY_PIN): refusing to upload a release without it."; exit 1; }
 [[ -n "$direct" ]] || { echo "No direct address (relay/direct-address or PULSHADE_RELAY_DIRECT): refusing to upload a release without it."; exit 1; }
 # A release with no admin key would ship with announcement and report authenticity checks silently off.
@@ -36,6 +42,8 @@ xcodebuild -project Pulshade.xcodeproj -scheme PulshadeiOS -configuration Releas
   -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$build" \
   PULSHADE_RELAY="$relay" PULSHADE_RELAY_DIRECT="$direct" \
   PULSHADE_RELAY_PIN="$pin" \
+  PULSHADE_RECORD_KEY="$record_key" \
+  PULSHADE_WITNESSES="$witnesses" \
   PULSHADE_ADMIN_KEY="$admin_key" \
   archive | tee "$out/archive.log" | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)"
 

@@ -882,6 +882,58 @@ struct RelayClient {
         return try JSONDecoder().decode(DirectoryEntry.self, from: data)
     }
 
+    /// A lookup with the name's path in the relay's name record (`NameRecord`), which comes whether or not anyone has
+    /// the handle.
+    func lookupProved(_ handle: String) async throws -> (entry: DirectoryEntry?, proof: NameProof?) {
+        struct Proved: Decodable { var proof: NameProof? }
+        var request = URLRequest(url: base.appending(path: "v1/dir/\(handle)"))
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        await prove(&request, "lookup|\(handle)")
+        guard let (data, response) = try? await load(request),
+              let status = (response as? HTTPURLResponse)?.statusCode else { throw DirectoryError.unreachable }
+        let proof = (try? JSONDecoder().decode(Proved.self, from: data))?.proof
+        if status == 404 { return (nil, proof) }
+        guard status == 200 else { throw DirectoryError.invalid }
+        return (try JSONDecoder().decode(DirectoryEntry.self, from: data), proof)
+    }
+
+    /// The name record's newest head. Nil from a relay that keeps no record.
+    func nameHead() async throws -> NameHead? {
+        var request = URLRequest(url: base.appending(path: "v1/names/head"))
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        await prove(&request, "names")
+        guard let (data, response) = try? await load(request),
+              let status = (response as? HTTPURLResponse)?.statusCode else { throw DirectoryError.unreachable }
+        if status == 404 { return nil }
+        guard status == 200 else { throw DirectoryError.unreachable }
+        return try JSONDecoder().decode(NameHead.self, from: data)
+    }
+
+    /// What the outside witnesses have signed of the record; nil when the relay has nothing to show.
+    func nameWitnessed() async throws -> NameWitnessed? {
+        var request = URLRequest(url: base.appending(path: "v1/names/witnessed"))
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        await prove(&request, "names")
+        guard let (data, response) = try? await load(request),
+              let status = (response as? HTTPURLResponse)?.statusCode else { throw DirectoryError.unreachable }
+        if status == 404 { return nil }
+        guard status == 200, data.count <= 256 * 1024 else { throw DirectoryError.unreachable }
+        return try JSONDecoder().decode(NameWitnessed.self, from: data)
+    }
+
+    /// One page of the record's heads (`NameRecord.page`).
+    func nameHeads(page: UInt64) async throws -> [NameEntry] {
+        var url = URLComponents(url: base.appending(path: "v1/names/heads"), resolvingAgainstBaseURL: false)
+        url?.queryItems = [URLQueryItem(name: "page", value: String(page))]
+        guard let made = url?.url else { throw DirectoryError.unreachable }
+        var request = URLRequest(url: made)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        await prove(&request, "names")
+        guard let (data, response) = try? await load(request), (response as? HTTPURLResponse)?.statusCode == 200,
+              data.count <= 2 * 1024 * 1024 else { throw DirectoryError.unreachable }
+        return try JSONDecoder().decode([NameEntry].self, from: data)
+    }
+
     /// Where abuse reports go, if the admin app has set it up.
     func reportInbox() async throws -> ReportInbox? {
         guard let (data, response) = try? await load(URLRequest(url: base.appending(path: "v1/report-inbox"))),

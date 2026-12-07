@@ -79,7 +79,7 @@ struct AppDataFormatTests {
     /// Fails when a field is added to what's saved without raising `AppData.currentFormat`. Change the lists below
     /// together with it.
     @Test func changingWhatIsSavedMeansRaisingTheFormat() throws {
-        #expect(AppData.currentFormat == 31)
+        #expect(AppData.currentFormat == 32)
         let app = keys(AppData())
         let profile = keys(Profile())
         #expect(app == Self.appKeys, "AppData's saved fields changed: raise AppData.currentFormat, then update this list")
@@ -91,9 +91,16 @@ struct AppDataFormatTests {
     /// `setAside` and `setAsideUnseen` came without a format bump on purpose (see `AppData.setAside`): a build before
     /// them only drops pieces it couldn't read anyway, and a bump would lock out anyone who ends up back on that build.
     /// `awaitingKeys` and `collectWatch` joined in 31 before that format shipped, so no bump.
-    static let appKeys = ["activePersona", "announcementsSeen", "autoJoins", "awaitingKeys", "backupDigest", "backupSavedAt", "backupStamp", "blobSpends", "blobWipes", "blocked", "blockedNames", "bornAt", "chatBackground", "chatCodes", "clipParts", "collectWatch", "collectibleList", "collectibleListTag", "collectiblePictures", "collectibles", "contacts", "conversations", "decoySeed", "deviceID", "deviceKey", "deviceVouch",
-                          "facade", "followsAsked", "format", "friendInvites", "gifts", "groupOffers", "groupRenewAfter", "groupSecret", "handlesTidied", "hideCollection", "inviteFetches", "inviteRelay", "invites", "joinAsks", "mediaFillers", "namesToRelease", "outbox", "panicSeed", "partingPosts", "pendingBackupForget", "personas", "profile",
-                          "profileShared", "publicNames", "relay", "requests", "security", "seenEnvelopes", "sentDigests", "setAside", "setAsideUnseen", "shortLinks", "stories", "storyChoices", "theme"]
+    static let appKeys = ["activePersona", "announcementsSeen", "autoJoins", "awaitingKeys", "backupDeleteOwed", "backupDigest", "backupSavedAt",
+                          "backupStamp", "blobSpends", "blobWipes", "blocked", "blockedNames", "bornAt", "chatBackground", "chatCodes", "clipParts",
+                          "collectWatch", "collectibleList", "collectibleListTag", "collectiblePictures", "collectibles", "contacts",
+                          "conversations", "decoySeed", "deviceID", "deviceKey", "deviceVouch", "facade", "followsAsked", "format", "friendInvites",
+                          "gifts", "groupOffers", "groupRenewAfter", "groupSecret", "handlesTidied", "hideCollection", "inviteFetches",
+                          "inviteRelay", "invites", "joinAsks", "mediaFillers", "nameAlerts", "nameChain", "nameHeadMisses", "nameLetGo",
+                          "nameReports", "nameSlips", "nameTrouble", "nameUnchecked", "nameUncheckedAt", "nameWaiting", "nameWitnessAsked",
+                          "nameWitnessed", "namesToRelease", "outbox", "ownNameVersions", "panicSeed", "partingPosts", "pendingBackupForget",
+                          "personas", "profile", "profileShared", "publicNames", "pushConfirmed", "relay", "requests", "security", "seenEnvelopes",
+                          "seenNames", "sentDigests", "setAside", "setAsideUnseen", "shortLinks", "stories", "storyChoices", "theme"]
     /// `nameBadge` joined in 30 before that format shipped, so no bump.
     /// The collectible fields (`badge`, `collectibles`, `collectionCode`, `collectibleCodes`) were removed without a bump on
     /// purpose: data that still has them opens, the keys are just ignored (see `dataSavedWithCollectiblesStillOpens`).

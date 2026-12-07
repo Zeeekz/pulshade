@@ -73,12 +73,16 @@
 	<string>$(AppIdentifierPrefix)app.pulshade.shared</string>
 	<key>PulshadeLinkDomain</key>
 	<string>$(PULSHADE_LINK_DOMAIN)</string>
+	<key>PulshadeRecordKey</key>
+	<string>$(PULSHADE_RECORD_KEY)</string>
 	<key>PulshadeRelay</key>
 	<string>$(PULSHADE_RELAY)</string>
 	<key>PulshadeRelayDirect</key>
 	<string>$(PULSHADE_RELAY_DIRECT)</string>
 	<key>PulshadeRelayPin</key>
 	<string>$(PULSHADE_RELAY_PIN)</string>
+	<key>PulshadeWitnesses</key>
+	<string>$(PULSHADE_WITNESSES)</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

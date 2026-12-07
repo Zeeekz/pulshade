@@ -19,7 +19,9 @@ xcodegen generate >/dev/null
   || echo "Warning: no relay pin (relay/relay-pin or PULSHADE_RELAY_PIN): this build won't pin the relay's certificate."
 [[ -n "${PULSHADE_RELAY_DIRECT:-$(cat relay/direct-address 2>/dev/null)}" ]] \
   || echo "Warning: no direct address (relay/direct-address or PULSHADE_RELAY_DIRECT): this build has no direct (non-Tor) address for the relay."
+[[ -n "${PULSHADE_RECORD_KEY:-$(cat relay/record-key 2>/dev/null)}" ]] \
+  || echo "Warning: no record key (relay/record-key or PULSHADE_RECORD_KEY): this build won't check the name record's signatures."
 xcodebuild -project Pulshade.xcodeproj -scheme PulshadeiOS -destination "id=$device" -derivedDataPath ios/build \
-  -allowProvisioningUpdates PULSHADE_RELAY="$relay" PULSHADE_RELAY_DIRECT="${PULSHADE_RELAY_DIRECT:-$(cat relay/direct-address 2>/dev/null)}" PULSHADE_RELAY_PIN="${PULSHADE_RELAY_PIN:-$(cat relay/relay-pin 2>/dev/null)}" PULSHADE_ADMIN_KEY="$(cat relay/admin-key.pub 2>/dev/null)" build | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
+  -allowProvisioningUpdates PULSHADE_RECORD_KEY="${PULSHADE_RECORD_KEY:-$(cat relay/record-key 2>/dev/null)}" PULSHADE_WITNESSES="${PULSHADE_WITNESSES:-$(cat relay/witnesses 2>/dev/null)}" PULSHADE_RELAY="$relay" PULSHADE_RELAY_DIRECT="${PULSHADE_RELAY_DIRECT:-$(cat relay/direct-address 2>/dev/null)}" PULSHADE_RELAY_PIN="${PULSHADE_RELAY_PIN:-$(cat relay/relay-pin 2>/dev/null)}" PULSHADE_ADMIN_KEY="$(cat relay/admin-key.pub 2>/dev/null)" build | grep -E "error:|BUILD (SUCCEEDED|FAILED)"
 xcrun devicectl device install app --device "$device" ios/build/Build/Products/Debug-iphoneos/Pulshade.app >/dev/null
 echo "Installed on $device, using the relay at $relay"

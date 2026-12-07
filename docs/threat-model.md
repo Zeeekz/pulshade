@@ -47,6 +47,7 @@ claim that every mechanism has been independently verified.
 | Old messages don't open after a compromise | Forward secrecy via the ratchet and removal of skipped keys | `Ratchet.swift` |
 | Out-of-order, duplicated and lost mail is survivable | Skipped-key cache, replay rejection, chunked PQ exchange | `Ratchet.swift`, `DeliveryChaosTests.swift` |
 | Crafted codes, links and files can't crash the app | Bounds-checked parsers; fuzz-style tests | `ParserFuzzTests.swift`, `Wire.swift`, `ChatLinks.swift` |
+| A wrong key for a @handle doesn't go unnoticed | The relay's name record: a hash tree of handle-to-key with a signed chain of its fingerprints, one published change per link; every lookup is proved against it, the app follows every link from the last it saw and looks for its own names among the changes, friends compare signed fingerprints, and outside witnesses (once configured) sign only one version of the record | `NameRecord.swift` |
 | Nothing is logged | No logging calls in the app; sealed storage only | whole tree |
 
 ## Out of scope (and why)
@@ -64,11 +65,21 @@ claim that every mechanism has been independently verified.
 - **A timer that ends while the phone is fully locked or Pulshade is closed.** The message is removed the next time
   the app is opened, not at the moment the timer ends. Someone who has both the phone and its passcode before then
   can still read it.
+- **A timed message nobody opens.** On the receiving device the timer starts when the chat is opened and the message
+  seen, as in other messengers. Until then it stays in that device's sealed vault, however short the timer.
 - **Group mail waiting on the relay.** A group's sealed posts stay there for the group's holding time (1 to 7 days);
   an unsend or a Burn removes them from members' phones, not from the relay before then.
 - **Keys in a device backup.** Vault files are left out of iCloud and Finder backups, and their Keychain keys are
   bound to this device. Whether an older Keychain key can come back from an encrypted backup restored to the same
   device has not been tested; it would also need the old file's bytes from the flash and the passcode.
+- **A swapped @handle is detected, not prevented.** Every change to a name is a signed, public link in the record,
+  so a swap shows to the name's owner (whose phone reads every change) and to anyone on the same record. No outside
+  witnesses are configured yet. Until they are, a relay that can tell one device from another (on Fast it sees the IP
+  address) could keep a separate record for that device; that is found only when a friend's fingerprint is compared.
+  Someone who trusts a looked-up name at once, has no friends on Pulshade to compare with, and never checks a safety
+  number can still be misled.
+- **The record of name changes is public.** It holds hashes, not names or keys, but anyone who guesses a handle can
+  see the days on which it changed owner, for good, and names claimed in one sitting sit side by side in it.
 - **The relay's own build.** The server is not published, so its behaviour is not independently checkable.
   That is a verifiability gap, not an assumption that it is malicious.
 

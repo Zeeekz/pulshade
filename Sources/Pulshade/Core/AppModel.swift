@@ -339,11 +339,66 @@ final class AppModel {
         #if os(iOS)
         AnnouncementWatch.schedule()
         tendStoryUpload()
-        // Requests left open would only time out while the app is suspended, and look like the relay failing on
-        // the way back. Anything unsent waits in the outbox. Not while a story is going out with iOS's leave to
-        // carry on (see `BackgroundUpload`): then the app keeps running, and its connections with it.
-        if !BackgroundUpload.isWanted { RelayClient.closeAll() }
+        // Not while a story is going out with iOS's leave to carry on (see `BackgroundUpload`): then the app keeps
+        // running, and its connections with it.
+        let carryingOn = BackgroundUpload.isWanted
+        #else
+        let carryingOn = false
         #endif
+        // Requests left open would only time out while the app is suspended, and look like the relay failing on
+        // the way back. But a message that hasn't left yet goes first (`finishSendingBehind`): closing now would leave
+        // it in the outbox until Pulshade was next opened, with its sender sure it had gone.
+        if !carryingOn {
+            if owesMail { finishSendingBehind() } else { RelayClient.closeAll() }
+        }
+    }
+
+    /// Whether anything that matters is still waiting to leave this device: a message, a receipt or a post, not a
+    /// signal (typing, presence), which isn't worth sending late. False once Pulshade has closed (a full lock): the
+    /// outbox is shut away with everything else then.
+    var owesMail: Bool {
+        guard phase == .unlocked else { return false }
+        return data.outbox.contains { $0.ephemeral != true } || !pendingReceipts.isEmpty
+            || data.conversations.contains { !($0.shared?.outbox.isEmpty ?? true) }
+    }
+
+    /// How long, at most, Pulshade keeps sending after it is put away. iOS allows about half a minute.
+    static let sendBehindFor: TimeInterval = 20
+    /// The sending carried on behind the screen, while it lasts (`finishSendingBehind`). Memory only.
+    @ObservationIgnored private(set) var sendingBehind: Task<Void, Never>?
+    /// Tests: how many times that sending has ended by closing the connections.
+    @ObservationIgnored private(set) var sentBehindCount = 0
+
+    /// Put away with something unsent: Pulshade asks iOS for a little time and keeps its connections until the outbox
+    /// is empty (or the time is nearly up), then closes them as it would have at once. Over Tor a message takes some
+    /// seconds to leave, and a phone put down straight after pressing send used to keep it until the app was opened
+    /// again, often only when the answer to something else arrived.
+    private func finishSendingBehind() {
+        guard sendingBehind == nil else { return }
+        #if os(iOS)
+        let time = BackgroundTime(named: "sending")
+        #endif
+        let started = Date()
+        sendingBehind = Task { [weak self] in
+            while let self, !Task.isCancelled, self.backgroundedAt != nil, self.owesMail,
+                  Date().timeIntervalSince(started) < Self.sendBehindFor {
+                #if os(iOS)
+                if time.isOver { break }
+                #endif
+                await self.flush()
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            #if os(iOS)
+            defer { time.end() }
+            #endif
+            guard let self else { return }
+            self.sendingBehind = nil
+            // Back in front meanwhile: the connections are in use again, and coming back sorts them out itself.
+            guard self.backgroundedAt != nil else { return }
+            if self.phase == .unlocked { self.save(); self.settleSaves() }
+            self.sentBehindCount += 1
+            RelayClient.closeAll()
+        }
     }
 
     #if os(iOS)
@@ -367,8 +422,15 @@ final class AppModel {
             try? await Task.sleep(for: .milliseconds(500))
             let waited = Date().timeIntervalSince(started)
             let arrived = lastIncomingAt >= started
-            // Nothing came for this push: no point holding the app awake for it.
-            if !arrived && waited > 15 { return }
+            // Nothing came for this push: no point holding the app awake for it. If Pulshade already put up its own banner
+            // for what this push was about (`standInIfNoBanner`), Apple's late one would be a second: it goes.
+            if !arrived && waited > 15 {
+                if let stoodInAt, Date().timeIntervalSince(stoodInAt) < 600 {
+                    self.stoodInAt = nil
+                    await Notifier.shared.clearLatePushBanners()
+                }
+                return
+            }
             // The message is in; done once its receipt is sealed and has left the outbox. The receipt waits a random
             // moment first (`queueReceipt`), as long as what's left of iOS's time allows.
             if arrived && pendingReceipts.isEmpty && data.outbox.isEmpty { return }
@@ -419,6 +481,17 @@ final class AppModel {
         relayFailures = 0
         lastRelayContact = Date()
         resumedAt = Date()
+        // On a direct connection nothing waits on Tor: the dead connections go and the lanes check in now. Waiting for
+        // Tor first (which can take three seconds, and which a phone that once used it still has running) and only then
+        // dropping the connections cut off the check that had just begun, some seconds after the app was opened.
+        if !overTor {
+            if phase == .unlocked, trafficShaping { staggerLanes(urgent: urgent) }
+            RelayClient.closeAll()
+            if phase == .unlocked, !trafficShaping { Task { await syncOnce() } }
+            nextAnnouncementCheck = Date()
+            Task.detached(priority: .utility) { Tor.wake() }
+            return
+        }
         Task.detached(priority: .userInitiated) {
             Tor.wake()
             await MainActor.run {
@@ -1523,6 +1596,7 @@ final class AppModel {
         // Its mailbox keys must not stay in memory for whoever unlocks next. The relay keeps the registration, so a
         // locked Pulshade is still woken for new mail.
         pushTold = nil
+        dropCollectedLane()
         save()
         // Everything is written before the keys leave memory, so locking can't lose the last messages or outbox.
         settleSaves()
@@ -1964,7 +2038,9 @@ final class AppModel {
         // Behind the screen with push set up for this account, Apple's banner is the notification: Pulshade's own
         // beside it would be a second one, and one that could name the sender. (Mail for another persona isn't
         // pushed, so that still gets Pulshade's own.)
-        if !appActive, convo.persona == nil, pushTold != nil { return }
+        // Apple's banner can come minutes late, or not at all, while this phone already has the message: then
+        // Pulshade puts the same words up itself (`standInIfNoBanner`).
+        if !appActive, convo.persona == nil, pushTold != nil { standInIfNoBanner(); return }
         #endif
         let content = Notifier.content(for: message, in: convo, sender: displayName(message.sender),
                                        style: data.security.notificationContent)
@@ -1987,6 +2063,43 @@ final class AppModel {
         #endif
         Notifier.shared.post(content, conversation: convo.id, sound: data.security.notificationSound, tone: data.security.messageTone)
     }
+
+    /// How long Apple's banner is given to show before Pulshade puts up its own: the relay holds a wake-up for up to
+    /// 12 seconds before it leaves (`SHARED_WAIT`), and Apple needs a moment after that.
+    static let standInAfter: TimeInterval = 15
+    /// Whether Pulshade's own banner is due: the message has been here for `standInAfter`, Pulshade still isn't in
+    /// front, and none of Apple's banners came in that time.
+    nonisolated static func standInDue(waited: TimeInterval, inFront: Bool, appleBannerCame: Bool) -> Bool {
+        waited >= standInAfter && !inFront && !appleBannerCame
+    }
+    /// When a message last came in behind the screen with no banner of Pulshade's own, and whether the wait for Apple's
+    /// is already running. Memory only.
+    @ObservationIgnored private var bannerOwedSince: Date?
+    /// When Pulshade last put up its own banner in place of Apple's. Memory only.
+    @ObservationIgnored private var stoodInAt: Date?
+
+    #if os(iOS)
+    private func standInIfNoBanner() {
+        guard bannerOwedSince == nil else { return }
+        let since = Date()
+        bannerOwedSince = since
+        let sound = data.security.notificationSound, tone = data.security.messageTone
+        Task { [weak self] in
+            // iOS would otherwise stop the app before the wait is over.
+            let time = BackgroundTime(named: "banner")
+            defer { time.end() }
+            try? await Task.sleep(for: .seconds(Self.standInAfter))
+            guard let self else { return }
+            self.bannerOwedSince = nil
+            // A little before, for clocks and for a banner that landed just ahead of the message.
+            let came = await Notifier.shared.wakeBannerArrived(since: since.addingTimeInterval(-20))
+            guard self.phase == .unlocked, self.data.security.notifications,
+                  Self.standInDue(waited: Date().timeIntervalSince(since), inFront: self.appActive, appleBannerCame: came) else { return }
+            Notifier.shared.postStandIn(sound: sound, tone: tone)
+            self.stoodInAt = Date()
+        }
+    }
+    #endif
 
     /// The banner showing at the top of the screen, if any. See `InAppBanner`.
     var inAppBanner: InAppBanner?
@@ -2348,7 +2461,7 @@ final class AppModel {
     /// with a timer (a copy would outlive it), and not what only means something from its sender (a note of their
     /// profile) or a file kept on the relay that its sender can erase.
     func canForward(_ message: Message, in convo: Conversation) -> Bool {
-        guard !message.isSystem, convo.disappearAfter == nil, message.expiresAt == nil,
+        guard !message.isSystem, convo.disappearAfter == nil, !message.hasTimer,
               message.note == nil else { return false }
         if !message.isMine, message.noForward == true { return false }
         if message.isVideo { return hasVideo(for: message) }
@@ -2501,6 +2614,17 @@ final class AppModel {
     @ObservationIgnored var nextNameAudit = Date().addingTimeInterval(.random(in: 120...900))
     /// Names that answered under a different key than before, since Pulshade was opened.
     private(set) var changedNames: Set<String> = []
+    /// Names whose answer the relay's record didn't back, since Pulshade was opened.
+    private(set) var unbackedNames: Set<String> = []
+    /// Names that changed owner in the last few days, by the record, with the day.
+    private(set) var recentNames: [String: Date] = [:]
+    /// Usernames this device has asked the relay to let go of since Pulshade was opened: their leaving the record is its own doing.
+    @ObservationIgnored var lettingGo: Set<String> = []
+    /// When each identity next fetches the head it tells its friends, by persona id. Memory only.
+    @ObservationIgnored var nextNameReport: [String: Date] = [:]
+    @ObservationIgnored var nameReporting = false
+    /// The head last told to each friend, so it isn't sent over and over.
+    @ObservationIgnored var headTold: [String: UInt64] = [:]
     @ObservationIgnored var backupDeleteTried = Date.distantPast
     /// When each group mailbox was last read to the end in this run, by group and epoch: a post that hasn't come back is
     /// only posted again once its mailbox has been read since it was sent.
@@ -4138,6 +4262,8 @@ final class AppModel {
 
     /// Typing signals are throttled to one every few seconds (every `groupTypingGap` in a group's mailbox) and never stored.
     func noteTyping(in id: Conversation.ID) {
+        // Whether or not typing is shown to them: the message being written will need its connection.
+        readySendLane(for: id)
         guard data.security.typingIndicators, let convo = conversation(id), convo.kind == .direct || convo.kind == .group,
               convo.isRequest != true else { return }
         // In a group typing stays in the mailbox for the epoch's life like everything else (a shorter one would mark it
@@ -4438,8 +4564,23 @@ final class AppModel {
         withAnimation(.snappy) { data.conversations.removeAll { $0.id == id } }
     }
 
+    /// Starts the timer of each received message in a chat that hasn't started yet: called when the chat is seen.
+    /// True when any did.
+    @discardableResult
+    func startTimers(at i: Int) -> Bool {
+        guard data.conversations[i].messages.contains(where: { $0.expiresAfter != nil }) else { return false }
+        let now = Date()
+        for m in data.conversations[i].messages.indices {
+            guard let life = data.conversations[i].messages[m].expiresAfter else { continue }
+            data.conversations[i].messages[m].expiresAt = now.addingTimeInterval(life)
+            data.conversations[i].messages[m].expiresAfter = nil
+        }
+        return true
+    }
+
     func markRead(_ id: Conversation.ID) {
         Notifier.shared.clear(id)
+        if let i = index(of: id), startTimers(at: i), data.conversations[i].unread == 0 { save() }
         guard let i = index(of: id), data.conversations[i].unread > 0 else { return }
         let convo = data.conversations[i]
         if sendsReadReceipts(convo), let sender = contact(convo.members.first ?? "", in: convo.persona) {
@@ -5524,6 +5665,15 @@ final class AppModel {
         let ts = UInt64(RelayClock.now.timeIntervalSince1970)
         let message = Data("pulshade.dir.del.v1".utf8) + Data(handle.utf8) + withUnsafeBytes(of: ts.bigEndian) { Data($0) }
         guard let sig = try? me.signingKey.signature(for: message) else { return }
+        // Letting go and listing again each count as a change of owner in the relay's record: the count is learned afresh.
+        data.ownNameVersions?[Self.nameTag(handle)] = nil
+        lettingGo.insert(handle)
+        // Remembered for a month, by short hash: the record says the name was let go up to two days from now, and this
+        // iPhone may read that much later, after taking the name back.
+        var let_go = (data.nameLetGo ?? [:]).filter { Date().timeIntervalSince($0.value) < 30 * 86_400 }
+        let_go[Self.nameTag(handle)] = Date()
+        data.nameLetGo = let_go
+        save()
         try? await client.release(handle, sig: sig.base64EncodedString(), ts: ts)
     }
 
@@ -5573,7 +5723,10 @@ final class AppModel {
         defer { if let own { RelayClient.retire(lane: own) } }
         guard let client = client(nil, lane: lane ?? own ?? "lookup") else { throw DirectoryError.unreachable }
         let found: RelayClient.DirectoryEntry?
-        do { found = try await client.lookup(handle) } catch { throw DirectoryError.unreachable }
+        let proof: NameProof?
+        do { (found, proof) = try await client.lookupProved(handle) } catch { throw DirectoryError.unreachable }
+        let backed = await nameBacked(handle, key: found.flatMap { Data(base64Encoded: $0.key) }, proof: proof, heads: recordHeads)
+        if backed.ok == true { unbackedNames.remove(handle) } else { unbackedNames.insert(handle) }
         guard let entry = found else { return nil }
         if let profile = verified(entry, handle: handle), own != nil { noteSeen(profile) }
         guard let profile = verified(entry, handle: handle) else {
@@ -5633,8 +5786,12 @@ final class AppModel {
                 let lane = Lanes.once("lookup")
                 defer { RelayClient.retire(lane: lane) }
                 guard let self, let client = self.client(nil, lane: lane),
-                      let entry = try? await client.lookup(handle), let found = self.verified(entry, handle: handle) else { continue }
-                if found.signingKey == key { right.append(handle) } else { wrong.append(handle) }
+                      let looked = try? await client.lookupProved(handle), let entry = looked.entry,
+                      let found = self.verified(entry, handle: handle) else { continue }
+                guard found.signingKey == key else { wrong.append(handle); continue }
+                right.append(handle)
+                let backed = await self.nameBacked(handle, key: key, proof: looked.proof, heads: self.recordHeads)
+                if let version = backed.version { self.noteOwnVersion(version, of: handle) }
             }
             guard let self else { return }
             self.nameAuditing = false
@@ -5649,6 +5806,394 @@ final class AppModel {
         let next = alerts.isEmpty ? nil : alerts.sorted()
         guard next != data.nameAlerts else { return }
         data.nameAlerts = next
+        save()
+    }
+
+    // MARK: The name record
+
+    /// Fetches one page of the record's heads (`NameRecord.page`); nil when the relay can't be reached.
+    typealias HeadsSource = (_ page: UInt64) async -> [NameEntry]?
+
+    /// From the relay, on a connection of its own used once. Pages are the same for everyone, so asking for one says
+    /// only roughly how long ago this device last looked, and nothing ties it to any of the device's identities.
+    var recordHeads: HeadsSource {
+        { [weak self] page in
+            let lane = Lanes.once("lookup")
+            defer { RelayClient.retire(lane: lane) }
+            return try? await self?.client(nil, lane: lane)?.nameHeads(page: page)
+        }
+    }
+
+    /// `unknown`: the relay didn't show how the head follows, or answered with an old one. `later`: this device is far
+    /// behind and is catching up in the background. Neither is a pass.
+    enum HeadCheck { case follows, broken, unknown, later }
+    @ObservationIgnored private var headCatchingUp = false
+
+    /// Takes a head the relay just gave, if it follows from the last one this device checked: every head in between is
+    /// fetched and each has to name the one before. `.broken`, with a note kept for the person, when it doesn't;
+    /// `.unknown` when the heads in between couldn't be fetched, which is never counted as a pass.
+    @discardableResult
+    func adoptHead(_ head: NameHead, heads: @escaping HeadsSource, again: Int = 0, patient: Bool = false) async -> HeadCheck {
+        // Every head the relay hands out is signed with the record's key, which this app has built in.
+        guard let new = head.seen, new.signed else { noteNameTrouble(.unproved); return .broken }
+        guard let chain = data.nameChain, let mine = chain.last else {
+            data.nameChain = [SeenHead(seq: new.seq, hash: new.hash, at: Date(), sig: new.sig)]
+            save()
+            return .follows
+        }
+        if new.seq == mine.seq {
+            guard new.hash == mine.hash else {
+                noteNameTrouble(.rewritten, mine: mine, theirs: new)
+                return .broken
+            }
+            // Still the newest: noted, so a friend who stays ahead for days can be told from one who just got there first.
+            data.nameChain?[chain.count - 1].at = Date()
+            return .follows
+        }
+        if new.seq < mine.seq {
+            // An older head than this device has. Two answers can cross on the way, so one it already holds is not
+            // proof of anything wrong, but it is never a pass either: an old head could carry an old owner.
+            if let had = chain.first(where: { $0.seq == new.seq }), had.hash != new.hash {
+                noteNameTrouble(.rewritten)
+                return .broken
+            }
+            return .unknown
+        }
+        // The relay keeps every head, so there is always a way from this device's to the newest. A gap no time away
+        // explains is not followed.
+        let (from, to) = (NameRecord.page(of: mine.seq), NameRecord.page(of: new.seq))
+        guard to - from <= NameRecord.farPages else { noteNameTrouble(.unproved); return .broken }
+        if !patient, to - from >= NameRecord.patientPages {
+            if !headCatchingUp {
+                headCatchingUp = true
+                Task { [weak self] in
+                    let caught = await self?.adoptHead(head, heads: heads, patient: true)
+                    self?.headCatchingUp = false
+                    // A newer head the relay signed and won't show the way to, time after time, is told like any other.
+                    if caught == .unknown { self?.noteUnchecked() }
+                }
+            }
+            return .later
+        }
+        // A page at a time, each checked and kept before the next is asked for: a long way is not held in memory, and
+        // is not gone over again if it is cut short.
+        var at = mine
+        var anchor: NameEntry?
+        for page in from...to {
+            var part: [NameEntry]?
+            for _ in 0..<3 where part == nil { part = await heads(page) }
+            guard let part else { return .unknown }
+            var run = part.filter { $0.head.seq >= at.seq && $0.head.seq <= new.seq }
+            if let anchor, run.first?.head.seq == at.seq + 1 { run.insert(anchor, at: 0) }
+            // The page this device's head ends: nothing on it to follow, only the head itself, which the next page starts from.
+            if run.count == 1, page < to, let only = run.first, only.head.seq == at.seq {
+                guard only.head.hash == at.hash else { noteNameTrouble(.rewritten); return .broken }
+                anchor = only
+                continue
+            }
+            // Short of the newest, a page is followed to its end. One the relay cut short shows nothing either way.
+            guard let end = (page == to ? new : run.last?.head.seen), page == to || end.seq == (page + 1) * NameRecord.page else { return .unknown }
+            guard NameRecord.joins(run, from: at, to: end) else { noteNameTrouble(.rewritten); return .broken }
+            // Another check moved this device on, or the person dismissed a warning, while the page was on its way.
+            guard let kept = data.nameChain, kept.last?.same(as: at) == true else {
+                return again < 3 ? await adoptHead(head, heads: heads, again: again + 1, patient: patient) : .later
+            }
+            var next = kept + run.dropFirst().compactMap(\.head.seen)
+            next[next.count - 1] = SeenHead(seq: end.seq, hash: end.hash, at: Date(), sig: end.sig)
+            // Every change on the way has been checked to be exactly what its head says. Any of them that moved one of
+            // this account's names to someone else is told to the person, however briefly it lasted.
+            noteOwnChanges(in: Array(run.dropFirst()))
+            // Friends' heads that were ahead are compared against every head just passed, before the older ones are let go.
+            settleWaitingHeads(against: next)
+            data.nameChain = Array(next.suffix(NameRecord.kept))
+            save()
+            (at, anchor) = (end, run.last)
+        }
+        return .follows
+    }
+
+    /// Checks a lookup's answer against the record: `key` is the key the listing came with, nil when nobody has the
+    /// name. `ok` is true when the record backs the answer, false when it doesn't, nil when that couldn't be checked
+    /// this time. Only true is a pass. `version` is the name's count of owners so far.
+    func nameBacked(_ handle: String, key: Data?, proof: NameProof?, heads: @escaping HeadsSource) async -> (ok: Bool?, version: UInt64?) {
+        // Every answer about a name comes with its path in the record. One without is not a relay from before: the
+        // relay has kept the record since before this version of the app.
+        guard let proof, let standing = proof.check(handle) else { noteNameTrouble(.unproved); return (false, nil) }
+        switch await adoptHead(proof.head, heads: heads) {
+        case .broken: return (false, nil)
+        case .later: return (nil, nil)
+        case .unknown:
+            noteUnchecked()
+            return (nil, nil)
+        case .follows:
+            // A check that works doesn't wipe the slate: the count goes only once a week has passed without another.
+            if data.nameUnchecked != nil, Date().timeIntervalSince(data.nameUncheckedAt ?? .distantPast) > 7 * 86_400 {
+                data.nameUnchecked = nil
+                data.nameUncheckedAt = nil
+            }
+            // The relay answers lookups, with proof, and has failed to hand this device its newest head day after day:
+            // that is how it would keep a device from comparing with friends and with the witnesses.
+            if (data.nameHeadMisses ?? 0) >= 3 { noteNameTrouble(.unproved) }
+        }
+        switch (standing, key) {
+        case let (.owned(owner, version, since), key?) where owner == NameRecord.owner(key, of: handle):
+            // A name that has had an owner before and changed hands in the last few days is pointed out to whoever looks it up.
+            let changed = Date(timeIntervalSince1970: TimeInterval(since))
+            // The count alone doesn't say it: a name taken out of the record and put back starts at one again.
+            if Date().timeIntervalSince(changed) < NameRecord.recent { recentNames[handle] = changed } else { recentNames[handle] = nil }
+            return (true, version)
+        case (.unknown, nil), (.nobody, nil): return (true, nil)
+        // Let go of, and the record not saying so yet: it puts each name off by its own random time, up to two days,
+        // so that the names of one burn don't change side by side. Nothing to trust or distrust: there is no listing.
+        case (.owned, nil): return (nil, nil)
+        default:
+            noteNameTrouble(.unproved)
+            return (false, nil)
+        }
+    }
+
+    /// Once can be the network, or two answers crossing. Again and again is a relay that won't show how its head
+    /// follows. Kept across launches.
+    func noteUnchecked() {
+        data.nameUnchecked = (data.nameUnchecked ?? 0) + 1
+        data.nameUncheckedAt = Date()
+        if (data.nameUnchecked ?? 0) >= 3 { noteNameTrouble(.unproved) }
+        save()
+    }
+
+    /// When this name got the owner it has, if that was in the last few days (as of the last lookup).
+    func nameChangedHands(_ profile: DirectoryProfile) -> Date? { recentNames[profile.handle] }
+
+    /// Whether this name's answer went unproved by the relay's record (since Pulshade was opened).
+    func nameUnbacked(_ profile: DirectoryProfile) -> Bool { unbackedNames.contains(profile.handle) }
+
+    func noteNameTrouble(_ kind: NameTrouble.Kind, with name: String? = nil, mine: SeenHead? = nil, theirs: SeenHead? = nil) {
+        // The worse one stays, and the first time is the one that's kept: the date says when it began.
+        if let now = data.nameTrouble, now.kind.weight > kind.weight || (now.kind == kind && now.with == name) { return }
+        data.nameTrouble = NameTrouble(kind: kind, with: name, date: Date(), mine: mine?.told, theirs: theirs?.told)
+        save()
+    }
+
+    /// Where each of this account's usernames sits in the record, with the hash of the key that should own it.
+    func ownPlaces() -> [Data: (handle: String, owner: Data)] {
+        var places: [Data: (handle: String, owner: Data)] = [:]
+        for persona in [nil] + data.personas.map(\.id) {
+            guard let me = me(persona) else { continue }
+            for handle in profile(for: persona).activeHandles where !lettingGo.contains(handle) {
+                let place = NameRecord.place(handle)
+                places[place] = (handle, NameRecord.owner(me.card.signing, at: place))
+            }
+        }
+        return places
+    }
+
+    /// Looks through changes the record made for any that took one of this account's names away from it. Compared as
+    /// bytes, never as the text they came in.
+    func noteOwnChanges(in entries: [NameEntry]) {
+        guard !entries.isEmpty else { return }
+        let places = ownPlaces()
+        var slipped = Set(data.nameSlips ?? [])
+        for entry in entries {
+            guard let change = entry.change, let place = NameRecord.hash32(change.place), let mine = places[place],
+                  let before = change.before.flatMap({ NameRecord.hash32($0.owner) }), before == mine.owner,
+                  change.after.flatMap({ NameRecord.hash32($0.owner) }) != mine.owner else { continue }
+            // Let go of from this iPhone, and since taken back: the record says so up to two days after the letting go,
+            // on a head dated to the day.
+            if let let_go = data.nameLetGo?[Self.nameTag(mine.handle)] {
+                let after = TimeInterval(entry.head.time) - let_go.timeIntervalSince1970
+                if after > -2 * 86_400, after < 4 * 86_400 { continue }
+            }
+            slipped.insert(mine.handle)
+        }
+        guard slipped != Set(data.nameSlips ?? []) else { return }
+        data.nameSlips = slipped.sorted()
+    }
+
+    /// The person has seen it. The record as the relay shows it now is taken as the starting point again.
+    func dismissNameTrouble() {
+        let kind = data.nameTrouble?.kind
+        data.nameTrouble = nil
+        data.nameUnchecked = nil
+        data.nameUncheckedAt = nil
+        data.nameHeadMisses = nil
+        data.nameWitnessed = nil
+        data.nameWitnessAsked = nil
+        // A missing proof or silent witnesses say nothing against the heads this device has checked: they stay, so
+        // every change since is still gone through, this account's own names among them. Only a record that really
+        // parted from this device's is started afresh, and that is the person's call.
+        if kind == .rewritten || kind == .differs {
+            data.nameChain = nil
+            data.nameReports = nil
+            data.nameWaiting = nil
+            headTold = [:]
+        }
+        save()
+    }
+
+    /// Remembers one of your names' count of owners, and notes when it went up without this device letting go of it.
+    func noteOwnVersion(_ version: UInt64, of handle: String) {
+        let tag = Self.nameTag(handle)
+        let before = data.ownNameVersions?[tag]
+        guard before != version else { return }
+        if let before, version > before {
+            data.nameSlips = Array(Set(data.nameSlips ?? []).union([handle])).sorted()
+        }
+        data.ownNameVersions = (data.ownNameVersions ?? [:]).merging([tag: version]) { _, new in new }
+        save()
+    }
+
+    func dismissNameSlip(_ handle: String) {
+        data.nameSlips?.removeAll { $0 == handle }
+        if data.nameSlips?.isEmpty == true { data.nameSlips = nil }
+        save()
+    }
+
+    static func reportKey(_ persona: UUID?) -> String { persona?.uuidString ?? "" }
+
+    /// About once a day each identity fetches the record's newest head, at its own time and on a connection of its
+    /// own, checks that it follows from the last, and keeps it to tell its friends (`headToTell`).
+    func refreshNameReports() {
+        guard phase == .unlocked, !nameReporting else { return }
+        settleWaitingHeads()
+        let now = Date()
+        // The witnesses' clock runs whether or not the relay answers: silence is what it is there to notice.
+        if NameRecord.witnesses != nil || NameRecord.witnessesUnreadable, let last = data.nameChain?.last {
+            if data.nameWitnessAsked == nil { data.nameWitnessAsked = SeenHead(seq: last.seq, hash: last.hash, at: now); save() }
+            if let since = data.nameWitnessed?.at ?? data.nameWitnessAsked?.at, now.timeIntervalSince(since) > Self.witnessWaitLimit {
+                noteNameTrouble(.unwitnessed)
+            }
+        }
+        let personas: [UUID?] = [nil] + data.personas.filter { !$0.isBurner }.map(\.id)
+        var due: [UUID?] = []
+        for persona in personas {
+            let key = Self.reportKey(persona)
+            guard let next = nextNameReport[key] else {
+                // Soon after unlocking if there is none yet or it has gone stale, otherwise some time in the next day.
+                let fresh = data.nameReports?[key]?.at.map { now.timeIntervalSince($0) < 20 * 3600 } ?? false
+                nextNameReport[key] = now.addingTimeInterval(fresh ? .random(in: 3600...24 * 3600) : .random(in: 180...1800))
+                continue
+            }
+            if next <= now { due.append(persona) }
+        }
+        guard let persona = due.randomElement() else { return }
+        nextNameReport[Self.reportKey(persona)] = now.addingTimeInterval(.random(in: 20 * 3600...28 * 3600))
+        nameReporting = true
+        Task { [weak self] in
+            let lane = Lanes.once("lookup")
+            defer { RelayClient.retire(lane: lane) }
+            let head = try? await self?.client(nil, lane: lane)?.nameHead()
+            guard let self else { return }
+            self.nameReporting = false
+            var followed = false
+            if let head { followed = await self.adoptHead(head, heads: self.recordHeads) == .follows }
+            // Asked whether or not the head came: what the witnesses signed doesn't wait on the relay's say-so.
+            if NameRecord.witnesses != nil || NameRecord.witnessesUnreadable {
+                let lane = Lanes.once("lookup")
+                defer { RelayClient.retire(lane: lane) }
+                self.noteWitnessed(try? await self.client(nil, lane: lane)?.nameWitnessed())
+            }
+            // Days of this failing while lookups go on working is told at the next lookup (`nameBacked`).
+            self.data.nameHeadMisses = followed ? nil : (self.data.nameHeadMisses ?? 0) + 1
+            guard followed, let seen = head?.seen else { self.save(); return }
+            self.data.nameReports = (self.data.nameReports ?? [:]).merging([Self.reportKey(persona): SeenHead(seq: seen.seq, hash: seen.hash, at: Date(), sig: seen.sig)]) { _, new in new }
+            self.save()
+        }
+    }
+
+    /// How long the record this device is shown may go without the witnesses' signatures before the person is told.
+    static let witnessWaitLimit: TimeInterval = 4 * 86_400
+
+    /// Takes what the relay says the outside witnesses have signed (nil when it gave nothing). Witnesses sign one list
+    /// of heads only, so a head of this device's that is not in the list they signed is a record made for this device.
+    /// Asked about once a day by each identity; days without a signature that covers the head this device had the
+    /// time before is told to the person too.
+    func noteWitnessed(_ witnessed: NameWitnessed?, now: Date = Date()) {
+        guard let chain = data.nameChain, let last = chain.last else { return }
+        if let witnesses = NameRecord.witnesses, let witnessed, witnessed.signed(by: witnesses, now: now),
+           let mine = chain.first(where: { $0.seq == witnessed.size }) {
+            guard witnessed.holds(mine) else {
+                noteNameTrouble(.rewritten)
+                return
+            }
+            // It has to have caught up with what this device was shown by the last time it asked.
+            if witnessed.size >= (data.nameWitnessAsked?.seq ?? 0) {
+                data.nameWitnessed = SeenHead(seq: mine.seq, hash: mine.hash, at: now)
+                data.nameWitnessAsked = SeenHead(seq: last.seq, hash: last.hash, at: now)
+                save()
+                return
+            }
+        }
+        // Nothing that counts this time. The head the witnesses are waited on stays the one first asked about.
+        if data.nameWitnessAsked == nil { data.nameWitnessAsked = SeenHead(seq: last.seq, hash: last.hash, at: now) }
+        if let since = data.nameWitnessed?.at ?? data.nameWitnessAsked?.at, now.timeIntervalSince(since) > Self.witnessWaitLimit {
+            noteNameTrouble(.unwitnessed)
+        }
+        save()
+    }
+
+    /// The head to send this friend along with a receipt, if this identity has a fresh one they haven't been told.
+    func headToTell(_ contact: Contact) -> SeenHead? {
+        // Told while a warning is up too: a device that has noticed something is the one whose friends most need its head.
+        guard let report = data.nameReports?[Self.reportKey(contact.persona)],
+              let at = report.at, Date().timeIntervalSince(at) < 36 * 3600 else { return nil }
+        let who = contact.fingerprint + Self.reportKey(contact.persona)
+        guard headTold[who] != report.seq else { return nil }
+        headTold[who] = report.seq
+        return report.told
+    }
+
+    /// A friend said which head they have. It is compared with the heads this device keeps, and nothing is asked of
+    /// the relay, so a friend can't make this device ask for anything. One with the same number and another hash means
+    /// the relay showed the two of you different records. One ahead of this device's waits until its record gets there.
+    func crossCheckHead(_ theirs: SeenHead, from fingerprint: String, persona: UUID?) {
+        // Only a head the relay signed counts: a friend can't make one up, so they can't raise a false alarm, and one
+        // that disagrees with this device's is the relay's own signature on two records.
+        guard theirs.hash.count == 32, theirs.signed, let chain = data.nameChain, let first = chain.first, let last = chain.last,
+              contact(fingerprint, in: persona) != nil else { return }
+        let who = fingerprint + Self.reportKey(persona)
+        if theirs.seq > last.seq {
+            var waiting = data.nameWaiting ?? [:]
+            // The first one waiting stays until this device's record reaches it: a newer one taking its place would
+            // start the wait again, and a relay could keep that up for ever.
+            guard waiting[who] == nil, waiting.count < NameRecord.waiting else { return }
+            waiting[who] = WaitingHead(head: theirs.told, since: Date(), fingerprint: fingerprint, persona: persona)
+            data.nameWaiting = waiting
+            save()
+            return
+        }
+        if data.nameWaiting?[who] != nil { data.nameWaiting?[who] = nil; save() }
+        // Older than anything kept here: too long ago to compare. Their device compares this one's instead.
+        guard theirs.seq >= first.seq else { return }
+        if let mine = chain.first(where: { $0.seq == theirs.seq }), mine.hash != theirs.hash {
+            noteNameTrouble(.differs, with: displayName(fingerprint), mine: mine, theirs: theirs)
+        }
+    }
+
+    /// How long a friend's head may stay ahead of this device's, while this device keeps asking the relay for its
+    /// newest, before that itself is taken as the relay holding this device back.
+    static let headWaitLimit: TimeInterval = 3 * 86_400
+
+    /// Compares the friends' heads this device's record has now reached, and gives up waiting on any the relay has
+    /// kept this device behind for days.
+    func settleWaitingHeads(against run: [SeenHead]? = nil) {
+        guard let waiting = data.nameWaiting, !waiting.isEmpty, let chain = run ?? data.nameChain, let first = chain.first, let last = chain.last else { return }
+        var left = waiting
+        for (who, wait) in waiting {
+            let name = contact(wait.fingerprint, in: wait.persona).map { _ in displayName(wait.fingerprint) }
+            if wait.head.seq <= last.seq {
+                left[who] = nil
+                if let mine = chain.first(where: { $0.seq == wait.head.seq }), mine.hash != wait.head.hash, wait.head.signed, let name {
+                    noteNameTrouble(.differs, with: name, mine: mine, theirs: wait.head)
+                }
+            } else if let checked = last.at, Date().timeIntervalSince(wait.since) > Self.headWaitLimit,
+                      checked.timeIntervalSince(wait.since) > Self.headWaitLimit - 86_400 {
+                // This device has asked for the newest head since, more than once, and is still short of theirs.
+                left[who] = nil
+                if let name { noteNameTrouble(.differs, with: name) }
+            }
+        }
+        guard left != waiting else { return }
+        data.nameWaiting = left.isEmpty ? nil : left
         save()
     }
 
@@ -7556,14 +8101,55 @@ final class AppModel {
     static let collectedWatchFor: TimeInterval = 7 * 24 * 3600
     @ObservationIgnored private var collectedAsked = Date.distantPast
     @ObservationIgnored private var collectedAsking = false
+    /// For this long after a message is sent the relay is asked more often (`collectedSoonEvery`): a phone that is there
+    /// is woken within seconds, and the second tick should follow it, not the next quarter-minute.
+    static let collectedSoonFor: TimeInterval = 40
+    static let collectedSoonEvery: TimeInterval = 5
+    /// After this long with nothing new sent, less often: whoever it is waiting on is away, and their own receipt comes
+    /// with their mail when they are back.
+    static let collectedSlowAfter: TimeInterval = 600
+    /// How many questions go over one connection before a fresh one is made. One question after another names the same
+    /// envelopes, so the relay can tell they are one phone's whatever they come over, and a new Tor circuit for each
+    /// (many seconds, and now and then one that never answers) only made the tick late. Not kept for ever: the relay
+    /// asks more work of a connection that keeps asking (`pow::caller_extra`), from the eighth request in ten minutes.
+    static let collectedLaneUses = 6
+    /// The connection the questions go over, and how many have. Let go of when nothing is left to ask about, so what is
+    /// asked next, about other messages, shares nothing with it.
+    @ObservationIgnored private var collectedLane: (name: String, uses: Int)?
+
+    /// How long to leave between questions, by how long ago the newest message being asked about was sent.
+    static func collectedWait(sinceNewest age: TimeInterval) -> TimeInterval {
+        if age < collectedSoonFor { return min(collectedSoonEvery, collectedAskEvery) }
+        return age < collectedSlowAfter ? collectedAskEvery : collectedAskEvery * 4
+    }
+
+    private func dropCollectedLane() {
+        if let lane = collectedLane { RelayClient.retire(lane: lane.name) }
+        collectedLane = nil
+    }
+
+    /// The lane for the next question: the one in use, or a fresh one once it has carried its share (or `fresh` is asked
+    /// for, after one that didn't answer).
+    private func collectedLaneForNext(fresh: Bool = false) -> String {
+        if let lane = collectedLane, !fresh, lane.uses < Self.collectedLaneUses {
+            collectedLane = (lane.name, lane.uses + 1)
+            return lane.name
+        }
+        dropCollectedLane()
+        let name = Lanes.once("collected")
+        collectedLane = (name, 1)
+        return name
+    }
 
     /// Asks the relay which of your messages it has handed to their phone, or woken their phone for (the phone's
     /// notification helper hands back the wake-up's code; it holds no keys). Each one it names gets its second tick.
     /// Only for direct chats and broadcasts, as with receipts. Asked on a connection of its own (`Lanes.once`), so the
     /// question isn't tied to anything else this phone does; it names envelopes only by hashes the relay already has.
     func askCollected() {
-        guard phase == .unlocked, !collectedAsking, let watch = data.collectWatch, !watch.isEmpty,
-              Date().timeIntervalSince(collectedAsked) >= Self.collectedAskEvery else { return }
+        guard phase == .unlocked, !collectedAsking else { return }
+        guard let watch = data.collectWatch, !watch.isEmpty else { dropCollectedLane(); return }
+        let newest = watch.values.map(\.at).max() ?? .distantPast
+        guard Date().timeIntervalSince(collectedAsked) >= Self.collectedWait(sinceNewest: Date().timeIntervalSince(newest)) else { return }
         // Those with nothing left to learn go first: delivered another way, gone, or older than the relay remembers.
         let cutoff = Date().addingTimeInterval(-Self.collectedWatchFor)
         var mine: [UUID: (rank: Int, direct: Bool)] = [:]
@@ -7575,7 +8161,7 @@ final class AppModel {
             return m.direct && m.rank < MessageStatus.delivered.rank
         }
         if live.count != watch.count { data.collectWatch = live.isEmpty ? nil : live }
-        guard !live.isEmpty else { return }
+        guard !live.isEmpty else { dropCollectedLane(); return }
         collectedAsked = Date()
         collectedAsking = true
         let owner = identity?.fingerprint
@@ -7585,10 +8171,16 @@ final class AppModel {
             for (relay, entries) in byRelay {
                 let hashes = entries.compactMap { Data(hexString: $0.key) }
                 for start in stride(from: 0, to: hashes.count, by: 256) {
-                    let lane = Lanes.once("collected")
-                    defer { RelayClient.retire(lane: lane) }
-                    guard let client = self?.client(relay.isEmpty ? nil : relay, lane: lane),
-                          let found = await client.collected(Array(hashes[start..<min(start + 256, hashes.count)])) else { continue }
+                    let batch = Array(hashes[start..<min(start + 256, hashes.count)])
+                    // Over the connection kept for these questions; one that doesn't answer is let go of and the
+                    // question asked once more on a fresh one, rather than left for the next turn.
+                    var found: Set<Data>?
+                    for again in [false, true] where found == nil {
+                        guard let self, self.phase == .unlocked else { break }
+                        let lane = self.collectedLaneForNext(fresh: again)
+                        found = await self.client(relay.isEmpty ? nil : relay, lane: lane)?.collected(batch)
+                    }
+                    guard let found else { continue }
                     reached += found.compactMap { live[$0.hex]?.message }
                 }
             }
@@ -8148,6 +8740,7 @@ final class AppModel {
         purgeExpired()
         eraseOwedBackup()
         auditOwnNames()
+        refreshNameReports()
         sendDueReceipts()
         burnExpired()
         tickPresence()
@@ -8290,17 +8883,37 @@ final class AppModel {
                 continue
             }
             guard let keys = currentLanes()[lane] else { return }
+            let round = laneRound
             let waited = await poll(lane, keys: keys)
             // A fetch that waited on the relay already spent its time there: go straight back, with a moment's
-            // jitter. One that didn't (an older relay, an error, an empty lane) waits its turn as before.
-            try? await Task.sleep(for: .seconds(waited ? Double.random(in: 0.1...0.6) : Double.random(in: 1.5...3)))
+            // jitter. One that didn't (an older relay, an error, an empty lane) waits its turn as before, unless the
+            // lanes were started again meanwhile (`staggerLanes`): then the fetch was cut off with its connection, or
+            // had failed while the app was away, and the pause would only be time spent deaf.
+            if waited {
+                try? await Task.sleep(for: .seconds(Double.random(in: 0.1...0.6)))
+            } else {
+                let until = Date().addingTimeInterval(Double.random(in: 1.5...3))
+                while laneRound == round, Date() < until, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            }
         }
     }
+
+    /// Counts each time the lanes are started again. Memory only.
+    @ObservationIgnored private var laneRound = 0
+    #if DEBUG
+    /// Tests: what coming back to the front does to the lanes (the phone's own `reconnect` isn't built off iOS).
+    func restartLanesForTests() {
+        staggerLanes()
+        RelayClient.closeAll()
+    }
+    #endif
 
     /// When each lane may next ask the relay, after a reconnect. Memory only.
     @ObservationIgnored private var laneResumeAt: [Lane: Date] = [:]
 
     private func resumeDelay(_ lane: Lane, urgent: Bool) -> TimeInterval {
+        // Over a direct connection every lane comes from the one address: spreading them hides nothing (`isolatesLanes`).
+        guard isolatesLanes else { return 0 }
         let mainPersona = lane.name == "main" || lane.name.hasPrefix("main/")
         return Lanes.resumeDelay(lane: lane.name, mainPersona: mainPersona, urgent: urgent)
     }
@@ -8310,6 +8923,7 @@ final class AppModel {
     /// for its message) keeps the spread to a few seconds.
     private func staggerLanes(urgent: Bool = false) {
         guard trafficShaping else { return }
+        laneRound += 1
         let now = Date()
         laneResumeAt = Dictionary(uniqueKeysWithValues: currentLanes().keys.map { ($0, now.addingTimeInterval(resumeDelay($0, urgent: urgent))) })
     }
@@ -8785,6 +9399,31 @@ final class AppModel {
 
     /// The pause between wake-up registrations' parts.
     static let pushPartGap: ClosedRange<Double> = 1...20
+    /// How long a registration the relay took is left before it is renewed.
+    static let pushRenewAfter: TimeInterval = 15 * 60
+
+    /// What a registration was made with, as a hash: a different token, sound, tone or call token and every mailbox has
+    /// to be registered again.
+    static func pushMark(token: String, sandbox: Bool, sound: Bool, tone: MessageTone, voip: String?) -> String {
+        Data(SHA256.hash(data: Data("pulshade.push.mark.v1|\(token)|\(sandbox)|\(sound)|\(tone.rawValue)|\(voip ?? "")".utf8))).hex
+    }
+
+    /// The parts to send now, in order. First those with a mailbox the relay has never taken (`fresh`: a new friend, a
+    /// new group, a first registration), which go one after another with no pause: until they are in, mail there wakes
+    /// nobody. Then renewals, the longest unrenewed first, so a round cut short (the app put away, Tor slow) carries on
+    /// next time where it stopped rather than starting over at random. A part renewed within `pushRenewAfter` is left out.
+    static func pushRound(parts: [Set<Data>], confirmed: [String: Date], now: Date) -> [(part: Set<Data>, fresh: Bool)] {
+        var fresh: [Set<Data>] = []
+        var renewals: [(part: Set<Data>, oldest: Date)] = []
+        for part in parts where !part.isEmpty {
+            let dates = part.map { confirmed[$0.hex] }
+            if dates.contains(where: { $0 == nil }) { fresh.append(part); continue }
+            let oldest = dates.compactMap { $0 }.min() ?? .distantPast
+            // A date ahead of the clock (the clock was set back) counts as never renewed.
+            if oldest > now || now.timeIntervalSince(oldest) >= pushRenewAfter { renewals.append((part, min(oldest, now))) }
+        }
+        return fresh.shuffled().map { ($0, true) } + renewals.sorted { $0.oldest < $1.oldest }.map { ($0.part, false) }
+    }
 
     /// Whether this phone should be woken through Apple when mail lands.
     private var pushWanted: Bool { data.security.pushWake && data.security.notifications }
@@ -8828,26 +9467,51 @@ final class AppModel {
             if let told = pushTold, told.token == token, told.keys == keys, told.sound == sound, told.tone == tone, told.voip == voip,
                Date().timeIntervalSince(told.at) < 15 * 60 { return }
             // Mailboxes registered before and not now (a contact blocked or muted since) are taken off the relay.
-            let removals = Self.pushRemovals(told: pushTold?.parts ?? [], keys: keys)
+            var removals = Self.pushRemovals(told: pushTold?.parts ?? [], keys: keys)
             let registered = pushParts()
-            let parts = registered.shuffled()
+            // What the relay has already taken, as far as this phone knows: kept with the account, so it outlasts a launch.
+            let mark = Self.pushMark(token: token, sandbox: Push.sandbox, sound: sound, tone: tone, voip: voip)
+            let confirmed = data.pushConfirmed?.mark == mark ? data.pushConfirmed?.keys ?? [:] : [:]
+            // Mailboxes registered in an earlier launch and not wanted now come off too.
+            let offAlready = Set(removals.flatMap { $0 })
+            let stale = confirmed.keys.compactMap { Data(hexString: $0) }.filter { !keys.contains($0) && !offAlready.contains($0) }
+                .sorted { $0.hex < $1.hex }
+            removals += stride(from: 0, to: stale.count, by: 256).map { Array(stale[$0..<min($0 + 256, stale.count)]) }
+            let round = Self.pushRound(parts: registered, confirmed: confirmed, now: Date())
+            if round.isEmpty, removals.isEmpty {
+                // Everything was taken a moment ago (before this launch, say): nothing to send.
+                let at = keys.compactMap { confirmed[$0.hex] }.min() ?? Date()
+                pushTold = (token, keys, registered, sound, tone, voip, at)
+                pushStatus = "Registered \(keys.count) mailbox\(keys.count == 1 ? "" : "es") at \(at.formatted(date: .omitted, time: .shortened)), token ending \(token.suffix(4))"
+                return
+            }
             let shaping = trafficShaping
             pushBusy = true
             Task {
                 defer { pushBusy = false }
-                // The relay forgets registrations when it restarts and can't say so, so they're renewed every 15 minutes.
-                let check = Lanes.once("push")
-                defer { RelayClient.retire(lane: check) }
-                guard let client = client(nil, lane: check), await client.pushEnabled() else {
-                    pushStatus = "The server isn't set up for wake-ups"
-                    pushRetryAt = Date().addingTimeInterval(Self.pushRetryWait(refused: false))
-                    return
+                // The app put away part-way through gets a little time from iOS to finish: a mailbox left unregistered
+                // would wake nobody until Pulshade was next opened.
+                let background = BackgroundTime(named: "wake-ups")
+                defer { background.end() }
+                // Whether the relay sends wake-ups at all is asked only until it has taken one: the question costs a
+                // connection of its own, and over Tor that is time a new mailbox spends unregistered.
+                if confirmed.isEmpty {
+                    let check = Lanes.once("push")
+                    defer { RelayClient.retire(lane: check) }
+                    guard let client = client(nil, lane: check), await client.pushEnabled() else {
+                        pushStatus = "The server isn't set up for wake-ups"
+                        pushRetryAt = Date().addingTimeInterval(Self.pushRetryWait(refused: false))
+                        return
+                    }
                 }
-                // Each part in a request of its own, on a connection of its own, at its own moment (`pushParts`); the
-                // relay takes 256 mailboxes at a time.
+                // Each part in a request of its own, on a connection of its own (`pushParts`); the relay takes 256
+                // mailboxes at a time. Renewals each go at their own moment; parts with a mailbox never registered go
+                // straight away (`pushRound`).
                 var ok = true
-                for (n, part) in parts.enumerated() {
-                    if n > 0, shaping { try? await Task.sleep(for: .seconds(Double.random(in: Self.pushPartGap))) }
+                var done = 0
+                for (n, entry) in round.enumerated() {
+                    let part = entry.part
+                    if n > 0, shaping, !entry.fresh { try? await Task.sleep(for: .seconds(Double.random(in: Self.pushPartGap))) }
                     let lane = Lanes.once("push")
                     defer { RelayClient.retire(lane: lane) }
                     guard let client = self.client(nil, lane: lane) else { ok = false; break }
@@ -8867,7 +9531,18 @@ final class AppModel {
                         }
                     }
                     if !ok { break }
+                    done += 1
+                    // Noted as soon as the relay has it, so a round cut short is not started over. Only for the account
+                    // that asked: after a lock (or a decoy opening) these mailboxes are not this data's.
+                    if phase == .unlocked, pushKeys().isSuperset(of: part) {
+                        var kept = data.pushConfirmed?.mark == mark ? data.pushConfirmed?.keys ?? [:] : [:]
+                        let now = Date()
+                        for key in part { kept[key.hex] = now }
+                        data.pushConfirmed = PushConfirmed(mark: mark, keys: kept)
+                        save()
+                    }
                 }
+                if !ok, done > 0 { pushStatus += " (\(done) of \(round.count) parts registered)" }
                 if ok {
                     pushRetryAt = nil
                     for batch in removals {
@@ -8875,14 +9550,20 @@ final class AppModel {
                         try? await self.client(nil, lane: lane)?.unregisterPush(keys: batch, token: token)
                         RelayClient.retire(lane: lane)
                     }
+                    if phase == .unlocked, var kept = data.pushConfirmed, kept.mark == mark {
+                        let wanted = Set(pushKeys().map(\.hex))
+                        kept.keys = kept.keys.filter { wanted.contains($0.key) }
+                        if kept != data.pushConfirmed { data.pushConfirmed = kept; save() }
+                    }
                     pushTold = (token, keys, registered, sound, tone, voip, Date())
-                    pushStatus = "Registered \(keys.count) mailbox\(keys.count == 1 ? "" : "es") in \(parts.count) part\(parts.count == 1 ? "" : "s") at \(Date().formatted(date: .omitted, time: .shortened)), token ending \(token.suffix(4))"
+                    pushStatus = "Registered \(keys.count) mailbox\(keys.count == 1 ? "" : "es") in \(registered.count) part\(registered.count == 1 ? "" : "s") at \(Date().formatted(date: .omitted, time: .shortened)), token ending \(token.suffix(4))"
                 }
             }
         } else {
             let forgotten = keys.union(pushTold?.keys ?? [])
             let told = pushTold?.token ?? Push.token
             pushTold = nil
+            if data.pushConfirmed != nil { data.pushConfirmed = nil; save() }
             pushAsked = false
             UIApplication.shared.unregisterForRemoteNotifications()
             guard !forgotten.isEmpty else { return }
@@ -8922,6 +9603,34 @@ final class AppModel {
     func client(_ relay: String?, lane: String = "main") -> RelayClient? {
         guard let address = reachable(relay), let url = URL(string: address) else { return nil }
         return RelayClient(base: url, lane: lane)
+    }
+
+    /// Sending lanes already made ready (`readySendLane`), so each is asked for once.
+    @ObservationIgnored private var readiedLanes: Set<String> = []
+
+    /// Gets the connection this chat's next message will go out on ready, when the chat is opened or typed in. Over Tor
+    /// a sending lane moves to a fresh circuit after a quiet spell (`SendLanes`), and building one takes 5 to 15 seconds:
+    /// the first message after a pause used to wait for it, and showed up on the other phone that much later. Now the
+    /// circuit is built while the message is being written. Nothing about the message goes with it (the relay's health
+    /// check, which says nothing of who asks), and the relay sees only that the circuit came up a little before the
+    /// mail instead of with it. Over a direct connection there is nothing to build.
+    func readySendLane(for id: Conversation.ID) {
+        guard phase == .unlocked, let convo = conversation(id), convo.kind != .channel,
+              let address = reachable(nil), let url = URL(string: address), Tor.uses(url) else { return }
+        let base = convo.shared != nil && isolatesLanes ? Lanes.groupSendLane(convo.id) : Outgoing.lane(for: convo.persona)
+        let current = sendLanes.current(base)
+        if let retired = current.retired { RelayClient.retire(lane: retired); readiedLanes.remove(retired) }
+        guard !readiedLanes.contains(current.name) else { return }
+        if readiedLanes.count > 64 { readiedLanes.removeAll() }
+        readiedLanes.insert(current.name)
+        let client = RelayClient(base: url, lane: current.name)
+        guard !client.isEstablished else { return }
+        // Counted as in use while it is being built, so the lane isn't moved on from under it.
+        sendLanes.note(current.name, busy: 1)
+        Task { [weak self] in
+            _ = await client.health()
+            self?.sendLanes.note(current.name, busy: -1)
+        }
     }
 
     /// Where to actually connect for a relay: never anywhere but an allowed one, whatever a contact or code once
@@ -9932,7 +10641,8 @@ final class AppModel {
                         sentAt: handlingSentAt ?? RelayClock.now)
         case let .giftOpened(id):
             giftWasOpened(id, by: sender)
-        case let .receipt(ids, read):
+        case let .receipt(ids, read, head):
+            if let head { crossCheckHead(head, from: fp, persona: persona) }
             // With read receipts off you don't see other people's either.
             let seen = read == true && data.security.readReceipts
             withAnimation(.smooth) { noteDeliveries(of: ids, by: fp, read: seen) }
@@ -10451,7 +11161,11 @@ final class AppModel {
             return
         }
         let date = dated(wire.date)
-        let expires = wire.expiresIn.map { date.addingTimeInterval(min($0, Disappear.longest)) }
+        // A timed message's time on this device starts when it is seen here (`startTimers`), not when it was sent: one that
+        // waited on the relay longer than its timer is still shown, for as long as the timer says. An earlier post handed
+        // to a newcomer keeps the time it was posted with.
+        let life = wire.expiresIn.map { min($0, Disappear.longest) }
+        let expires = history ? life.map { date.addingTimeInterval($0) } : nil
         if let expires, expires <= Date() { return }
         let mine = myFingerprint(in: data.conversations[i])
         // A quoted story found here: its picture is drawn from this device's copy once the message is in (below).
@@ -10486,6 +11200,7 @@ final class AppModel {
         var message = Message(id: wire.id, sender: sender.fingerprint, text: String(wire.text.prefix(20_000)),
                               image: picture, voice: wire.voice?.checked, date: date, status: .delivered, expiresAt: expires,
                               reply: reply, preview: preview)
+        if !history { message.expiresAfter = life }
         // A note card is just a title: opening it reads the note from their profile.
         message.note = wire.note.flatMap(NoteCard.cleaned)
         message.noForward = wire.noForward == true ? true : nil
@@ -10592,6 +11307,8 @@ final class AppModel {
         let blockedSender = foldedAsBlocked(message, in: data.conversations[i])
         if !blockedSender {
             if openConversation != data.conversations[i].id || !appActive { data.conversations[i].unread += 1 }
+            // In the chat that is open on screen: seen as it lands, so its timer starts now.
+            else { startTimers(at: i) }
             if !data.conversations[i].muted { data.conversations[i].archived = false }
             notify(message, at: i)
         }
@@ -10690,7 +11407,8 @@ final class AppModel {
                 if batch.ids.isEmpty { enqueue(.receipt(ids: [], read: batch.read ? true : nil), to: c) }
                 for start in stride(from: 0, to: batch.ids.count, by: 500) {
                     let ids = Array(batch.ids[start..<min(start + 500, batch.ids.count)])
-                    enqueue(.receipt(ids: ids, read: batch.read ? true : nil), to: c)
+                    // The name record's head goes along on the first piece, when this friend hasn't heard it yet.
+                    enqueue(.receipt(ids: ids, read: batch.read ? true : nil, head: start == 0 ? headToTell(c) : nil), to: c)
                 }
             }
         }
@@ -11429,6 +12147,18 @@ extension AppModel {
         kept.partingPosts = []
         kept.seenNames = nil
         kept.nameAlerts = nil
+        kept.nameReports = nil
+        kept.nameTrouble = nil
+        kept.nameChain = nil
+        kept.nameWaiting = nil
+        kept.nameUnchecked = nil
+        kept.nameWitnessed = nil
+        kept.nameWitnessAsked = nil
+        kept.nameUncheckedAt = nil
+        kept.nameHeadMisses = nil
+        kept.nameLetGo = nil
+        kept.pushConfirmed = nil
+        kept.nameSlips = nil
         kept.sentDigests = [:]
         kept.collectWatch = nil
         // Nor this device's own keys, which never leave it, nor the spares they signed: a copy of the backup must not be

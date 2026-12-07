@@ -71,6 +71,7 @@ targets:
             # Without these a release ships unpinned, or with report and announcement authenticity checks silently off.
             [ -n "$PULSHADE_RELAY_PIN" ] || { echo "error: PULSHADE_RELAY_PIN is empty; a release build must pin its relay."; exit 1; }
             [ -n "$PULSHADE_ADMIN_KEY" ] || { echo "error: PULSHADE_ADMIN_KEY is empty; a release build must carry it."; exit 1; }
+            [ -n "$PULSHADE_RECORD_KEY" ] || { echo "error: PULSHADE_RECORD_KEY is empty; a release build must check the name record's signatures."; exit 1; }
           fi
     # Push: Xcode swaps "development" for "production" when it signs a build for TestFlight or the App Store.
     entitlements:
@@ -93,6 +94,8 @@ targets:
         PulshadeRelay: $(PULSHADE_RELAY)
         PulshadeRelayDirect: $(PULSHADE_RELAY_DIRECT)
         PulshadeRelayPin: $(PULSHADE_RELAY_PIN)
+        PulshadeRecordKey: $(PULSHADE_RECORD_KEY)
+        PulshadeWitnesses: $(PULSHADE_WITNESSES)
         PulshadeLinkDomain: $(PULSHADE_LINK_DOMAIN)
         PulshadeKeychainGroup: $(AppIdentifierPrefix)app.pulshade.shared
         PulshadeAdminKey: $(PULSHADE_ADMIN_KEY)
@@ -146,6 +149,10 @@ targets:
         # The Pulshade Admin app's public key (relay/admin-key.pub): announcements and the reports mailbox count only if
         # it signed them.
         PULSHADE_ADMIN_KEY: ""
+        PULSHADE_RECORD_KEY: ""
+        # The outside witnesses of the name record this build goes by: the record's name among logs, how many of them
+        # have to have signed, then each witness's published key, with spaces between. Empty: no witnessing asked for.
+        PULSHADE_WITNESSES: ""
 
   # Argon2id, the reference C code, built as it is (Sources/CArgon2/README.md). The macOS test build gets it from Package.swift.
   CArgon2:

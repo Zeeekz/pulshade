@@ -56,7 +56,39 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         guard let center else { return }
         let delivered = await center.deliveredNotifications()
         let ids = delivered.filter { $0.request.trigger is UNPushNotificationTrigger }.map(\.request.identifier)
+        center.removeDeliveredNotifications(withIdentifiers: ids + [Self.standInID])
+    }
+
+    /// Apple's banners only, leaving Pulshade's own stand-in: for a push that came after the stand-in had gone up.
+    func clearLatePushBanners() async {
+        guard let center else { return }
+        let ids = await center.deliveredNotifications().filter { $0.request.trigger is UNPushNotificationTrigger }.map(\.request.identifier)
         if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+    }
+
+    /// Whether one of Apple's "New message" banners has arrived since `since`.
+    func wakeBannerArrived(since: Date) async -> Bool {
+        guard let center else { return true }
+        return await center.deliveredNotifications().contains { $0.request.trigger is UNPushNotificationTrigger && $0.date >= since }
+    }
+
+    /// The banner Apple's push should have put up and didn't: the same words, from Pulshade itself. One at a time.
+    static let standInID = "pulshade-wake-stand-in"
+    func postStandIn(sound: Bool, tone: MessageTone) {
+        guard let center else { return }
+        let note = UNMutableNotificationContent()
+        note.title = "PULSHADE"
+        note.body = "New message"
+        note.threadIdentifier = "pulshade"
+        if sound {
+            if let name = tone.fileName {
+                MessageTone.install()
+                note.sound = UNNotificationSound(named: UNNotificationSoundName(name))
+            } else {
+                note.sound = .default
+            }
+        }
+        center.add(UNNotificationRequest(identifier: Self.standInID, content: note, trigger: nil))
     }
 
     func clearAll() {

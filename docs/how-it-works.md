@@ -170,6 +170,8 @@ changes all go through the ratchet like any other message. Disappearing messages
 runs out, while Pulshade is running there (open, or covered by its auto-lock). A phone that is fully locked or has
 Pulshade closed when the timer ends removes them the next time it is opened, as other messengers do; until then they
 are still in the sealed vault. A copy still waiting to be sent goes with its message, and is never sent late.
+The timer runs from when you sent a message on your own device, and on the other person's from when they open the
+chat and see it: a message that arrives late still shows for its full time, and one they never open stays until they do.
 
 ## People
 
@@ -235,7 +237,29 @@ before anyone may claim it. If a handle you look up belongs to a different accou
 app says so.
 A profile link copied from Settings carries a check of the owner's key (`pulshade://u/<handle>?k=…`), so it can't
 open anyone else's profile, even after the name is free again. Lookups are by exact handle only (no listing or
-search) and rate-limited. A request lands in Requests with an
+search) and rate-limited.
+
+**Usernames the server can't quietly swap.** The server hands out the key behind a @handle, so it could hand out a
+different one. To make that show, it keeps a *name record*: a hash tree of which key each handle belongs to, and a
+numbered chain of the tree's fingerprints, each signed by the server and each naming the one before. Every single
+change to any name makes one new link in that chain, published with the change itself, so anyone can check that the
+one change, and nothing else, is what moved the record on. Every answer about a handle comes with proof that it is in
+the newest fingerprint. The app checks the proof and the signature, then follows the chain from the last fingerprint
+it saw, however long ago that was, checking each change on the way and looking for your own names among them: a name
+of yours given to another key and given back is still two links in the chain, and your phone tells you. About once a
+day each of your identities fetches the newest fingerprint and passes it to friends along with a delivery receipt,
+and your phone compares what friends pass on with its own; two that disagree are the server's own signature on two
+records, which the app keeps as proof you can copy. The server can also be set up with outside *witnesses*: other
+people's servers that sign the record's length and fingerprint, and sign a longer record only when shown that it
+starts with the one they signed before, so a second version of the record made for one person can never get their
+signature. An app built with witnesses' keys checks those signatures daily and says so when they are missing for
+days. The record holds hashes of names and keys, not the names or keys themselves, a key's hash is different for
+each of its names, and a name let go is recorded as let go at a random time up to two days later, so the names of
+one account don't change side by side. Limits: this detects a swap, it doesn't prevent one; until witnesses are in
+place, a server that can tell one phone from another (on Fast it sees the IP address; over Tor each lookup arrives
+on a fresh circuit and it can't) could keep a separate record for that one phone, to be found only when a friend's
+fingerprint is compared; the chain of changes is public and kept for good, so anyone who guesses a name can see when
+it changed owner; and safety numbers remain the way to be sure of a person. Details in `protocol.md`. A request lands in Requests with an
 optional note; nothing is set up until you accept, and accepting moves the two of you to a private mailbox. Blocked
 people's requests are dropped silently. A request from someone who's already your friend means they've lost the
 chat on their side, so it reconnects them straight away.

@@ -1209,7 +1209,7 @@ struct ChatRow: View {
                     } else if let last = c.messages.last {
                         if last.image != nil { Image(systemName: "photo").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
                         if last.voice != nil { Image(systemName: "waveform").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
-                        if last.expiresAt != nil || c.disappearAfter != nil {
+                        if last.hasTimer || c.disappearAfter != nil {
                             Image(systemName: "timer").font(.system(size: 10)).foregroundStyle(Ink.faint)
                         }
                         Text(last.text.isEmpty ? (last.voice != nil ? "Voice message" : (last.image != nil || last.imageFile != nil) ? "Photo" : "") : last.text)

@@ -33,7 +33,7 @@ a lock you press yourself closes everything.
    **Calls.** If the app sent one, the relay also keeps a separate call token (Apple's VoIP push) and uses it to ring the
    phone for an incoming call, at most once every 10 seconds.
 4. **Staying registered.** The relay keeps registrations in memory and, sealed, in a file on its disk, so a restart, crash or reboot keeps them, and a locked phone is still woken. Turning notifications off takes the phone out of the file within seconds. It
-   forgets one after 7 days without a renewal. The phone renews every 15 minutes while Pulshade is open and at every launch. While notifications are on, the app asks Apple for a device token the first time it is unlocked on an iPhone, and again at launches.
+   forgets one after 30 days without a renewal (as long as mail waits; 7 days on relays before December 2026). The phone renews every 15 minutes while Pulshade is open and at every launch. From build 26 it keeps note of which mailboxes the relay has taken (with the account, sealed like the rest): a part with a mailbox never registered goes first and without the pause between parts, renewals go longest-unrenewed first so a round cut short carries on next time, and a round under way when the app is put away gets iOS's background time to finish. While notifications are on, the app asks Apple for a device token the first time it is unlocked on an iPhone, and again at launches.
 5. **Removing.** Turning notifications off, Burn, Detach, a panic passcode or opening a decoy takes the phone's
    registrations off the relay.
 

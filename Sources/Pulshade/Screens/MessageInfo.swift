@@ -39,7 +39,7 @@ struct MessageInfoSheet: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                         let receipts = model.data.security.readReceipts
                         let rows = Self.rows(for: m, in: c.kind, readReceiptsOn: receipts)
-                        Card(title: nil, footer: Self.footer(for: c.kind, readReceiptsOn: receipts)) {
+                        Card(title: nil, footer: Self.footer(for: c.kind, readReceiptsOn: receipts, waiting: Self.waiting(m))) {
                             ForEach(rows) { row in
                                 line(row)
                                 if row.id != rows.last?.id { Rectangle().fill(Ink.line).frame(height: 1) }
@@ -102,6 +102,21 @@ struct MessageInfoSheet: View {
         if let date { return stamp(date, now: now) }
         // Reached before this iPhone noted times (builds before 24).
         return reached ? "Yes, time not noted" : "Not yet"
+    }
+
+    /// Sent and not yet known to have reached them: one tick.
+    static func waiting(_ m: Message) -> Bool {
+        m.status.rank >= MessageStatus.sent.rank && m.shownStatus.rank < MessageStatus.delivered.rank
+    }
+
+    /// Why a message can sit on one tick with nothing wrong. Said of nobody in particular: this iPhone doesn't know
+    /// whether a friend uses Tor, and shouldn't.
+    static let oneTick = "On the server. If they use Tor, the second tick comes when they open PULSHADE."
+
+    static func footer(for kind: ConversationKind, readReceiptsOn: Bool, waiting: Bool = false) -> String? {
+        let said = footer(for: kind, readReceiptsOn: readReceiptsOn)
+        guard waiting, kind == .direct || kind == .broadcast else { return said }
+        return [Self.oneTick, said].compactMap { $0 }.joined(separator: " ")
     }
 
     static func footer(for kind: ConversationKind, readReceiptsOn: Bool) -> String? {

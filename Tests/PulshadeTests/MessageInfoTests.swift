@@ -83,6 +83,15 @@ import AppKit
         }
     }
 
+    /// Pulshade's own banner goes up only when the message has waited, the app is behind, and Apple's never came.
+    @Test func ownBannerOnlyWhenApplesNeverCame() {
+        let long = AppModel.standInAfter
+        #expect(AppModel.standInDue(waited: long, inFront: false, appleBannerCame: false))
+        #expect(!AppModel.standInDue(waited: long - 1, inFront: false, appleBannerCame: false))
+        #expect(!AppModel.standInDue(waited: long, inFront: true, appleBannerCame: false))
+        #expect(!AppModel.standInDue(waited: long, inFront: false, appleBannerCame: true))
+    }
+
     private func contrast(_ a: Color, _ b: Color) -> Double {
         let la = a.luminance, lb = b.luminance
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
@@ -136,7 +145,20 @@ struct MessageInfoRelayTests {
         #expect(bobs.readAt != nil && bobs.deliveredAt != nil && bobs.readAt! >= bobs.deliveredAt!)
         #expect(caras.status == .delivered && caras.readAt == nil && caras.deliveredAt != nil)
     }
+
+    /// A message on one tick says why that can be nothing wrong; one that arrived, or a group's post, doesn't.
+    @Test func oneTickSaysWhatItMeans() {
+        var m = Message(sender: "me", text: "hi")
+        #expect(!MessageInfoSheet.waiting(m), "not sent yet")
+        m.advance(to: .sent, at: Date())
+        #expect(MessageInfoSheet.waiting(m))
+        #expect(MessageInfoSheet.footer(for: .direct, readReceiptsOn: true, waiting: true)?.hasPrefix(MessageInfoSheet.oneTick) == true)
+        #expect(MessageInfoSheet.footer(for: .group, readReceiptsOn: true, waiting: true) == MessageInfoSheet.footer(for: .group, readReceiptsOn: true))
+        m.advance(to: .delivered, at: Date())
+        #expect(!MessageInfoSheet.waiting(m))
+    }
 }
+
 
 private extension Color {
     var rgb: (Double, Double, Double) {
@@ -156,4 +178,5 @@ private extension Color {
     }
     /// Blue is the strongest part, well ahead of red.
     var isBlue: Bool { let (r, g, b) = rgb; return b >= g && b > r + 0.2 }
+
 }

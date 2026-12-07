@@ -24,6 +24,28 @@ enum Push {
     }
 }
 
+/// A little time from iOS to finish something after the app is put away (about half a minute). Ended when the work is
+/// done, or by iOS when the time is up.
+@MainActor
+final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(named name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    /// Ended, by whoever asked for it or by iOS.
+    var isOver: Bool { id == .invalid }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 final class PushDelegate: NSObject, UIApplicationDelegate {
     /// Only the system keyboard: an add-on keyboard can keep or send what is typed, the recovery code included.
     func application(_ application: UIApplication, shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier) -> Bool {

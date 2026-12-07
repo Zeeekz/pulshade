@@ -828,6 +828,21 @@ struct FoundProfileView: View {
                         subtitle: model.isMine(profile.fingerprint) ? "This is you" : nil,
                         handle: profile.handle, bio: ProfileText.bio(profile.bio),
                         links: profile.links ?? [], isMine: model.isMine(profile.fingerprint), signingKey: profile.signingKey) { actions }
+            if model.nameUnbacked(profile) {
+                Label("This answer for @\(profile.handle) couldn't be checked against the server's record of usernames. Compare safety numbers with them before you trust it.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let changed = model.nameChangedHands(profile), !model.isMine(profile.fingerprint) {
+                Label("@\(profile.handle) got the owner it has now on \(changed.formatted(date: .abbreviated, time: .omitted)). If you expected someone you know, compare safety numbers with them first.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            NameTroubleNotice()
             if model.nameChanged(profile), model.earlierOwner(of: profile) == nil, !model.isMine(profile.fingerprint) {
                 Label("@\(profile.handle) answered with a different key the last time you looked it up. It may have changed hands, so check with them another way before you trust it.",
                       systemImage: "exclamationmark.triangle.fill")
@@ -975,4 +990,65 @@ private struct SheetHeightKey: PreferenceKey {
 
 extension DirectoryProfile: Identifiable {
     var id: String { handle }
+}
+
+/// Shown where usernames are looked up and kept, while something is wrong with the server's record of them
+/// (`NameRecord`): what happened, what it can mean, and a way to put it away once read.
+struct NameTroubleNotice: View {
+    @Environment(AppModel.self) private var model
+
+    static func title(_ trouble: NameTrouble) -> String {
+        switch trouble.kind {
+        case .rewritten: "The server's record of usernames was rewritten"
+        case .differs: "You and \(trouble.with ?? "a friend") were shown different records of usernames"
+        case .unproved: "The server didn't prove who a username belongs to"
+        case .unwitnessed: "The record of usernames hasn't been checked from outside for days"
+        }
+    }
+
+    static func detail(_ trouble: NameTrouble) -> String {
+        switch trouble.kind {
+        case .rewritten:
+            "Each version of the record has to build on the one before, and the newest doesn't build on the one this iPhone saw last. A username may now lead to someone else."
+        case .differs:
+            "Everyone should be shown the same record. Yours and theirs don't match, or the server has kept this iPhone behind theirs for days, so one of you may have been shown a different owner for a username (or their app sent something wrong)."
+        case .unproved:
+            "Every answer about a username should come with proof from the record. One came without it, with proof that doesn't hold, or the server kept failing to show how its record follows from the last."
+        case .unwitnessed:
+            "Independent witnesses sign the record so the server can't keep a second version of it. They haven't signed the one this iPhone is shown for days. That can be an outage on their side, or the server holding it back."
+        }
+    }
+
+    var body: some View {
+        if let trouble = model.data.nameTrouble {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(Self.title(trouble), systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(Self.detail(trouble) + " Compare safety numbers before trusting a username. Chats you already have are not affected.")
+                    .font(.system(size: 12)).foregroundStyle(Ink.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Text(trouble.date.formatted(date: .abbreviated, time: .shortened))
+                        .font(.system(size: 12)).foregroundStyle(Ink.faint)
+                    Spacer()
+                    // Two heads with one number, both signed by the server: proof anyone can check.
+                    // Without the friend's name: the proof is the two heads.
+                    if trouble.mine != nil, trouble.theirs != nil,
+                       let proof = try? JSONEncoder().encode(NameTrouble(kind: trouble.kind, with: nil, date: trouble.date, mine: trouble.mine, theirs: trouble.theirs)) {
+                        Button("Copy proof") { Platform.copy(String(decoding: proof, as: UTF8.self)) }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.text)
+                            .padding(.trailing, 12)
+                    }
+                    Button("Dismiss") { withAnimation(.snappy) { model.dismissNameTrouble() } }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.text)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.12), in: .rect(cornerRadius: 12))
+        }
+    }
 }

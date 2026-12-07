@@ -690,6 +690,10 @@ struct HandlesEditor: View {
                 SettingRow("No username", symbol: "at") { Text("Code or link only").font(.system(size: 13)).foregroundStyle(Ink.faint) }
                 RowDivider()
             }
+            if model.data.nameTrouble != nil {
+                NameTroubleNotice().padding(.horizontal, 14).padding(.vertical, 10)
+                RowDivider()
+            }
             ForEach(active, id: \.self) { handle in
                 activeRow(handle)
                 RowDivider()
@@ -759,6 +763,15 @@ struct HandlesEditor: View {
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.data.nameSlips?.contains(handle) == true {
+                    Label("The server's record shows this name was moved away from your account without this iPhone letting go of it. People who looked it up meanwhile may have reached someone else.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("OK, I've seen this") { withAnimation(.snappy) { model.dismissNameSlip(handle) } }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.accent)
                 }
                 if main || active.count == 1 {
                     Text(active.count > 1 ? "Shown on your profile" : "On · anyone can find you by it")
@@ -1716,15 +1729,18 @@ private struct NetworkSettings: View {
     }
 
     private var torFooter: String {
-        if torLocked { return "PULSHADE's server is only reachable over Tor, so Tor is always on." }
+        if torLocked { return "PULSHADE's server is only reachable over Tor, so Tor is always on. " + Self.torDelivery }
         if model.data.security.tor && localRelay {
             return "Tor can't reach a relay on your own network, so PULSHADE can't connect. Turn Tor off, or use the relay's onion address."
         }
         if !model.data.security.tor {
             return "Off: faster, but the server sees your IP address (or your VPN's) and can tie your personas together by it."
         }
-        return "Hides your IP from the server; each persona has its own circuit. Slower."
+        return "Hides your IP from the server; each persona has its own circuit. Slower. " + Self.torDelivery
     }
+
+    /// What Tor costs the people who write to you, as the first-run screen says it (`Onboarding`).
+    static let torDelivery = "Messages sent to you only show as delivered once you open PULSHADE."
 }
 
 /// What's waiting on this device to reach the relay: what it is, why it hasn't gone, and who it's for. Nothing here

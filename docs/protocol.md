@@ -470,6 +470,7 @@ Over Tor, from build 22:
 - **Reconnecting.** Coming back to the front, a refresh, an unlock or a new network: the main lane checks in at once, the
   main persona's other lanes within 10 seconds, and every other lane at its own random moment within a minute, so the
   relay doesn't see all of one phone's lanes arrive in the same second. After a wake-up push the spread is a few seconds.
+  Over a direct connection every lane comes from the one address anyway, so there they all check in at once.
 
 Over a direct connection (Fast) all lanes come from one address, so the app doesn't spread fetches, groups or wake-up
 registrations: it would buy nothing and use up the relay's allowances for that address (waiting fetches; 60 wake-up
@@ -870,6 +871,74 @@ What this costs, honestly:
   was woken and when, never who wrote or what. The relay holds your push token, tied to your mailboxes and your
   @handle's request mailbox. People who need the strongest anonymity should turn notifications off.
 
+## 10a. The name record
+
+The relay answers "which key has @handle?", so it could answer falsely. The name record makes a false answer leave
+evidence (the idea is that of key transparency logs). Code: `NameRecord.swift`, and "The name record" in `AppModel.swift`. All hashes are SHA-256; all numbers in hashes are u64,
+big-endian; hashes travel as standard base64, and a hash spelled any other way than the canonical one is refused.
+
+- **The tree.** A sparse tree 256 levels deep. A handle's place is `SHA-256("pulshade.names.key.v1|" | handle)`, and
+  its bits, most significant first, are the path from the top. A leaf is
+  `SHA-256(0x00 | place | owner | version | since)`: `owner` is
+  `SHA-256("pulshade.names.owner.v2|" | place | signing key)`, or 32 zero bytes when nobody has the name and it is
+  still held; `version` starts at 1 and goes up by one each time the owner changes, a release included; `since` is
+  the day of that change. An inner node is `SHA-256(0x01 | left | right)`; an empty place is 32 zero bytes and an
+  empty subtree is the node of two empty subtrees below it. Binding the place into `owner` means two names of one key
+  carry different hashes.
+- **Heads.** Every change to one leaf makes one head: `seq` (one more than the last; the first, of the empty tree, is
+  1), `time` (the day, never earlier than the head before), `root`, and `prev`, the hash of the head before. A
+  head's hash is `SHA-256("pulshade.names.head.v1|" | seq | time | root | prev)`, and `sig` is the record key's
+  Ed25519 signature over `"pulshade.names.signed.v1|" | hash`. The key's public half is built into the app
+  (`GET /v1/names/key` serves it for whoever builds one); a release build without it is refused.
+- **Changes.** Beside each head is the change that made it: the place, the leaf before and after (either may be
+  absent), and the sibling hashes along the path, which are the same before and after because nothing else moved.
+  Siblings that are empty subtrees are left out; `mask` (32 bytes) has a bit for each depth whose sibling is given.
+  A change is valid only if the path with the leaf before gives the previous head's root, the path with the leaf
+  after gives this head's root, and it is one of: a new leaf with `version` 1 and an owner; a leaf whose owner
+  changes (to another key, or to nobody) with `version` one higher; or the removal of a leaf that is nobody's. A new
+  or changed leaf's `since` is the head's `time`.
+- **Proofs.** `GET /v1/dir/{handle}` carries `proof` whether or not the handle is listed: the newest head, the leaf
+  at the handle's place if there is one, and the path (`mask`, `siblings`). The app recomputes the root. No leaf
+  means the handle is not in the record.
+- **Following the chain.** The app keeps the newest 1,024 heads it has checked. A newer head is accepted only after
+  fetching every head in between with its change (`GET /v1/names/heads?page=k`, 256 to a page, the same pages for
+  everyone, each on a connection used once) and checking each signature, link, date and change. The relay keeps
+  every page, so there is no distance too far to follow: a device more than four pages behind catches up in the
+  background, a page at a time, keeping what it has checked. Every change passed is compared with the device's own
+  names; one that took a name from this account is shown to the person even if a later change gave it back. If
+  pages can't be fetched the answer is unchecked, never passed, and repeated failures raise a warning. So is an
+  answer against an older head than the app has.
+- **Comparing with friends.** Each identity fetches `GET /v1/names/head` about once a day, at its own time and on
+  its own one-off connection, and sends that head's number, hash and signature to a friend on the next delivery
+  receipt. The receiving phone checks the signature and compares with the heads it keeps, asking the relay nothing:
+  the same number with another hash is two signed heads for one place in the chain, kept as proof; a head ahead of
+  its own waits and is compared when this phone's record gets there. A daily fetch that keeps failing while lookups
+  go on working raises a warning.
+- **Witnesses.** The heads are also the leaves, in order, of an RFC 6962 hash tree (leaf `SHA-256(0x00 | head hash)`,
+  node `SHA-256(0x01 | left | right)`), so the first `n` heads have one top hash. The relay signs a checkpoint
+  (origin, `n`, top hash) as a C2SP signed note and sends it to each configured witness with a consistency proof from
+  the size that witness signed last (`POST <witness>/add-checkpoint`, c2sp.org/tlog-witness). A witness signs only a
+  list that extends the one it signed before, so two versions of the record can't both be signed. The relay asks
+  again at least twice a day so the signatures stay recent. `GET /v1/names/witnessed` gives the newest signed size,
+  its top hash, the witnesses' signature lines (Ed25519 `cosignature/v1`) and the path showing that head number
+  `size` ends the list. An app built with witness keys and a quorum fetches this daily and checks that enough
+  witnesses signed within the last three days, and that its own head of that number is the one in the list; a
+  mismatch, or four days without a valid answer that has caught up with what the app held when it last asked, raises
+  a warning. A witness is sent a number and a hash, nothing about names or who asks; the app never contacts one.
+  No witnesses are configured yet, and an app built without their keys asks for none.
+- **Releases.** A name let go is still shown as its owner's in the record until a random time up to two days later
+  (each name its own time; a restart draws them again), so the names of one burn don't change on adjacent heads. A
+  lookup in that window answers "not listed" with a proof that still shows the owner; the app treats that as
+  unchecked, not as a fault. A leaf that is nobody's and no longer held is removed at the next change.
+- **What it does not do.** It detects, it doesn't prevent. Without witnesses, a relay that can single out a device
+  (on Fast, by IP address) can serve it a separate, internally consistent chain; that is found only when a friend's
+  head is compared, and a device with no friends on Pulshade has only the chain check. The pages of changes are
+  public and kept for good: a place is an unsalted hash of a handle, so anyone who guesses a handle can see when it
+  changed owner, and new claims are recorded at once, in order. Short links and public group names are checked by
+  keys carried in the link itself, not by the record. Dismissing a warning about a record that parted from this
+  device's starts again from the record as the relay shows it then; dismissing one about a missing proof or silent
+  witnesses keeps the checked heads.
+
 ## 11. Tor and Fast
 
 *Code: `Tor.swift`, `Bridges.swift`, `Relay.swift`.*
@@ -920,8 +989,9 @@ storage key (kept in its memory, not on its disk: see below), or public because 
 | Typing and "online" signals | From build 22 they wait like any envelope (they no longer say they're short-lived, which marked them out); a newer one from the same device replaces the older (the collapse tag below). From older apps: memory only | Until collected, or 30 days; the receiving app ignores typing that reached the relay more than 20 seconds before |
 | Big files, chat videos, story videos | Disk, sealed twice, in pieces. From build 22 padded with random bytes to a size step (quarters up to 1 MiB, from 8 KiB; whole MiB above), so the relay sees the step, not the size. With each file, its **reader list**: a hash of each reader token and how many uses it has left, and when each use is spent. From build 22 the list has a fixed shape (at least four entries, all with the same number of uses; the sender spends the uses nobody else will, at random moments within six hours, each on its own connection), so it no longer says how many people or devices a file went to | Erased when collected (every use spent) or deleted, **30 days at most**, 7 in groups (an unfinished upload: 1 hour; one announced that sends no piece: 2 minutes, and unsent uploads together may hold at most a quarter of the store). When the store is full, finished files older than a week make way, oldest first, only for room really taken (not for uploads announced and not sent), no more than a quarter of the store an hour. Someone who keeps the store full of fresh files can still crowd out new ones; nothing younger than a week ever goes |
 | Sealed backups and spare keys | Disk, in the backup store | Until switched off or Burn; **180 days** after the last save. Spares: also erased when used |
-| Wake-up registrations (Apple push tokens) | Memory, and a sealed file | While the setting is on; dropped after 7 days without renewal. Each mailbox keeps the tokens of the phones that read it (up to 64; a group's mailbox one per member), each with only what the push needs and when it runs out, to the hour. Whoever has the server's memory, or the file and the storage key, can see which mailboxes share a token and which tokens read one group |
+| Wake-up registrations (Apple push tokens) | Memory, and a sealed file | While the setting is on; dropped after 30 days without renewal (as long as mail waits). A mailbox moved to takes on the registrations of the one moved from. Each mailbox keeps the tokens of the phones that read it (up to 64; a group's mailbox one per member), each with only what the push needs and when it runs out, to the hour. Whoever has the server's memory, or the file and the storage key, can see which mailboxes share a token and which tokens read one group |
 | Mailboxes collected from (so new mailboxes can be kept to a small share) | Memory, and a sealed file | A mailbox id with roughly how much has been collected from it (a power of two), the day it was first collected from for its first week only, and the week it was last used. Forgotten after 12 weeks without a fetch or collection |
+| The name record: for each handle listed or held, a hash of the handle, a hash of its owner's key and the handle together, a count of owner changes and the day of the last; every head ever made, with the one change that made it; the key that signs heads | Disk (sealed) | A leaf goes at the next change to the record once its handle is neither listed nor held; the heads and changes are kept for good and are public; heads carry only the day they were made |
 | Public @handles and profiles, announcements | Disk | Public by choice. A let-go handle is held for its owner 90 days, then free (a 30-day cool-off if the owner gives up the hold early) |
 | Rate-limit counters, and who left mail on probation | Memory | An hour (a day for daily limits); probation tags 12 to 24 hours. A keyed hash of the address, never the address itself: pseudonymised, and reversible (by trying every address) by whoever holds the server's memory while its key lives |
 | Mailboxes closed by a Burn | Memory | 30 days (as long as mail can wait) |
