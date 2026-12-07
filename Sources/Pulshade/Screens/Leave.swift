@@ -277,6 +277,7 @@ private struct LeaveModeSlider: View {
         }
         .frame(height: 52)
         .frame(maxWidth: 360)
+        .keepsSidewaysDrags("burn.mode")
         .sensoryFeedback(.selection, trigger: mode)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Action")
@@ -353,6 +354,7 @@ private struct HoldRing: View {
         }
         .frame(width: 230, height: 230)
         .contentShape(.circle)
+        .keepsSidewaysDrags("burn.ring")
         .onLongPressGesture(minimumDuration: .infinity, maximumDistance: 60, perform: {}) { pressing in
             pressing ? start() : stop()
         }

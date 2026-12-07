@@ -69,16 +69,116 @@ struct MainView: View {
     var progress: CGFloat?
     /// The screen's width, which a full slide covers.
     var width: CGFloat = 390
-    /// A drag has taken hold and is moving the camera.
+    /// A sideways swipe has taken hold and is moving the camera, or the tab beside this one.
     var dragging = false
+    /// When a sideways swipe last let go: a tap that comes with it isn't one.
+    @ObservationIgnored var swipeEnded = Date.distantPast
+    /// The camera's page is built and waiting off screen, so the first swipe has nothing to wait for.
+    var mounted = false
+    /// The chat list has sideways drags to itself for now: chats are being picked, or one is swiped open.
+    @ObservationIgnored var listBusy = false
+    /// The chat being looked at by holding its row, over everything else on the main screen.
+    var peek: ChatPeekRequest?
+    /// Whether a chat's row is under a point on screen. Set by the chat list.
+    @ObservationIgnored var rowUnder: (CGPoint) -> Bool = { _ in false }
 
-    func settle(open: Bool) {
+    /// Lets go: the camera carries on at the finger's speed (in screen widths a second) and eases into place.
+    func settle(open: Bool, speed: CGFloat = 0) {
         dragging = false
-        withAnimation(.spring(duration: 0.35, bounce: 0.05)) {
-            progress = open ? 1 : 0
+        swipeEnded = Date()
+        let from = progress ?? 0
+        let target: CGFloat = open ? 1 : 0
+        let left = target - from
+        // The spring wants its starting speed as a share of the way left to go.
+        let push = abs(left) > 0.02 ? min(max(speed / left, 0), 14) : 0
+        withAnimation(.interpolatingSpring(duration: 0.36, bounce: 0, initialVelocity: push)) {
+            progress = target
         } completion: { [self] in
             if !open, !dragging, progress == 0 { progress = nil }
         }
+    }
+}
+
+/// The chats give way a little as the camera comes across them. A modifier of its own, so only this is worked out
+/// again on each frame of a swipe, not the whole main screen.
+private struct CameraShift: ViewModifier {
+    var slide: CameraSlide
+    func body(content: Content) -> some View {
+        content.offset(x: (slide.progress ?? 0) * slide.width * 0.3)
+    }
+}
+
+/// The story camera's page, kept just off the left edge once the chats have settled, so a swipe only has to move it.
+/// The camera itself is off until the page starts to show.
+private struct CameraPage: View {
+    var slide: CameraSlide
+    var screenHeight: CGFloat
+    /// Where a swipe to put it away took hold, so the page moves from under the finger without a jump.
+    @State private var anchor: CGFloat?
+
+    var body: some View {
+        if slide.mounted || slide.progress != nil {
+            let progress = slide.progress ?? 0
+            SlidCamera(live: slide.progress != nil, slide: slide).equatable()
+                .offset(x: -(1 - progress) * slide.width)
+                // Swipe left on the picture to put the camera away, following the finger like opening it.
+                // The bottom controls (looks, shutter) keep their own touches.
+                .simultaneousGesture(DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                    .onChanged { drag in
+                        let dx = drag.translation.width, dy = drag.translation.height
+                        if anchor == nil {
+                            guard slide.progress == 1, dx < 0, abs(dx) > abs(dy) * 1.3,
+                                  drag.startLocation.y < screenHeight - 230 else { return }
+                            anchor = dx
+                            slide.dragging = true
+                        }
+                        slide.progress = min(max(1 + (dx - (anchor ?? dx)) / slide.width, 0), 1)
+                    }
+                    .onEnded { drag in
+                        guard let start = anchor else { return }
+                        anchor = nil
+                        let speed = drag.velocity.width / slide.width
+                        let at = min(max(1 + (drag.translation.width - start) / slide.width, 0), 1)
+                        let shut = at + speed * 0.18 < 0.5
+                        if shut { Haptics.tick() }
+                        slide.settle(open: !shut, speed: speed)
+                    })
+                .opacity(slide.progress == nil ? 0 : 1)
+                .allowsHitTesting(slide.progress != nil)
+                .accessibilityHidden(progress < 1)
+        }
+    }
+}
+
+/// The look at a chat that holding its row brings up, over the tabs and the tab bar. It goes away with anything that
+/// takes the screen: the lock, the cover, leaving the app, or the chat being deleted.
+private struct ChatPeekLayer: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    var slide: CameraSlide
+
+    var body: some View {
+        ZStack {
+            if let request = slide.peek, model.phase == .unlocked, !model.covered, model.conversation(request.id) != nil {
+                ChatPeek(request: request, close: { slide.peek = nil })
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { slide.peek = nil } }
+        .onChange(of: model.covered) { slide.peek = nil }
+        .onChange(of: model.phase) { slide.peek = nil }
+        .onChange(of: model.activePersona) { slide.peek = nil }
+    }
+}
+
+/// The camera, drawn again only when it turns on or off, not on every frame of the slide.
+private struct SlidCamera: View, Equatable {
+    var live: Bool
+    var slide: CameraSlide
+
+    static func == (a: SlidCamera, b: SlidCamera) -> Bool { a.live == b.live }
+
+    var body: some View {
+        StoryCamera(close: { slide.settle(open: false) }, live: live)
     }
 }
 
@@ -90,6 +190,8 @@ private struct PhoneMainView: View {
     @State private var selection: Conversation.ID?
     @State private var switchingPersona = false
     @State private var screenHeight: CGFloat = 800
+    /// The tabs in the order the tab bar shows them, which is the order a sideways swipe moves through.
+    private static let tabs: [Section] = [.chats, .contacts, .burn, .settings]
 
     var body: some View {
         TabView(selection: $section) {
@@ -119,31 +221,20 @@ private struct PhoneMainView: View {
             }
         }
         .tint(model.theme.accent)
-        // The chats give way a little as the camera comes across them.
-        .offset(x: (slide.progress ?? 0) * slide.width * 0.3)
-        .overlay {
-            if let progress = slide.progress {
-                StoryCamera(close: { slide.settle(open: false) })
-                    .offset(x: -(1 - progress) * slide.width)
-                    // Swipe left on the picture to put the camera away, following the finger like opening it.
-                    // The bottom controls (looks, shutter) keep their own touches.
-                    .simultaneousGesture(DragGesture(minimumDistance: 20, coordinateSpace: .global)
-                        .onChanged { drag in
-                            let dx = drag.translation.width, dy = drag.translation.height
-                            if !slide.dragging {
-                                guard dx < -24, abs(dx) > abs(dy) * 2, drag.startLocation.y < screenHeight - 230 else { return }
-                                slide.dragging = true
-                            }
-                            slide.progress = min(max(1 + dx / slide.width, 0), 1)
-                        }
-                        .onEnded { drag in
-                            guard slide.dragging else { return }
-                            let shut = drag.translation.width < -slide.width * 0.33 || drag.predictedEndTranslation.width < -slide.width * 0.6
-                            if shut { Haptics.tick() }
-                            slide.settle(open: !shut)
-                        })
-                    .accessibilityHidden(progress < 1)
-            }
+        .modifier(CameraShift(slide: slide))
+        .overlay { CameraPage(slide: slide, screenHeight: screenHeight) }
+        // Sideways swipes: the camera from the chats, and the tab beside this one from anywhere else.
+        .background(SideSwipe(slide: slide, selected: Self.tabs.firstIndex(of: section) ?? 0,
+                              select: { index in
+                                  guard Self.tabs.indices.contains(index), section != Self.tabs[index] else { return }
+                                  section = Self.tabs[index]
+                              },
+                              allowed: { selection == nil && !slide.listBusy && slide.peek == nil }))
+        .overlay { ChatPeekLayer(slide: slide) }
+        .task {
+            // Once the chats have had a moment to settle, the camera's page is built ahead of the first swipe.
+            try? await Task.sleep(for: .seconds(1))
+            slide.mounted = true
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { slide.width = max($0, 1) }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }
@@ -413,6 +504,11 @@ private struct ChatList: View {
     @GestureState private var swipingRow = false
     /// Several chats waiting for "Delete" to be confirmed.
     @State private var confirmDeleteMany: [Conversation.ID] = []
+    /// Where the list's top left corner is on screen. Kept out of view state, like `stripBox`.
+    @State private var listOrigin = PointBox()
+    /// How far the list is pulled down past its top, and whether a pull is checking for new messages now.
+    @State private var pullState = PullState()
+    @State private var refreshing = false
     #if os(iOS)
     @Environment(CameraSlide.self) private var slide
     #endif
@@ -459,6 +555,15 @@ private struct ChatList: View {
                     HStack(spacing: 4) {
                         Text("Chats").font(.system(size: 20, weight: .bold)).foregroundStyle(Ink.text)
                         Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Ink.faint)
+                    }
+                    // Checking for new messages: beside the heading, so the list stays where it is.
+                    .overlay(alignment: .trailing) {
+                        if refreshing {
+                            ProgressView().controlSize(.small).tint(Ink.dim)
+                                .offset(x: 26)
+                                .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                                .accessibilityLabel("Checking for new messages")
+                        }
                     }
                     .contentShape(Rectangle())
                 }
@@ -517,29 +622,23 @@ private struct ChatList: View {
             .scrollIndicators(.never)
             .scrollDismissesKeyboard(.immediately)
             .scrollTargetBehavior(StoriesSnap(height: storiesHeight))
-            // Pull down to check for new messages now.
-            .refreshable { await model.refresh() }
+            // Pull down to check for new messages now. Done here rather than with iOS's own pull to refresh, which
+            // holds the whole list a spinner's height lower while it works: the chats sat away from where they were
+            // drawn, and a tap opened the chat above or below. Here nothing moves: the ring shows in the gap the pull
+            // opens, and the spinner sits beside the heading.
+            .onScrollGeometryChange(for: CGFloat.self) { max(0, -($0.contentOffset.y + $0.contentInsets.top)).rounded() } action: { old, new in
+                if pullState.held, !refreshing, (old < PullState.enough) != (new < PullState.enough) { Haptics.tick() }
+                pullState.distance = new
+            }
+            .onScrollPhaseChange { old, new in
+                pullState.held = new == .interacting
+                if old == .interacting, new != .interacting, pullState.distance >= PullState.enough { refresh() }
+            }
+            .overlay(alignment: .top) { PullRing(state: pullState, hidden: refreshing) }
             .coordinateSpace(.named("chatlist"))
             #if os(iOS)
-            // Swipe right on the chats, as "back" from the first page, and the story camera opens, as on Instagram.
-            // A swipe that starts on the story strip scrolls the strip instead.
-            // It follows the finger: let go past a third of the way (or with a flick) and it comes all the way in.
-            .simultaneousGesture(DragGesture(minimumDistance: 20, coordinateSpace: .named("chatlist"))
-                .onChanged { drag in
-                    let dx = drag.translation.width, dy = drag.translation.height
-                    if !slide.dragging {
-                        guard slide.progress == nil, dx > 24, abs(dx) > abs(dy) * 2,
-                              !stripBox.rect.contains(drag.startLocation) else { return }
-                        slide.dragging = true
-                    }
-                    slide.progress = min(max(dx / slide.width, 0), 1)
-                }
-                .onEnded { drag in
-                    guard slide.dragging else { return }
-                    let open = drag.translation.width > slide.width * 0.33 || drag.predictedEndTranslation.width > slide.width * 0.6
-                    if open { Haptics.tick() }
-                    slide.settle(open: open)
-                })
+            // Where the list is on screen, for the sideways swipe to tell a chat's row from the space around them.
+            .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { listOrigin.point = $0 }
             #endif
         }
         .overlay(alignment: .bottom) {
@@ -559,6 +658,16 @@ private struct ChatList: View {
                 withAnimation(.snappy(duration: 0.3)) { swipe = nil }
             }
         }
+        #if os(iOS)
+        // While chats are picked or one is swiped open, sideways drags are the list's own.
+        .onChange(of: picking || swipe != nil || opened != nil || paint != nil, initial: true) { _, busy in slide.listBusy = busy }
+        .onAppear {
+            slide.rowUnder = { [rowFrames, listOrigin] point in
+                let local = CGPoint(x: point.x - listOrigin.point.x, y: point.y - listOrigin.point.y)
+                return local.y >= 0 && rowFrames.frames.values.contains { $0.contains(local) }
+            }
+        }
+        #endif
         .onChange(of: filter) { picked = []; opened = nil }
         .onChange(of: searching) { picked = []; opened = nil }
         .onChange(of: model.archivedConversations.isEmpty) { _, empty in
@@ -694,7 +803,8 @@ private struct ChatList: View {
             if dx < 0 { swipeButtons(c, dx: dx) }
             Button { tap(c) } label: {
                 ChatRow(conversation: c, selected: !picking && selection == c.id, openStory: { viewingStory = $0 },
-                        picked: picking ? picked.contains(c.id) : nil, hold: hold(for: c), menu: AnyView(rowMenu(c)))
+                        picked: picking ? picked.contains(c.id) : nil, hold: hold(for: c), menu: AnyView(rowMenu(c)),
+                        peek: picking ? nil : peek(for: c))
                     .background(dx < 0 ? Ink.base : .clear)
             }
             .buttonStyle(.plain)
@@ -719,11 +829,43 @@ private struct ChatList: View {
         Button("Delete…", role: .destructive) { confirmDelete = c }
     }
 
+    /// Holding a chat shows its last messages and these actions (`ChatPeek`), without opening it.
+    private func peek(for c: Conversation) -> (() -> Void)? {
+        #if os(iOS)
+        return {
+            guard swipe == nil, opened == nil, !slide.dragging, slide.peek == nil else { return }
+            Haptics.tick()
+            searchFocused = false
+            let id = c.id
+            slide.peek = ChatPeekRequest(id: id, actions: [
+                .init(title: c.pinned ? "Unpin" : "Pin", symbol: c.pinned ? "pin.slash" : "pin") { model.togglePin(id) },
+                .init(title: c.muted ? "Unmute" : "Mute", symbol: c.muted ? "bell" : "bell.slash") { model.toggleMute(id) },
+                .init(title: c.archived ? "Unarchive" : "Archive", symbol: c.archived ? "tray.and.arrow.up" : "archivebox") {
+                    withAnimation(.snappy(duration: 0.3)) { model.setArchived([id], !c.archived) }
+                },
+                .init(title: "Select", symbol: "checkmark.circle") { picked = [id]; opened = nil },
+                .init(title: "Delete…", symbol: "trash", destructive: true) { confirmDelete = model.conversation(id) },
+            ], open: {
+                guard model.conversation(id) != nil else { return }
+                selection = id
+                model.markRead(id)
+            })
+        }
+        #else
+        return nil
+        #endif
+    }
+
     // MARK: Picking chats
 
     private func tap(_ c: Conversation) {
         // The end of a swipe, not a tap.
         if swipe != nil || Date().timeIntervalSince(swipeEnded) < 0.35 { return }
+        #if os(iOS)
+        if slide.dragging || Date().timeIntervalSince(slide.swipeEnded) < 0.35 { return }
+        // The finger lifting after a hold that opened the preview.
+        if slide.peek != nil { return }
+        #endif
         if opened != nil {
             withAnimation(.snappy(duration: 0.3)) { opened = nil }
             return
@@ -734,6 +876,18 @@ private struct ChatList: View {
         }
         selection = c.id
         model.markRead(c.id)
+    }
+
+    /// Checks for new messages now. The spinner stays long enough to be seen.
+    private func refresh() {
+        guard !refreshing else { return }
+        withAnimation(.snappy(duration: 0.2)) { refreshing = true }
+        Task {
+            async let shown: Void? = try? Task.sleep(for: .milliseconds(600))
+            await model.refresh()
+            _ = await shown
+            withAnimation(.snappy(duration: 0.2)) { refreshing = false }
+        }
     }
 
     private func toggle(_ c: Conversation) {
@@ -870,13 +1024,14 @@ private struct ChatList: View {
     }
 
     #if os(iOS)
-    /// Left only: right is the story camera's. A short swipe leaves Delete and Archive showing; a long one archives.
+    /// Left only: right is the story camera's (`SideSwipe`). A short swipe leaves Delete and Archive showing; a long one archives.
     private func swipeGesture(_ c: Conversation) -> some Gesture {
         DragGesture(minimumDistance: 14)
             .updating($swipingRow) { _, held, _ in held = true }
             .onChanged { value in
                 let base: CGFloat = opened == c.id ? -Self.revealWidth : 0
                 if swipe?.id != c.id {
+                    guard !slide.dragging, slide.progress == nil else { return }
                     guard abs(value.translation.width) > abs(value.translation.height) * 1.4,
                           value.translation.width < 0 || opened == c.id else { return }
                     if opened != c.id { opened = nil }
@@ -1094,6 +1249,8 @@ struct ChatRow: View {
     var hold: PickHold? = nil
     /// The long-press menu, kept off the picture, where holding picks instead.
     var menu: AnyView? = nil
+    /// On the phone, holding the row shows the chat's last messages with its actions instead of the menu.
+    var peek: (() -> Void)? = nil
     @State private var hover = false
     /// Rows are roomy, like Telegram's and WhatsApp's.
     private var avatarSize: CGFloat { 56 }
@@ -1231,7 +1388,7 @@ struct ChatRow: View {
                 }
             }
             .contentShape(Rectangle())
-            .modifier(PhoneRowMenu(menu: menu, conversation: c))
+            .modifier(PhoneRowMenu(menu: menu, peek: peek, conversation: c))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 11)
@@ -1263,18 +1420,16 @@ struct PickHold {
     var tapped: () -> Void
 }
 
-/// The phone's long-press menu on a chat, shown over a full copy of the row.
+/// Holding a chat: on the phone its last messages show with its actions (`ChatPeek`); elsewhere the system menu opens.
 private struct PhoneRowMenu: ViewModifier {
-    @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
     var menu: AnyView?
+    var peek: (() -> Void)?
     var conversation: Conversation
     func body(content: Content) -> some View {
-        if let menu {
-            content.contextMenu { menu } preview: {
-                ChatRow(conversation: conversation, selected: false).frame(width: 360).background(Ink.base)
-                    .environment(model).environment(\.theme, theme)
-            }
+        if let peek {
+            content.simultaneousGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in peek() })
+        } else if let menu {
+            content.contextMenu { menu }
         } else {
             content
         }
@@ -1367,9 +1522,52 @@ private struct PersonaSwitcher: View {
     }
 }
 
+/// How far the chat list is pulled down past its top. Read only by the ring, so a pull redraws the ring and not the list.
+@Observable private final class PullState {
+    /// Pulled this far, letting go checks for new messages.
+    static let enough: CGFloat = 76
+    var distance: CGFloat = 0
+    /// A finger is on the list.
+    @ObservationIgnored var held = false
+}
+
+/// The ring that fills in the gap as the chat list is pulled down, and closes when it's far enough to let go.
+private struct PullRing: View {
+    @Environment(\.theme) private var theme
+    var state: PullState
+    var hidden: Bool
+
+    var body: some View {
+        let pull = state.distance
+        if pull > 6, !hidden {
+            let share = min(pull / PullState.enough, 1)
+            ZStack {
+                Circle().stroke(Ink.line, lineWidth: 2.5)
+                Circle().trim(from: 0, to: share)
+                    .stroke(share >= 1 ? theme.accent : Ink.dim, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                Image(systemName: "arrow.down").font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(share >= 1 ? theme.accent : Ink.dim)
+                    .rotationEffect(.degrees(share >= 1 ? 180 : 0))
+                    .animation(.snappy(duration: 0.2), value: share >= 1)
+            }
+            .frame(width: 24, height: 24)
+            .opacity(min(pull / 30, 1))
+            .offset(y: max(pull / 2 - 12, 2))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 /// A rectangle that can change without redrawing anything that holds it.
 private final class FrameBox {
     var rect = CGRect.null
+}
+
+/// A point that can change without redrawing anything that holds it.
+private final class PointBox {
+    var point = CGPoint.zero
 }
 
 

@@ -1435,6 +1435,8 @@ struct StoryCamera: View {
     @Environment(\.theme) private var theme
     /// Set when the camera wasn't presented but slid in beside the chats: closing it is the owner's to do.
     var close: (() -> Void)?
+    /// False while the camera waits off screen beside the chats: it is set up, but off (no green dot) until it shows.
+    var live = true
     private func leave() { if let close { close() } else { dismiss() } }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var camera = Camera()
@@ -1589,16 +1591,23 @@ struct StoryCamera: View {
             .padding(.vertical, 18)
             .padding(.horizontal, 16)
         }
-        .preferredColorScheme(.dark)
-        .task {
-            ready = await camera.start()
-            if ready == true { await camera.allowSound() }
+        // Only while it shows: waiting off screen it must not turn the rest of the app dark.
+        .preferredColorScheme(live ? .dark : nil)
+        .task(id: live) {
+            if live {
+                ready = await camera.start()
+                if ready == true { await camera.allowSound() }
+            } else {
+                camera.stop()
+                // Set up for next time, so sliding it in only has to turn it on.
+                await camera.prepare()
+            }
         }
         .onDisappear { camera.stop() }
         // Nothing to look at behind the editor or the cropper: the camera (and the microphone, and the green and orange
         // dots) are off while they're open, and come back when they close.
         .onChange(of: cover == nil && pending == nil && cropped == nil) { _, free in
-            if free { Task { ready = await camera.start() } } else { camera.stop() }
+            if free, live { Task { ready = await camera.start() } } else { camera.stop() }
         }
         .onChange(of: shutterDown) { _, down in
             guard !down else { return }

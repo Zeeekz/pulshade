@@ -31,6 +31,9 @@ final class Camera: NSObject {
     /// Whether the screen showing the camera still wants it. A `stop()` that comes while `start()` is still waiting
     /// (for permission, or a stop before it) has nothing running to stop yet: `start()` checks this after each wait.
     @ObservationIgnored private var wanted = false
+    /// Set up ahead by `prepare()` and not started since, and whether the microphone was part of that.
+    @ObservationIgnored private var prepared = false
+    @ObservationIgnored private var preparedWithMic = false
     @ObservationIgnored nonisolated(unsafe) private var interruption: NSObjectProtocol?
     @ObservationIgnored private var taken: ((PlatformImage?) -> Void)?
     @ObservationIgnored private var recorded: ((MemoryClip?, ZoomTrack) -> Void)?
@@ -97,7 +100,10 @@ final class Camera: NSObject {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in queue.async { done.resume() } }
         guard wanted else { return false }
         mixWithOtherAudio()
-        guard !running, configure() else { return running }
+        // Already set up by `prepare()`, unless the microphone has been allowed since.
+        let ready = prepared && preparedWithMic == micAllowed
+        prepared = false
+        guard !running, ready || configure() else { return running }
         running = true
         // Waits for the session to be running: setting it up again while it's still starting throws, and
         // that took the whole app down.
@@ -108,6 +114,18 @@ final class Camera: NSObject {
         // Closed while it was starting: stopped now it can be.
         if !wanted { stop(); return false }
         return true
+    }
+
+    /// Sets the camera up without turning it on, so `start()` has less to do when it's shown. Only once Pulshade has
+    /// been allowed the camera: this never asks. Nothing is captured and no indicator shows until `start()`.
+    func prepare() async {
+        guard !running, !wanted, !prepared, AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+        // A stop still under way finishes first.
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in queue.async { done.resume() } }
+        guard !running, !wanted, !prepared else { return }
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized { micAllowed = true }
+        prepared = configure()
+        preparedWithMic = micAllowed
     }
 
     /// Whether the camera can't be used because Pulshade was refused it (as opposed to there being none).
