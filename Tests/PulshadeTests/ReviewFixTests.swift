@@ -38,6 +38,106 @@ import PulshadeShared
         #expect(!LinkPreviews.resolvesToPublicAddresses("::1"))
         #expect(!LinkPreviews.resolvesToPublicAddresses("fe80::1"))
         #expect(!LinkPreviews.resolvesToPublicAddresses("this-name-does-not-exist.invalid"))
+        // Addresses that only look public: multicast, reserved space, and an IPv4 address carried inside an IPv6 one.
+        for local in ["224.0.0.1", "255.255.255.255", "198.18.0.1", "192.0.0.8", "ff02::1", "64:ff9b::c0a8:101", "2002:c0a8:101::1",
+                      "64:ff9b::7f00:1", "::ffff:10.0.0.1", "::10.0.0.1", "::5db8:d822", "64:ff9b:1::c0a8:101", "fec0::1", "fd00::1",
+                      "fe80::1", "100::1", "4000::1"] {
+            #expect(Invite.isLocal(local), "\(local)")
+        }
+        for open in ["93.184.216.34", "2606:4700::1111", "2a00:1450:4009::200e", "64:ff9b::5db8:d822", "2002:5db8:d822::1", "192.0.2.1",
+                     "198.20.0.1", "::ffff:93.184.216.34"] {
+            #expect(!Invite.isLocal(open), "\(open)")
+        }
+        // Only https, to a name, with nobody's login in it.
+        let fetchable = { (text: String) in LinkPreviews.fetchable(URL(string: text)!) }
+        #expect(fetchable("https://example.com/a?b=c"))
+        #expect(!fetchable("http://example.com/"))
+        #expect(!fetchable("https://user:secret@example.com/"))
+        #expect(!fetchable("https://192.168.1.1/"))
+        #expect(!fetchable("https://printer.local/"))
+        #expect(!fetchable("https://abcdefghijklmnop.onion/"))
+        // A bare number has no name to check the site's certificate against.
+        #expect(!fetchable("https://93.184.216.34/"))
+        #expect(!fetchable("https://[2606:4700::1111]/"))
+        // No preview goes around a proxy the system has set.
+        #expect(!LinkPreviews.proxied([:]))
+        #expect(!LinkPreviews.proxied(["HTTPEnable": 0, "HTTPProxy": "10.0.0.2", "ExceptionsList": ["*.local"]]))
+        #expect(LinkPreviews.proxied(["HTTPEnable": 1, "HTTPProxy": "10.0.0.2", "HTTPPort": 8080]))
+        #expect(LinkPreviews.proxied(["HTTPSEnable": 1, "HTTPSProxy": "proxy.example"]))
+        #expect(LinkPreviews.proxied(["SOCKSEnable": 1, "SOCKSProxy": "127.0.0.1"]))
+        #expect(LinkPreviews.proxied(["ProxyAutoConfigEnable": 1, "ProxyAutoConfigURLString": "https://example.com/proxy.pac"]))
+    }
+
+    /// A preview's request goes to the address that was checked, so what is read back is parsed here, not by the
+    /// system: the request line can't be bent, and an answer is taken only whole, well-formed and within its limit.
+    @Test func aPinnedRequestIsWrittenAndReadStrictly() throws {
+        let request = try #require(PinnedFetch.request(for: URL(string: "https://Example.com/a%20b?q=1#top")!))
+        let text = String(decoding: request, as: UTF8.self)
+        #expect(text.hasPrefix("GET /a%20b?q=1 HTTP/1.1\r\nHost: example.com\r\n") || text.hasPrefix("GET /a%20b?q=1 HTTP/1.1\r\nHost: Example.com\r\n"))
+        #expect(text.hasSuffix("Connection: close\r\n\r\n") && text.contains("Accept-Encoding: identity\r\n"))
+        #expect(!text.contains("#top"))
+        #expect(String(decoding: try #require(PinnedFetch.request(for: URL(string: "https://example.com")!)), as: UTF8.self).hasPrefix("GET / HTTP/1.1\r\n"))
+
+        func read(_ text: String, atEnd: Bool = true, limit: Int = 1_000) -> PinnedFetch.Progress {
+            PinnedFetch.read(Data(text.utf8), atEnd: atEnd, limit: limit)
+        }
+        func body(_ progress: PinnedFetch.Progress) -> String? {
+            if case .done(let reply) = progress { return String(decoding: reply.body, as: UTF8.self) }
+            return nil
+        }
+        // A stated length: whole, no more, and never past the limit.
+        #expect(body(read("HTTP/1.1 200 OK\r\nContent-Type: Text/HTML; charset=utf-8\r\nContent-Length: 5\r\n\r\nhelloEXTRA")) == "hello")
+        #expect(read("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel", atEnd: false) == .more)
+        #expect(read("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhel") == .bad, "cut short")
+        #expect(read("HTTP/1.1 200 OK\r\nContent-Length: 2000\r\n\r\n", atEnd: false) == .bad, "over the limit")
+        #expect(read("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!") == .bad)
+        #expect(read("HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n") == .bad)
+        // No length: the end of the connection is the end.
+        #expect(read("HTTP/1.0 200 OK\r\n\r\nhello", atEnd: false) == .more)
+        #expect(body(read("HTTP/1.0 200 OK\r\n\r\nhello")) == "hello")
+        #expect(read("HTTP/1.1 200 OK\r\n\r\n" + String(repeating: "x", count: 1_001), atEnd: false) == .bad)
+        // In pieces.
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nhel\r\n2;x=y\r\nlo\r\n0\r\n\r\n"
+        #expect(body(read(chunked, atEnd: false)) == "hello")
+        #expect(read(String(chunked.dropLast(7)), atEnd: false) == .more)
+        #expect(read(String(chunked.dropLast(7))) == .bad)
+        #expect(read("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n") == .bad)
+        #expect(read("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n") == .bad)
+        #expect(read("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nhelXX", atEnd: false) == .bad)
+        #expect(read("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7d0\r\n", atEnd: false) == .bad, "a piece over the limit")
+        // A byte at a time comes to the same answer, and nothing is taken after it.
+        for whole in [chunked, "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", "HTTP/1.0 200 OK\r\n\r\nhello"] {
+            var reader = PinnedFetch.Reader(limit: 1_000)
+            var last = PinnedFetch.Progress.more
+            let bytes = Array(whole.utf8)
+            for (n, byte) in bytes.enumerated() where last == .more { last = reader.add(Data([byte]), atEnd: n == bytes.count - 1) }
+            #expect(body(last) == "hello", "\(whole.prefix(30))")
+            #expect(reader.add(Data("more".utf8), atEnd: true) == .bad)
+        }
+        // A page may be cut at the limit; its top is all a preview reads.
+        func cut(_ text: String, atEnd: Bool = false) -> String? { body(PinnedFetch.read(Data(text.utf8), atEnd: atEnd, limit: 4, cut: true)) }
+        #expect(cut("HTTP/1.1 200 OK\r\nContent-Length: 2000\r\n\r\nhello") == "hell")
+        #expect(PinnedFetch.read(Data("HTTP/1.1 200 OK\r\nContent-Length: 2000\r\n\r\nhel".utf8), atEnd: false, limit: 4, cut: true) == .more)
+        #expect(cut("HTTP/1.1 200 OK\r\n\r\nhello") == "hell")
+        #expect(cut("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nhel\r\n7d0\r\nlo") == "hell")
+        #expect(cut("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok") == "ok")
+        // Packed answers aren't asked for and aren't read; anything that isn't an answer is refused.
+        #expect(read("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 1\r\n\r\nx") == .bad)
+        #expect(read("SSH-2.0-OpenSSH_9.6\r\n\r\n") == .bad)
+        #expect(read("HTTP/1.1 200 OK\r\nno colon here\r\n\r\n") == .bad)
+        #expect(read(String(repeating: "x", count: PinnedFetch.headLimit + 1), atEnd: false) == .bad)
+        // An interim answer is stepped over; a redirect says where.
+        #expect(body(read("HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")) == "ok")
+        guard case .done(let moved) = read("HTTP/1.1 301 Moved\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n") else {
+            Issue.record("a redirect is an answer")
+            return
+        }
+        #expect(moved.location == "/next" && moved.mimeType == nil)
+        guard case .done(let page) = read("HTTP/1.1 200 OK\r\nContent-Type: Text/HTML; charset=utf-8\r\nLocation: /x\r\nContent-Length: 0\r\n\r\n") else {
+            Issue.record("a page is an answer")
+            return
+        }
+        #expect(page.mimeType == "text/html" && page.location == nil, "only a redirect moves")
     }
 
     // MARK: SEC-202: confirming a linked account

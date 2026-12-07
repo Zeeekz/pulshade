@@ -342,7 +342,10 @@ A contact on an older build can still have more than one device, and messages to
 **Link previews.** Off by default. When on, the sender's device builds them while you type and sends them inside the
 encrypted message, like Signal: the person receiving it never contacts the website. The sender's device fetches the
 page and one picture directly, so the website sees that visit. With Tor on (or for an onion link) no preview is ever
-built, whatever the switch says. Links into your own network are never fetched.
+built, whatever the switch says. Links into your own network are never fetched: the name is looked up, every address
+it gives must be a public one, and the connection is then made to that address itself (with the certificate still
+checked against the name), so a name that answers with a public address first and a private one a moment later gets
+nowhere. Only https pages are fetched, and only the start of a long one.
 
 **Message times.** Messages are dated by the server's clock, not the sender's: each device learns how far its own
 clock is from the server's (from the time on the server's replies) and stamps what it sends accordingly, and the

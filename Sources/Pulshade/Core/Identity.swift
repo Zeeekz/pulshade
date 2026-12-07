@@ -273,9 +273,15 @@ struct Invite: Equatable {
             if bytes.prefix(10).allSatisfy({ $0 == 0 }), bytes[10] == 0xff, bytes[11] == 0xff {
                 return isLocalIPv4(bytes[12], bytes[13], bytes[14], bytes[15])
             }
-            if bytes[0] == 0xfe, bytes[1] & 0xc0 == 0x80 { return true }
-            if bytes[0] & 0xfe == 0xfc { return true }
-            return false
+            // An IPv4 address carried inside an IPv6 one (NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is judged as itself.
+            if bytes.prefix(12).elementsEqual([0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0]) {
+                return isLocalIPv4(bytes[12], bytes[13], bytes[14], bytes[15])
+            }
+            if bytes[0] == 0x20, bytes[1] == 0x02 { return isLocalIPv4(bytes[2], bytes[3], bytes[4], bytes[5]) }
+            // Everything else public is in `2000::/3`. What is left is this network's own (link-local `fe80::/10`,
+            // site-local `fec0::/10`, unique local `fc00::/7`), multicast, the old `::a.b.c.d` form, a NAT64 prefix of
+            // the network's own choosing (`64:ff9b:1::/48`), or space nobody has been given.
+            return bytes[0] & 0xe0 != 0x20
         }
         // IPv4, through `inet_aton` so the legacy forms Apple's resolver accepts are caught too.
         var v4 = in_addr()
@@ -291,6 +297,9 @@ struct Invite: Equatable {
         case (0, _), (127, _), (10, _), (192, 168), (169, 254): return true
         case (172, 16...31): return true
         case (100, 64...127): return true  // carrier-grade NAT, also used by private overlay networks
+        case (192, 0) where c == 0: return true  // protocol assignments
+        case (198, 18...19): return true  // benchmarking between networks
+        case (224..., _): return true  // multicast, reserved and broadcast
         default: return false
         }
     }

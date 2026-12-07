@@ -84,17 +84,31 @@ enum LinkPreviews {
     /// not worth a picture. Only the page and one picture are fetched.
     static var available: Bool { !Tor.enabled }
 
+    /// Whether the system sends web traffic through a proxy (set for the Wi-Fi network, or by a profile). A preview's
+    /// connection goes straight to the address it checked, which would go around that proxy and show the site the
+    /// phone's own address, so none is made while one is set.
+    static var systemProxySet: Bool {
+        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else { return false }
+        return proxied(settings)
+    }
+
+    static func proxied(_ settings: [String: Any]) -> Bool {
+        func on(_ key: String) -> Bool { (settings[key] as? NSNumber)?.intValue == 1 }
+        func named(_ key: String) -> Bool { (settings[key] as? String).map { !$0.isEmpty } ?? false }
+        return (on("HTTPEnable") && named("HTTPProxy")) || (on("HTTPSEnable") && named("HTTPSProxy"))
+            || (on("SOCKSEnable") && named("SOCKSProxy")) || (on("ProxyAutoConfigEnable") && named("ProxyAutoConfigURLString"))
+            || on("ProxyAutoDiscoveryEnable")
+    }
+
     static func fetch(_ url: URL) async -> LinkPreview? {
-        guard available, !Tor.uses(url), let session = session(for: url), await isPublic(url) else { return nil }
-        defer { session.invalidateAndCancel() }
-        guard let (data, response) = await get(url, in: session, limit: 512 * 1024),
-              (response.mimeType ?? "text/html").contains("html") else { return nil }
-        let page = response.url ?? url
+        guard available, !Tor.uses(url), !systemProxySet else { return nil }
+        // The start of the page is enough: that is where it names its title and picture. Some large sites put a lot in
+        // front of them (a video page names its title 900 KB in), so the start is generous.
+        guard let (data, mime, page) = await get(url, limit: pageLimit, cut: true), (mime ?? "text/html").contains("html") else { return nil }
         let meta = Meta(html: String(decoding: data, as: UTF8.self))
         var image: Data?
-        if let src = meta.image, let imageURL = URL(string: src, relativeTo: page)?.absoluteURL, isWebLink(imageURL.absoluteString),
-           let host = imageURL.host()?.lowercased(), !Invite.isLocal(host), await isPublic(imageURL),
-           let (raw, _) = await get(imageURL, in: session, limit: 3 * 1024 * 1024),
+        if let src = meta.image, let imageURL = URL(string: src, relativeTo: page)?.absoluteURL,
+           let (raw, _, _) = await get(imageURL, limit: 3 * 1024 * 1024),
            let picture = PlatformImage.checked(raw) {
             image = cleanJPEG(picture, maxSide: 600)
         }
@@ -103,70 +117,78 @@ enum LinkPreviews {
         return LinkPreview(url: url.absoluteString, title: meta.title.map { String($0.prefix(200)) }, site: site, image: image)
     }
 
-    /// The connection is made from here, so a name that points into your own network (or this machine) is refused
-    /// too, not only an address that says so.
-    static func isPublic(_ url: URL) async -> Bool {
-        guard let host = url.host()?.lowercased(), !Invite.isLocal(host), !Tor.uses(url) else { return false }
-        return await Task.detached { resolvesToPublicAddresses(host) }.value
+    static let pageLimit = 2 * 1024 * 1024
+
+    /// Whether a preview may fetch this at all: https, to a site named by name, and nothing Tor should carry. (Plain
+    /// http was never fetched: the system refuses it. A link that is a bare number has no name for the site's
+    /// certificate to be checked against.)
+    static func fetchable(_ url: URL) -> Bool {
+        guard isWebLink(url.absoluteString), url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              let host = url.host()?.lowercased(), !Invite.isLocal(host), !Tor.uses(url) else { return false }
+        let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        var v4 = in_addr(), v6 = in6_addr()
+        return inet_aton(bare, &v4) != 1 && inet_pton(AF_INET6, bare, &v6) != 1
     }
 
-    /// Every address the name resolves to must be public. Names that don't resolve are refused.
-    nonisolated static func resolvesToPublicAddresses(_ host: String) -> Bool {
+    /// Every address the name resolves to, as numbers, if all of them are public. Empty when any points into your own
+    /// network (or this machine), and when the name doesn't resolve.
+    nonisolated static func publicAddresses(_ host: String) -> [String] {
         var hints = addrinfo(ai_flags: 0, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM, ai_protocol: 0,
                              ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
         var found: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(host, nil, &hints, &found) == 0, let first = found else { return false }
+        guard getaddrinfo(host, nil, &hints, &found) == 0, let first = found else { return [] }
         defer { freeaddrinfo(found) }
         var node: UnsafeMutablePointer<addrinfo>? = first
-        var any = false
+        var all: [String] = []
         while let current = node {
             var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             guard let addr = current.pointee.ai_addr,
                   getnameinfo(addr, current.pointee.ai_addrlen, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0
-            else { return false }
-            if Invite.isLocal(String(cString: buffer)) { return false }
-            any = true
+            else { return [] }
+            // A link-local address comes back with its interface after a % sign; it is local either way.
+            let number = String(cString: buffer)
+            if number.contains("%") || Invite.isLocal(number) { return [] }
+            if !all.contains(number) { all.append(number) }
             node = current.pointee.ai_next
         }
-        return any
+        return all
     }
 
-    /// Nil when the link points into your own network.
-    private static func session(for url: URL) -> URLSession? {
-        guard let host = url.host()?.lowercased(), !Invite.isLocal(host) else { return nil }
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCache = nil
-        // Constant headers, so a previewed site learns neither the app's version nor the user's locale.
-        config.httpAdditionalHeaders = ["Accept": "text/html,image/*", "User-Agent": "pulshade", "Accept-Language": "en"]
-        config.timeoutIntervalForRequest = 8
-        return URLSession(configuration: config, delegate: Redirects.shared, delegateQueue: nil)
+    /// Every address the name resolves to must be public. Names that don't resolve are refused.
+    nonisolated static func resolvesToPublicAddresses(_ host: String) -> Bool {
+        !publicAddresses(host).isEmpty
     }
 
-    /// Reads at most `limit` bytes; anything bigger isn't worth a preview.
-    private static func get(_ url: URL, in session: URLSession, limit: Int) async -> (Data, URLResponse)? {
-        guard let (bytes, response) = try? await session.bytes(from: url),
-              (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
-              response.expectedContentLength <= Int64(limit) else { return nil }
-        var data = Data()
-        do {
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > limit { return nil }
+    /// Fetches a page or a picture of at most `limit` bytes (with `cut`, the first `limit` bytes), following a few redirects. The name is looked up once for
+    /// each hop, every address it gives must be public, and the connection is then made to one of those addresses and
+    /// no other (`PinnedFetch`): a name that answers differently a moment later gets nowhere.
+    private static func get(_ url: URL, limit: Int, cut: Bool = false) async -> (data: Data, mime: String?, page: URL)? {
+        var url = url
+        // One allowance for the whole way there, redirects and second tries included: a site can't keep a preview
+        // going by sending it round and round.
+        let patience: Double = cut ? 12 : 8
+        let giveUp = Date().addingTimeInterval(patience * 2)
+        for _ in 0..<6 {
+            guard fetchable(url), let host = url.host()?.lowercased() else { return nil }
+            let addresses = await Task.detached { publicAddresses(host) }.value
+            var reply: PinnedFetch.Reply?
+            // The second is tried when the first can't be reached (a v6 address on a v4-only network, say).
+            for address in addresses.prefix(2) {
+                let left = giveUp.timeIntervalSinceNow
+                guard left > 0.5, !Task.isCancelled else { return nil }
+                reply = await PinnedFetch.get(url, address: address, limit: limit, cut: cut, seconds: min(patience, left))
+                if reply != nil { break }
             }
-        } catch { return nil }
-        return (data, response)
-    }
-
-    /// A redirect never leads into your own network: the system would send that around Tor.
-    private final class Redirects: NSObject, URLSessionTaskDelegate {
-        static let shared = Redirects()
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest) async -> URLRequest? {
-            guard let url = request.url, isWebLink(url.absoluteString), await isPublic(url) else { return nil }
-            return request
+            guard let reply else { return nil }
+            if let location = reply.location {
+                guard let next = URL(string: location, relativeTo: url)?.absoluteURL else { return nil }
+                url = next
+                continue
+            }
+            guard (200..<300).contains(reply.status) else { return nil }
+            return (reply.body, reply.mimeType, url)
         }
+        return nil
     }
 
     /// The few tags a preview needs, read from the page's head.
@@ -176,7 +198,7 @@ enum LinkPreviews {
         var image: String?
 
         init(html: String) {
-            let head = String(html.prefix(200_000))
+            let head = String(html.prefix(LinkPreviews.pageLimit))
             var tags: [String: String] = [:]
             for match in head.matches(of: Self.metaTag) {
                 let tag = String(head[match.range])
