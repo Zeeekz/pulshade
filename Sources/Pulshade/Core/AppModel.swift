@@ -9294,6 +9294,36 @@ final class AppModel {
 
     @ObservationIgnored private var autoChecking = false
 
+    /// A send to the main relay failed. This used to mark the app offline on the spot, and it stayed so until a fetch
+    /// next came back, which waits up to 25 seconds for mail: opening a chat (which sends its read receipts) could show
+    /// "no connection" on a connection that was fine, until "Check connection" was pressed. Now the relay is asked,
+    /// as that button does: if it answers, the app is online and what failed is sent again; if not, it is offline.
+    private func checkAfterFailedSend() {
+        // Tests run one round at a time and look at the result straight after it.
+        guard trafficShaping else { link = .offline; return }
+        guard !sendChecking, let client = client(nil) else { return }
+        sendChecking = true
+        Task { [weak self] in
+            let reached = await Self.reach(client, patience: 3)
+            guard let self else { return }
+            self.sendChecking = false
+            guard self.phase == .unlocked else { return }
+            if reached {
+                self.noteRelay(reached: true)
+                // Sent again now, but not over and over if it keeps failing while the relay answers.
+                if Date().timeIntervalSince(self.lastSendRecheck) > 5 {
+                    self.lastSendRecheck = Date()
+                    self.kick()
+                }
+            } else {
+                self.link = .offline
+            }
+        }
+    }
+
+    @ObservationIgnored private var sendChecking = false
+    @ObservationIgnored private var lastSendRecheck = Date.distantPast
+
     /// When the last time the app checked the connection by itself.
     @ObservationIgnored private var lastAutoRetry = Date.distantPast
 
@@ -9828,7 +9858,12 @@ final class AppModel {
             }
         }
         if aborted { return }
-        if !down.isEmpty { link = .offline }
+        if !down.isEmpty {
+            // One send that didn't go through is not the relay being gone: the route it went on may have been a bad one
+            // (a read receipt goes on a route of its own, made that moment, and over Tor a new route often carries
+            // nothing). The relay is asked first, and only its silence means offline.
+            if down.contains(data.relay) { checkAfterFailedSend() }
+        }
         // Forget backoff for mailboxes no longer waiting (a cancelled send, a deleted chat).
         let live = Set(data.outbox.map(\.sendID))
         mailboxBackoff = mailboxBackoff.filter { live.contains($0.key) }
