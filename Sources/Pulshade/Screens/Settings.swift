@@ -1352,7 +1352,7 @@ private struct NotificationSettings: View {
             if on {
                 LearnMore(title: "Waking a locked iPhone",
                           text: "Apple wakes your locked iPhone with a note that only says \"New message\". Apple learns when, and the relay keeps your push token, tied to your mailboxes."
-                              + (AppModel.lockedDeliveryAvailable ? " With Confirm delivery when locked, the note carries a random one-time code that this iPhone hands back to the server, so friends get their second tick. The code means nothing to Apple, and no keys are kept for it." : ""))
+                              + (AppModel.lockedDeliveryAvailable ? " With Confirm delivery when locked, the note carries a random one-time code that this iPhone hands back to the server, so friends see the message as delivered. The code means nothing to Apple, and no keys are kept for it." : ""))
             }
             #endif
         }

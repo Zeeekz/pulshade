@@ -50,5 +50,5 @@ enum LockedDelivery {
 /// What the switch for confirming delivery while locked says, the same wherever it shows.
 enum LockedDeliveryWarning {
     static let title = "Confirm delivery when locked"
-    static let short = "Friends see two ticks as soon as their message reaches this iPhone, even while it's locked. Nothing that can open or send your messages is kept for this: the helper only tells the server the wake-up arrived. It connects directly, so it stays off with Tor. Off, the server isn't told when your mail was collected either; friends get their ticks from your iPhone itself."
+    static let short = "Friends see the delivered pulse as soon as their message reaches this iPhone, even while it's locked. Nothing that can open or send your messages is kept for this: the helper only tells the server the wake-up arrived. It connects directly, so it stays off with Tor. Off, the server isn't told when your mail was collected either; friends get their ticks from your iPhone itself."
 }

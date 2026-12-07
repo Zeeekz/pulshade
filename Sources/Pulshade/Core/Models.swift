@@ -594,9 +594,10 @@ enum MessageStatus: String, Codable {
     }
 }
 
-/// Where a message you sent has got to, as ticks: a clock while it waits, one tick once the relay has it, two once
-/// it reached them, and two in blue once they've read it, as on WhatsApp. Takes its colour from where it sits, except
-/// when read: then a blue chosen for the theme and for what's behind it (`Backdrop`), so it reads on every bubble.
+/// Where a message you sent has got to, as Pulshade's own mark, a pulse line: flat while it waits, one small bump
+/// once the relay has it, a full heartbeat once it reached them, and the heartbeat in blue once they've read it (it
+/// beats once as it turns). Takes its colour from where it sits, except when read: then a blue chosen for the theme
+/// and for what's behind it (`Backdrop`), so it reads on every bubble.
 struct StatusTicks: View {
     @Environment(\.theme) private var theme
     var status: MessageStatus
@@ -626,24 +627,22 @@ struct StatusTicks: View {
     }
 
     var body: some View {
-        ticks
-            .font(.system(size: size, weight: status == .read ? .heavy : .semibold))
+        StatusPulse(status: status)
+            .stroke(style: StrokeStyle(lineWidth: size * (status == .read ? 0.17 : 0.14), lineCap: .round, lineJoin: .round))
+            .frame(width: size * 2, height: size)
+            .opacity(status == .queued ? 0.55 : 1)
+            .scaleEffect(beating ? 1.35 : 1)
             .modifier(ReadColour(colour: status == .read ? Self.readBlue(theme, on: on) : nil))
+            .accessibilityElement()
             .accessibilityLabel(label)
+            .onChange(of: status) { _, new in
+                guard new == .read else { return }
+                withAnimation(.easeOut(duration: 0.12)) { beating = true }
+                withAnimation(.spring(duration: 0.35, bounce: 0.5).delay(0.12)) { beating = false }
+            }
     }
 
-    @ViewBuilder private var ticks: some View {
-        switch status {
-        case .queued: Image(systemName: "clock")
-        case .sent: Image(systemName: "checkmark")
-        case .delivered, .read:
-            ZStack(alignment: .leading) {
-                Image(systemName: "checkmark")
-                Image(systemName: "checkmark").offset(x: size * 0.45)
-            }
-            .frame(width: size * 1.6, alignment: .leading)
-        }
-    }
+    @State private var beating = false
 
     private var label: String {
         switch status {
@@ -659,6 +658,35 @@ struct StatusTicks: View {
         func body(content: Content) -> some View {
             if let colour { content.foregroundStyle(colour) } else { content }
         }
+    }
+}
+
+/// The line `StatusTicks` draws: flat, a small bump, or a heartbeat.
+struct StatusPulse: Shape {
+    var status: MessageStatus
+
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        let base = rect.minY + h * 0.62
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + w * x, y: rect.minY + h * y) }
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: base))
+        switch status {
+        case .queued: break
+        case .sent:
+            path.addLine(to: CGPoint(x: rect.minX + w * 0.36, y: base))
+            path.addLine(to: at(0.5, 0.26))
+            path.addLine(to: CGPoint(x: rect.minX + w * 0.64, y: base))
+        case .delivered, .read:
+            path.addLine(to: CGPoint(x: rect.minX + w * 0.24, y: base))
+            path.addLine(to: at(0.33, 0.42))
+            path.addLine(to: at(0.45, 0.04))
+            path.addLine(to: at(0.6, 0.96))
+            path.addLine(to: at(0.7, 0.5))
+            path.addLine(to: CGPoint(x: rect.minX + w * 0.76, y: base))
+        }
+        path.addLine(to: CGPoint(x: rect.maxX, y: base))
+        return path
     }
 }
 

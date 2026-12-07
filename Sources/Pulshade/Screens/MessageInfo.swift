@@ -111,7 +111,7 @@ struct MessageInfoSheet: View {
 
     /// Why a message can sit on one tick with nothing wrong. Said of nobody in particular: this iPhone doesn't know
     /// whether a friend uses Tor, and shouldn't.
-    static let oneTick = "On the server. If they use Tor, the second tick comes when they open PULSHADE."
+    static let oneTick = "On the server. If they use Tor, the full pulse comes when they open PULSHADE."
 
     static func footer(for kind: ConversationKind, readReceiptsOn: Bool, waiting: Bool = false) -> String? {
         let said = footer(for: kind, readReceiptsOn: readReceiptsOn)
