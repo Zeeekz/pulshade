@@ -191,9 +191,8 @@ enum Platform {
     @MainActor static func copyImage(_ jpeg: Data) {
         #if os(iOS)
         // A picture isn't left on the clipboard for good, any more than text is.
-        UIPasteboard.general.setItems([[UTType.jpeg.identifier: jpeg]],
-                                      options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
-        ClipboardGuard.shared.own = UIPasteboard.general.changeCount
+        ClipboardGuard.shared.write([[UTType.jpeg.identifier: jpeg]],
+                                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
         #endif
     }
 
@@ -202,14 +201,9 @@ enum Platform {
     /// shorter or longer time is given.
     @MainActor static func copy(_ text: String, clearAfter seconds: Double? = 120) {
         #if os(iOS)
-        let board = UIPasteboard.general
-        if let seconds {
-            board.setItems([[UTType.plainText.identifier: text]],
-                           options: [.expirationDate: Date().addingTimeInterval(seconds), .localOnly: true])
-        } else {
-            board.setItems([[UTType.plainText.identifier: text]], options: [.localOnly: true])
-        }
-        ClipboardGuard.shared.own = board.changeCount
+        var options: [UIPasteboard.OptionsKey: Any] = [.localOnly: true]
+        if let seconds { options[.expirationDate] = Date().addingTimeInterval(seconds) }
+        ClipboardGuard.shared.write([[UTType.plainText.identifier: text]], options: options)
         #endif
     }
 }
@@ -222,7 +216,18 @@ enum Platform {
 final class ClipboardGuard {
     static let shared = ClipboardGuard()
     /// The clipboard's count after Pulshade's own last write, which needs no second one.
-    var own = -1
+    private var own = -1
+    /// While Pulshade itself is writing. The clipboard says it changed before the write returns, so the count alone
+    /// would take that write for the system's and write again, without end.
+    private var writing = false
+
+    /// Every write Pulshade makes to the clipboard goes through here.
+    func write(_ items: [[String: Any]], options: [UIPasteboard.OptionsKey: Any]) {
+        writing = true
+        defer { writing = false }
+        UIPasteboard.general.setItems(items, options: options)
+        own = UIPasteboard.general.changeCount
+    }
     private var installed = false
 
     func install() {
@@ -236,11 +241,10 @@ final class ClipboardGuard {
 
     private func changed() {
         let board = UIPasteboard.general
-        guard board.changeCount != own else { return }
+        guard !writing, board.changeCount != own else { return }
         let items = board.items
         guard !items.isEmpty else { own = board.changeCount; return }
-        board.setItems(items, options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
-        own = board.changeCount
+        write(items, options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
     }
 }
 #endif
