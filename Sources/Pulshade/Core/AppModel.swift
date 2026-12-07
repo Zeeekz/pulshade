@@ -2329,7 +2329,7 @@ final class AppModel {
                         bio: profile.bio.flatMap { $0.isEmpty ? nil : $0 }, handle: profile.handle,
                         links: Self.sharedLinks(profile), notes: Self.sharedNotes(profile, for: contact),
                         showcase: sharedShowcase(persona), stamp: nextProfileStamp(),
-                        handles: profile.handle == nil || (profile.moreHandles ?? []).isEmpty ? nil : profile.moreHandles)
+                        handles: profile.handle == nil || profile.shownExtras.isEmpty ? nil : profile.shownExtras)
     }
 
     /// The last profile stamp this device used. Kept in memory: after a restart the clock is ahead of it anyway.
@@ -5401,7 +5401,7 @@ final class AppModel {
         return data.personas.first { $0.id == persona }?.profile ?? Profile()
     }
 
-    private func setProfile(_ profile: Profile, for persona: UUID?) {
+    func setProfile(_ profile: Profile, for persona: UUID?) {
         var profile = profile
         profile.format = profileFormat
         if let persona {
@@ -5562,8 +5562,10 @@ final class AppModel {
                                     sendID: Mailbox.sendID(for: invite.receiveKey), relay: invite.relay)
         card.links = Self.sharedLinks(profile)
         card.notes = Self.sharedNotes(profile)
-        // Every handle in use shows the others too.
-        let others = profile.activeHandles.filter { $0 != handle }
+        // Every handle in use shows the others too, but for the ones kept off the profile: those are named nowhere,
+        // and name nothing themselves.
+        let quiet = profile.quietHandles ?? []
+        let others = quiet.contains(handle) ? [] : profile.activeHandles.filter { $0 != handle && !quiet.contains($0) }
         card.moreHandles = others.isEmpty ? nil : others
         let blob = try JSONEncoder.pulshade.encode(card)
         let updated = directoryStamp(handle)
@@ -5631,6 +5633,30 @@ final class AppModel {
         guard profile.activeHandles.contains(handle), profile.handle != handle else { return }
         profile.moreHandles = profile.activeHandles.filter { $0 != handle }
         profile.handle = handle
+        // The main one is the one a profile shows.
+        profile.quietHandles = Self.quiet(profile.quietHandles, among: profile.moreHandles)
+        profile.updatedAt = Date()
+        setProfile(profile, for: persona)
+        save()
+        shareProfileSoon(persona)
+    }
+
+    /// The quiet handles that are still extra handles in use, or nil when there are none.
+    private static func quiet(_ quiet: [String]?, among extras: [String]?) -> [String]? {
+        let kept = (quiet ?? []).filter { (extras ?? []).contains($0) }
+        return kept.isEmpty ? nil : kept
+    }
+
+    /// Shows one of the active persona's other handles on its profile, or keeps it off it. Kept off, contacts are no
+    /// longer told of it and the other handles' listings stop naming it; its own listing names none of them. It still
+    /// leads to the same profile for whoever knows it. The main handle is always shown.
+    func showOnProfile(_ handle: String, _ shown: Bool) {
+        let persona = activePersona
+        var profile = profile(for: persona)
+        guard (profile.moreHandles ?? []).contains(handle), handle != profile.handle else { return }
+        let quiet = (profile.quietHandles ?? []).filter { $0 != handle } + (shown ? [] : [handle])
+        guard Self.quiet(quiet, among: profile.moreHandles) != profile.quietHandles else { return }
+        profile.quietHandles = Self.quiet(quiet, among: profile.moreHandles)
         profile.updatedAt = Date()
         setProfile(profile, for: persona)
         save()
@@ -5647,6 +5673,7 @@ final class AppModel {
         let left = profile.activeHandles.filter { $0 != handle }
         profile.handle = left.first
         profile.moreHandles = left.count > 1 ? Array(left.dropFirst()) : nil
+        profile.quietHandles = Self.quiet(profile.quietHandles, among: profile.moreHandles)
         profile.updatedAt = Date()
         setProfile(profile, for: persona)
         if let me = me(persona) {
@@ -5670,6 +5697,7 @@ final class AppModel {
         var profile = profile(for: persona)
         profile.handle = nil
         profile.moreHandles = nil
+        profile.quietHandles = nil
         profile.updatedAt = Date()
         setProfile(profile, for: persona)
         save()
@@ -11396,10 +11424,8 @@ final class AppModel {
         guard handleChecks.insert(check).inserted else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(Double.random(in: 2...20)))
-            let lane = "lookup-once|" + UUID().uuidString
-            defer { RelayClient.retire(lane: lane) }
-            self?.handleChecks.remove(check)
-            guard let self, let found = try? await self.findProfile(handle, lane: lane), found.fingerprint == fp,
+            defer { self?.handleChecks.remove(check) }
+            guard let self, let found = await self.lookedUp(handle), found.fingerprint == fp,
                   var current = self.contact(fp, in: persona) else { return }
             if extra {
                 var list = current.moreHandles ?? []
@@ -11419,6 +11445,29 @@ final class AppModel {
         }
     }
 
+    /// How long to wait before asking for a handle again when the relay couldn't be reached, try by try.
+    nonisolated static let lookupRetryWaits: [Double] = [20, 90]
+    #if DEBUG
+    /// Tests shorten the waits between tries.
+    nonisolated(unsafe) static var lookupRetryScale = 1.0
+    #else
+    static let lookupRetryScale = 1.0
+    #endif
+
+    /// A handle looked up for a check, each try on a connection of its own, used once. A try that couldn't reach the
+    /// relay is made again after a while (`lookupRetryWaits`), so one bad moment doesn't leave a handle unshown until
+    /// its owner next changes their profile. Nil if nobody has it, it isn't a person's, or the relay stayed out of reach.
+    func lookedUp(_ handle: String) async -> DirectoryProfile? {
+        for wait in [0] + Self.lookupRetryWaits {
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait * Self.lookupRetryScale * Double.random(in: 0.8...1.2))) }
+            guard phase == .unlocked else { return nil }
+            let lane = "lookup-once|" + UUID().uuidString
+            defer { RelayClient.retire(lane: lane) }
+            do { return try await findProfile(handle, lane: lane) } catch DirectoryError.unreachable { continue } catch { return nil }
+        }
+        return nil
+    }
+
     /// The other handles each contact's newest profile claims, by persona and fingerprint, while they're being checked.
     /// Memory only: what has been confirmed is on the contact.
     @ObservationIgnored private var claimedExtras: [String: [String]] = [:]
@@ -11428,9 +11477,7 @@ final class AppModel {
     func confirmedHandles(of profile: DirectoryProfile) async -> [String] {
         var confirmed: [String] = []
         for handle in DirectoryProfile.claimedExtras(profile.moreHandles, main: profile.handle) {
-            let lane = "lookup-once|" + UUID().uuidString
-            defer { RelayClient.retire(lane: lane) }
-            if let found = try? await findProfile(handle, lane: lane), found.signingKey == profile.signingKey { confirmed.append(handle) }
+            if let found = await lookedUp(handle), found.signingKey == profile.signingKey { confirmed.append(handle) }
         }
         return confirmed
     }

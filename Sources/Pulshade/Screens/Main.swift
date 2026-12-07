@@ -834,7 +834,7 @@ private struct ChatList: View {
         #if os(iOS)
         return {
             guard swipe == nil, opened == nil, !slide.dragging, slide.peek == nil else { return }
-            Haptics.tick()
+            Haptics.snap()
             searchFocused = false
             let id = c.id
             slide.peek = ChatPeekRequest(id: id, actions: [

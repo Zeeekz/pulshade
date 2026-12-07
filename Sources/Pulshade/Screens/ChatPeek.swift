@@ -81,8 +81,15 @@ struct ChatPeek: View {
                        size: 38, symbol: c.kind == .direct ? nil : c.kind.symbol, showsStory: false)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(c.title).font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
-                    Text(c.unread > 0 ? "\(c.unread) unread" : "No new messages")
-                        .font(.system(size: 12.5)).foregroundStyle(c.unread > 0 ? theme.accent : Ink.faint)
+                    // Who is typing right now, as the chat list already knows it; looking sends nothing back.
+                    let typing = model.typers(in: c.id).map(model.displayName)
+                    if !typing.isEmpty {
+                        Text(Self.typingLine(typing, direct: c.kind == .direct))
+                            .font(.system(size: 12.5)).foregroundStyle(theme.accent).lineLimit(1)
+                    } else {
+                        Text(c.unread > 0 ? "\(c.unread) unread" : "No new messages")
+                            .font(.system(size: 12.5)).foregroundStyle(c.unread > 0 ? theme.accent : Ink.faint)
+                    }
                 }
                 Spacer(minLength: 0)
             }
@@ -115,6 +122,16 @@ struct ChatPeek: View {
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Ink.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.3), radius: 24, y: 10)
         .contentShape(.rect(cornerRadius: 18, style: .continuous))
+    }
+
+    /// "typing…" in a direct chat; in a group, who: "Ann is typing…", "Ann and Bo are typing…", "Ann and 2 others are typing…".
+    static func typingLine(_ names: [String], direct: Bool) -> String {
+        guard !direct, let first = names.first else { return "typing…" }
+        switch names.count {
+        case 1: return "\(first) is typing…"
+        case 2: return "\(first) and \(names[1]) are typing…"
+        default: return "\(first) and \(names.count - 1) others are typing…"
+        }
     }
 
     /// What a message says here, and whether it's the message's own words or a description of it.

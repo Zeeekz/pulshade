@@ -650,7 +650,7 @@ struct MyProfileView: View {
                 ProfileHero(avatar: profile.avatar, seed: model.fingerprint,
                             name: profile.displayName,
                             subtitle: model.activePersona == nil ? nil : "Persona",
-                            handle: profile.handle, moreHandles: profile.moreHandles ?? [], bio: profile.bio,
+                            handle: profile.handle, moreHandles: profile.shownExtras, bio: profile.bio,
                             links: profile.links ?? [], isMine: true, signingKey: model.me(model.activePersona)?.card.signing, facts: facts) {
                     HStack(spacing: 8) {
                         ProfileActionTile(title: "Edit profile", symbol: "pencil", prominent: true) { edit() }

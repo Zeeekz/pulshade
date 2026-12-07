@@ -19,9 +19,14 @@ struct Profile: Codable, Equatable {
     /// to the same profile and takes chat requests. A handle belongs to the identity whose key claimed it, so it
     /// can't be moved to another persona.
     var moreHandles: [String]?
+    /// Handles in use that are kept off the profile: nobody is told of them, and each one's own listing names no other.
+    /// Whoever already knows one still finds the profile by it. Never the main one.
+    var quietHandles: [String]?
 
     /// Every handle in use, the main one first.
     var activeHandles: [String] { (handle.map { [$0] } ?? []) + (moreHandles ?? []).filter { $0 != handle } }
+    /// The other handles the profile shows under the main one.
+    var shownExtras: [String] { (moreHandles ?? []).filter { $0 != handle && quietHandles?.contains($0) != true } }
     /// A line about you, shown on your public profile.
     var bio: String?
     /// Links and wallets, each shown as an icon on your profile.

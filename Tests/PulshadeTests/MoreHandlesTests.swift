@@ -33,6 +33,36 @@ import Foundation
         old["moreHandles"] = nil
         #expect(try JSONDecoder().decode(Contact.self, from: JSONSerialization.data(withJSONObject: old)).moreHandles == nil)
     }
+
+    /// A handle kept off the profile is named nowhere, and its own listing names no other.
+    @Test func aHandleKeptOffTheProfileIsNamedNowhere() throws {
+        let model = AppModel.demo()
+        var profile = model.activeProfile
+        profile.handle = "main"
+        profile.moreHandles = ["second", "third"]
+        model.setProfile(profile, for: model.activePersona)
+        func others(_ handle: String) throws -> [String]? {
+            let entry = try model.signedEntry(handle: handle, persona: model.activePersona)
+            return try JSONDecoder.pulshade.decode(DirectoryProfile.self, from: #require(Data(base64Encoded: entry.blob))).moreHandles
+        }
+        #expect(try others("main") == ["second", "third"])
+
+        model.showOnProfile("second", false)
+        #expect(model.activeProfile.quietHandles == ["second"] && model.activeProfile.shownExtras == ["third"])
+        #expect(try others("main") == ["third"] && others("third") == ["main"])
+        #expect(try others("second") == nil)
+        // The main one can't be kept off, nor one that isn't in use.
+        model.showOnProfile("main", false)
+        model.showOnProfile("nobody", false)
+        #expect(model.activeProfile.quietHandles == ["second"])
+
+        // Made the main one, it shows; shown again, the list is gone.
+        model.makeMainHandle("second")
+        #expect(model.activeProfile.quietHandles == nil && model.activeProfile.shownExtras == ["main", "third"])
+        model.showOnProfile("third", false)
+        model.showOnProfile("third", true)
+        #expect(model.activeProfile.quietHandles == nil)
+    }
 }
 
 /// End to end through a real relay (see scripts/test.sh).
@@ -102,6 +132,22 @@ struct MoreHandlesRelayTests {
         }
         let c = try #require(bob.contact(a.fingerprint))
         #expect(c.handle == first && c.moreHandles == [second])
+
+        // She keeps the second off her profile: it leaves his copy and the first one's listing, and its own names no other.
+        alice.showOnProfile(second, false)
+        await until([alice, bob], seconds: 60) { bob.contact(a.fingerprint)?.moreHandles == nil }
+        #expect(bob.contact(a.fingerprint)?.moreHandles == nil && bob.contact(a.fingerprint)?.handle == first)
+        var listing: DirectoryProfile?
+        await until([alice], seconds: 30) {
+            listing = try? await bob.findProfile(first)
+            return listing?.moreHandles == nil
+        }
+        #expect(listing?.moreHandles == nil)
+        #expect(try await bob.findProfile(second)?.moreHandles == nil)
+        // Shown again, it comes back.
+        alice.showOnProfile(second, true)
+        await until([alice, bob], seconds: 90) { bob.contact(a.fingerprint)?.moreHandles == [second] }
+        #expect(bob.contact(a.fingerprint)?.moreHandles == [second])
 
         // She stops using the second: it leaves his copy of her profile.
         await alice.stopUsingHandle(second)

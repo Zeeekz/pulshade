@@ -19,6 +19,13 @@ import SwiftUI
         #expect(ChatPeek.summary(of: started).text == "the code is 4471")
     }
 
+    @Test func typingIsNamedInAGroupOnly() {
+        #expect(ChatPeek.typingLine(["Ann"], direct: true) == "typing…")
+        #expect(ChatPeek.typingLine(["Ann"], direct: false) == "Ann is typing…")
+        #expect(ChatPeek.typingLine(["Ann", "Bo"], direct: false) == "Ann and Bo are typing…")
+        #expect(ChatPeek.typingLine(["Ann", "Bo", "Cy"], direct: false) == "Ann and 2 others are typing…")
+    }
+
     @Test func mediaIsNamedNotOpened() {
         var photo = Message(sender: "them", text: "")
         photo.image = Data([1, 2, 3])

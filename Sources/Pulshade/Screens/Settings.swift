@@ -777,9 +777,20 @@ struct HandlesEditor: View {
                     Text(active.count > 1 ? "Shown on your profile" : "On · anyone can find you by it")
                         .font(.system(size: 12)).foregroundStyle(Ink.faint)
                 } else {
-                    Button("Make main") { withAnimation(.snappy) { model.makeMainHandle(handle) } }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.accent)
+                    let quiet = model.activeProfile.quietHandles?.contains(handle) == true
+                    HStack(spacing: 14) {
+                        Button("Make main") { withAnimation(.snappy) { model.makeMainHandle(handle) } }
+                        Button(quiet ? "Show on profile" : "Hide from profile") {
+                            withAnimation(.snappy) { model.showOnProfile(handle, quiet) }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.accent)
+                    if quiet {
+                        Text("Not on your profile. It still opens it for anyone who knows it.")
+                            .font(.system(size: 12)).foregroundStyle(Ink.faint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             Spacer(minLength: 8)

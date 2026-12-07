@@ -579,6 +579,11 @@ struct ConversationView: View {
                 // The page grows with what arrives, so nothing drops off its top while you read.
                 if new > old, old > 0 { shown += new - old }
                 guard new > old, let last = c.messages.last else { return }
+                // A knock as your own message goes onto the page, and the lightest tick for one that comes in while
+                // you're in a one-to-one chat. Not in groups, where they'd never stop.
+                if old > 0, !last.isSystem {
+                    if last.isMine { Haptics.snap() } else if c.kind == .direct, !c.muted { Haptics.tick() }
+                }
                 // Near the bottom, following it (above) brings a new message into view. Scrolled up to read, it
                 // waits below with a count, except your own, which takes you down to it.
                 if last.isMine, !pinnedToEnd {

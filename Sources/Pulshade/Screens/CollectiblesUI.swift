@@ -481,10 +481,7 @@ struct CollectionScreen: View {
                                 .lineLimit(1).truncationMode(.middle)
                             Spacer()
                             Button(copied ? "Copied" : "Copy") {
-                                #if os(iOS)
-                                UIPasteboard.general.setItems([[UIPasteboard.typeAutomatic: code]],
-                                                              options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
-                                #endif
+                                copyToClipboard(code)
                                 copied = true
                             }
                             .buttonStyle(.bordered).controlSize(.small)
