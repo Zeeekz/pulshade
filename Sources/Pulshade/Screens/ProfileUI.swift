@@ -53,12 +53,25 @@ struct ProfileHero<Actions: View>: View {
                 }
                 .padding(.top, -52)
             VStack(spacing: 0) {
-                Text(name)
-                    .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(Ink.text)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2).minimumScaleFactor(0.7)
-                    .padding(.top, 10)
+                HStack(spacing: 8) {
+                    Text(name)
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundStyle(Ink.text)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2).minimumScaleFactor(0.7)
+                    // Once, beside the name, however many of the creator's handles are shown under it.
+                    if isCreator {
+                        Label("Creator", systemImage: "checkmark.seal.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .padding(.horizontal, 7).padding(.vertical, 3)
+                            .background(theme.accent.opacity(0.14), in: .capsule)
+                            .overlay(Capsule().strokeBorder(theme.accent.opacity(0.35)))
+                            .fixedSize()
+                            .help("This username can only belong to PULSHADE's creator")
+                    }
+                }
+                .padding(.top, 10)
                 if let subtitle {
                     Text(subtitle).font(.system(size: 12.5)).foregroundStyle(Ink.faint).multilineTextAlignment(.center).padding(.top, 2)
                 }
@@ -97,6 +110,11 @@ struct ProfileHero<Actions: View>: View {
         .overlay(shape.strokeBorder(Ink.line, lineWidth: 1))
     }
 
+    /// Whether any handle shown here is one only the creator's key can hold.
+    private var isCreator: Bool {
+        ((handle.map { [$0] } ?? []) + moreHandles).contains { DirectoryProfile.isCreator(handle: $0, signingKey: signingKey) }
+    }
+
     private func handleLine(_ handle: String) -> some View {
         HStack(spacing: 8) {
             Button {
@@ -124,15 +142,6 @@ struct ProfileHero<Actions: View>: View {
             .buttonStyle(.plain)
             .accessibilityLabel("@\(handle)")
             .accessibilityHint("Copies the username")
-            if DirectoryProfile.isCreator(handle: handle, signingKey: signingKey) {
-                Label("Creator", systemImage: "checkmark.seal.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(theme.accent)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(theme.accent.opacity(0.14), in: .capsule)
-                    .overlay(Capsule().strokeBorder(theme.accent.opacity(0.35)))
-                    .help("This username can only belong to PULSHADE's creator")
-            }
         }
     }
 }
