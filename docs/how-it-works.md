@@ -228,7 +228,9 @@ someone takes it or the chat ends.
 small directory of signed entries: the first key to claim a handle owns it, entries can't be forged or replayed, and
 a handle that's let go of stays held for that key for three months, so it can't pass straight to someone else. An
 account has three handles at most, listed and held together, so nobody can use up names by claiming and letting go.
-Up to three can be in use at once for one identity (the main one, shown on the profile, and two more); each leads to
+Up to three can be in use at once for one identity (the main one and two more); the profile shows them all, the main
+one first, and anyone who finds or knows one of them sees the others. Each of the others is shown only after the
+directory confirms it is signed by the same key. Each leads to
 the same profile and has its own request mailbox, and each has a switch: off, it leaves the directory and is held.
 A handle belongs to the identity whose key claimed it, so it can't be moved from one persona to another.
 A burned account's handles stay unclaimable for the three months too, but the server no longer knows whose they were.

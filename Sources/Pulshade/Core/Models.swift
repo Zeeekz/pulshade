@@ -203,6 +203,8 @@ struct Contact: Codable, Identifiable {
     var showcase: Showcase?
     /// Their public @handle, shown only once the directory confirmed it's signed by their key.
     var handle: String?
+    /// Their other @handles in use, each kept only once the directory confirmed it the same way.
+    var moreHandles: [String]? = nil
     /// You checked their safety code in person.
     var verified = false
     var signingKey: Data
@@ -293,7 +295,7 @@ struct Contact: Codable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case fingerprint, name, nickname, avatar, banner, color, bio, links, walletChangedAt, knownWallets, profileStamp, notes, showcase, handle, verified, signingKey, agreementKey, devices, receiveKey, relay
+        case fingerprint, name, nickname, avatar, banner, color, bio, links, walletChangedAt, knownWallets, profileStamp, notes, showcase, handle, moreHandles, verified, signingKey, agreementKey, devices, receiveKey, relay
         case hidden, isSelf, awaitingAcceptance, addedAt, persona, wantsMyPresence, toldPresence, spare, oldSpares, moreSpares, departing, pq, pqCommit, pqCardSent, tooOld, revoked, contested, unlinked
         case viaCode, mailboxSince, formerMailboxes, movedHeard
         // Single-device fields from before linked devices.
@@ -319,6 +321,7 @@ struct Contact: Codable, Identifiable {
         notes = try? c.decodeIfPresent([ProfileNote].self, forKey: .notes)
         showcase = try? c.decodeIfPresent(Showcase.self, forKey: .showcase)
         handle = try c.decodeIfPresent(String.self, forKey: .handle)
+        moreHandles = try c.decodeIfPresent([String].self, forKey: .moreHandles)
         verified = try c.decodeIfPresent(Bool.self, forKey: .verified) ?? false
         receiveKey = try c.decodeIfPresent(Data.self, forKey: .receiveKey)
         relay = try c.decodeIfPresent(String.self, forKey: .relay)
@@ -376,6 +379,7 @@ struct Contact: Codable, Identifiable {
         try c.encodeIfPresent(notes, forKey: .notes)
         try c.encodeIfPresent(showcase, forKey: .showcase)
         try c.encodeIfPresent(handle, forKey: .handle)
+        try c.encodeIfPresent(moreHandles, forKey: .moreHandles)
         try c.encode(verified, forKey: .verified)
         try c.encode(signingKey, forKey: .signingKey)
         try c.encode(agreementKey, forKey: .agreementKey)

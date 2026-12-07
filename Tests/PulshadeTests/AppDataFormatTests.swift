@@ -106,7 +106,8 @@ struct AppDataFormatTests {
     /// purpose: data that still has them opens, the keys are just ignored (see `dataSavedWithCollectiblesStillOpens`).
     static let profileKeys = ["avatar", "banner", "bio", "color", "format", "handle", "links",
                               "moreHandles", "name", "nameBadge", "notes", "showcase", "updatedAt"]
+    /// A contact's `moreHandles` joined in 33 before that format shipped, so no bump.
     static let contactKeys = ["addedAt", "agreementKey", "avatar", "awaitingAcceptance", "banner", "bio", "color", "contested", "departing", "devices",
-                              "fingerprint", "followLater", "formerMailboxes", "handle", "hidden", "isSelf", "knownWallets", "links", "mailboxSince", "moreSpares", "movedHeard", "name", "nickname", "notes", "oldSpares", "persona", "pq", "pqCardSent", "pqCommit", "profileStamp", "receiveKey", "relay", "revoked",
+                              "fingerprint", "followLater", "formerMailboxes", "handle", "hidden", "isSelf", "knownWallets", "links", "mailboxSince", "moreHandles", "moreSpares", "movedHeard", "name", "nickname", "notes", "oldSpares", "persona", "pq", "pqCardSent", "pqCommit", "profileStamp", "receiveKey", "relay", "revoked",
                               "showcase", "signingKey", "spare", "toldPresence", "tooOld", "unlinked", "verified", "viaCode", "walletChangedAt", "wantsMyPresence"]
 }

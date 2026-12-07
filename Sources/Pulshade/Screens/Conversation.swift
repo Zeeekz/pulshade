@@ -2378,7 +2378,7 @@ struct ConversationInfo: View {
             ProfileHero(avatar: c.avatar ?? peer.avatar, seed: peer.fingerprint,
                         name: peer.nickname.isEmpty ? theirName : peer.nickname,
                         subtitle: peer.isSelf ? "This is you" : peer.nickname.isEmpty ? nil : "Calls themselves \(theirName)",
-                        handle: peer.handle, bio: peer.bio, verified: peer.verified,
+                        handle: peer.handle, moreHandles: peer.moreHandles ?? [], bio: peer.bio, verified: peer.verified,
                         links: peer.links ?? [], walletChangedAt: peer.walletChangedAt, isMine: peer.isSelf,
                         signingKey: peer.signingKey, facts: peer.isSelf ? [] : friendFacts(peer, in: c, groups: shared.count)) {
                 HStack(spacing: 8) {

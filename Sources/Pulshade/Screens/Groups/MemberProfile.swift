@@ -36,6 +36,7 @@ struct MemberProfileSheet: View {
                     VStack(spacing: 14) {
                         ProfileHero(avatar: person.avatar, seed: fingerprint,
                                     name: person.displayName, subtitle: role, handle: person.handle,
+                                    moreHandles: person.hidden ? [] : (person.moreHandles ?? []),
                                     bio: person.hidden ? nil : person.bio, verified: person.verified,
                                     links: person.hidden ? [] : (person.links ?? []),
                                     walletChangedAt: person.walletChangedAt, isMine: person.isSelf, signingKey: person.signingKey) {

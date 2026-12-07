@@ -17,6 +17,8 @@ struct ProfileHero<Actions: View>: View {
     /// or "This is you".
     var subtitle: String?
     var handle: String?
+    /// Their other @handles in use, shown after the main one.
+    var moreHandles: [String] = []
     var bio: String?
     var verified = false
     /// Links and wallets they've pinned, shown as small tappable chips under the bio.
@@ -28,7 +30,8 @@ struct ProfileHero<Actions: View>: View {
     /// A few numbers in a strip under the bio, such as how long you've been friends and how many groups you share.
     var facts: [ProfileFact] = []
     @ViewBuilder var actions: Actions
-    @State private var copiedHandle = false
+    /// The handle just copied, for a moment.
+    @State private var copiedHandle: String?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -59,7 +62,11 @@ struct ProfileHero<Actions: View>: View {
                 if let subtitle {
                     Text(subtitle).font(.system(size: 12.5)).foregroundStyle(Ink.faint).multilineTextAlignment(.center).padding(.top, 2)
                 }
-                if let handle { handleLine(handle).padding(.top, 8) }
+                if let handle {
+                    handleLine(handle).padding(.top, 8)
+                    // Every other handle they use, under the main one.
+                    ForEach(moreHandles.filter { $0 != handle }, id: \.self) { handleLine($0).padding(.top, 6) }
+                }
                 if let bio, !bio.isEmpty {
                     Text(LinkPreviews.linked(bio))
                         .font(.system(size: 15))
@@ -95,20 +102,20 @@ struct ProfileHero<Actions: View>: View {
             Button {
                 copyToClipboard("@\(handle)")
                 Haptics.tick()
-                withAnimation(.snappy) { copiedHandle = true }
+                withAnimation(.snappy) { copiedHandle = handle }
                 Task {
                     try? await Task.sleep(for: .seconds(1.5))
-                    withAnimation(.snappy) { copiedHandle = false }
+                    withAnimation(.snappy) { if copiedHandle == handle { copiedHandle = nil } }
                 }
             } label: {
                 HStack(spacing: 5) {
-                    Text(copiedHandle ? "Copied" : "@\(handle)")
+                    Text(copiedHandle == handle ? "Copied" : "@\(handle)")
                         .font(.system(size: 14, weight: .semibold))
-                    Image(systemName: copiedHandle ? "checkmark" : "doc.on.doc")
+                    Image(systemName: copiedHandle == handle ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 10, weight: .semibold))
                         .opacity(0.7)
                 }
-                .foregroundStyle(copiedHandle ? theme.accent : Ink.dim)
+                .foregroundStyle(copiedHandle == handle ? theme.accent : Ink.dim)
                 .padding(.horizontal, 11).padding(.vertical, 5)
                 .background(Ink.raised, in: .capsule)
                 .overlay(Capsule().strokeBorder(Ink.line))
@@ -634,7 +641,7 @@ struct MyProfileView: View {
                 ProfileHero(avatar: profile.avatar, seed: model.fingerprint,
                             name: profile.displayName,
                             subtitle: model.activePersona == nil ? nil : "Persona",
-                            handle: profile.handle, bio: profile.bio,
+                            handle: profile.handle, moreHandles: profile.moreHandles ?? [], bio: profile.bio,
                             links: profile.links ?? [], isMine: true, signingKey: model.me(model.activePersona)?.card.signing, facts: facts) {
                     HStack(spacing: 8) {
                         ProfileActionTile(title: "Edit profile", symbol: "pencil", prominent: true) { edit() }
@@ -817,6 +824,8 @@ struct FoundProfileView: View {
     @State private var note = ""
     @State private var justSent = false
     @State private var reporting: ReportSubject?
+    /// Their other handles, confirmed.
+    @State private var moreHandles: [String] = []
 
     private var known: Contact? { model.visibleContacts.first { $0.fingerprint == profile.fingerprint } }
     private var requested: Bool { justSent || model.sentRequests.contains { $0.fingerprint == profile.fingerprint } }
@@ -826,8 +835,14 @@ struct FoundProfileView: View {
             ProfileHero(avatar: profile.avatar, seed: profile.fingerprint,
                         name: ProfileText.name(profile.name).isEmpty ? "Anonymous" : ProfileText.name(profile.name),
                         subtitle: model.isMine(profile.fingerprint) ? "This is you" : nil,
-                        handle: profile.handle, bio: ProfileText.bio(profile.bio),
+                        handle: profile.handle, moreHandles: moreHandles, bio: ProfileText.bio(profile.bio),
                         links: profile.links ?? [], isMine: model.isMine(profile.fingerprint), signingKey: profile.signingKey) { actions }
+                // Their other handles appear once each has been checked against the directory.
+                .task(id: profile.handle) {
+                    moreHandles = known?.moreHandles ?? []
+                    let confirmed = await model.confirmedHandles(of: profile)
+                    withAnimation(.snappy) { moreHandles = confirmed }
+                }
             if model.nameUnbacked(profile) {
                 Label("This answer for @\(profile.handle) couldn't be checked against the server's record of usernames. Compare safety numbers with them before you trust it.",
                       systemImage: "exclamationmark.triangle.fill")

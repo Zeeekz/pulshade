@@ -668,7 +668,7 @@ private struct HandleSettings: View {
 /// Every handle tied to the persona you're editing: up to three, each with a switch. A handle that's on is in the
 /// directory, leads to this profile and takes chat requests, and all that are on work at once. One that's off is
 /// kept for this persona for three months so nobody else can take it, and can be turned back on or let go of early.
-/// The main one is the one shown on the profile. A handle belongs to the persona that claimed it.
+/// The profile shows every handle that's on, the main one first. A handle belongs to the persona that claimed it.
 struct HandlesEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme

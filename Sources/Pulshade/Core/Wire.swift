@@ -200,8 +200,10 @@ enum Payload: Codable, Equatable {
     /// signed by the relay's issuer key); older apps skip it in turn.
     /// `stamp` (milliseconds, never lower than the last one this device sent) lets the receiver ignore an older profile that
     /// arrives after a newer one. Apps from before don't send it, and skip it.
+    /// `handles` are their other @handles in use, claims like `handle` and checked the same way. Apps from before skip them.
     case profile(name: String, avatar: Data?, color: Int?, banner: Data? = nil, bio: String? = nil, handle: String? = nil,
-                 links: [ProfileLink]? = nil, notes: [ProfileNote]? = nil, showcase: Showcase? = nil, stamp: UInt64? = nil)
+                 links: [ProfileLink]? = nil, notes: [ProfileNote]? = nil, showcase: Showcase? = nil, stamp: UInt64? = nil,
+                 handles: [String]? = nil)
     case message(WireMessage)
     /// The messages reached the device (`read` nil or false), or were seen in the open chat. Older apps ignore
     /// `read`, so a read receipt still counts as delivered there.
@@ -480,8 +482,22 @@ struct DirectoryProfile: Codable, Equatable {
     var links: [ProfileLink]? = nil
     /// Text notes this profile shows, public or locked with a password. Checked again by whoever reads them.
     var notes: [ProfileNote]? = nil
+    /// The other @handles this identity says it uses. Only a claim: each is shown once the directory has it under the
+    /// same key (`AppModel.confirmedHandles`). Entries from before don't have it.
+    var moreHandles: [String]? = nil
 
     var fingerprint: String { Identity.fingerprint(of: signingKey) }
+
+    /// How many handles an identity can use besides its main one (`AppModel.maxHandles` less one).
+    static let moreHandlesLimit = 2
+
+    /// The other handles a profile claims, tidied: valid, without the main one or repeats, and no more than an identity
+    /// can have.
+    static func claimedExtras(_ list: [String]?, main: String?) -> [String] {
+        var seen: Set<String> = []
+        return Array((list ?? []).prefix(8).compactMap(validHandle).filter { $0 != main && seen.insert($0).inserted }
+            .prefix(moreHandlesLimit))
+    }
 
     /// Short handles and brand names can only be claimed by the creator's key, which the relay enforces.
     static let reservedNames: Set<String> = ["zeekz", "pulshade", "official", "admin", "support", "help", "team", "security",

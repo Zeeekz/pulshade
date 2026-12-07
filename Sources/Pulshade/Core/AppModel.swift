@@ -1447,6 +1447,13 @@ final class AppModel {
                 for c in contacts(of: persona) { enqueue(profilePayload(persona, for: c.fingerprint), to: c) }
             }
         }
+        // And once now that a profile shows every handle in use, not only the main one.
+        if data.profileShared < 7 {
+            data.profileShared = 7
+            for persona in [nil] + data.personas.map(\.id) where !(profile(for: persona).moreHandles ?? []).isEmpty {
+                shareProfileSoon(persona)
+            }
+        }
         if fromBeforeDeviceKeys { restartSessionsFromBeforeDeviceKeys() }
         // Every unlock brings the saved format up to date, not only the one that restarted sessions: data left at 23 to 25
         // stayed there, and each start then took its shared groups for ones from before format 24 and closed them.
@@ -2321,7 +2328,8 @@ final class AppModel {
         return .profile(name: profile.name, avatar: profile.avatar, color: profile.color, banner: profile.banner,
                         bio: profile.bio.flatMap { $0.isEmpty ? nil : $0 }, handle: profile.handle,
                         links: Self.sharedLinks(profile), notes: Self.sharedNotes(profile, for: contact),
-                        showcase: sharedShowcase(persona), stamp: nextProfileStamp())
+                        showcase: sharedShowcase(persona), stamp: nextProfileStamp(),
+                        handles: profile.handle == nil || (profile.moreHandles ?? []).isEmpty ? nil : profile.moreHandles)
     }
 
     /// The last profile stamp this device used. Kept in memory: after a restart the clock is ahead of it anyway.
@@ -5554,6 +5562,9 @@ final class AppModel {
                                     sendID: Mailbox.sendID(for: invite.receiveKey), relay: invite.relay)
         card.links = Self.sharedLinks(profile)
         card.notes = Self.sharedNotes(profile)
+        // Every handle in use shows the others too.
+        let others = profile.activeHandles.filter { $0 != handle }
+        card.moreHandles = others.isEmpty ? nil : others
         let blob = try JSONEncoder.pulshade.encode(card)
         let updated = directoryStamp(handle)
         let message = Data("pulshade.dir.v1".utf8) + Data(handle.utf8) + withUnsafeBytes(of: updated.bigEndian) { Data($0) } + blob
@@ -5609,6 +5620,8 @@ final class AppModel {
         profile.updatedAt = Date()
         setProfile(profile, for: persona)
         save()
+        // Contacts and the other handles' listings learn of it.
+        shareProfileSoon(persona)
     }
 
     /// Makes one of the active persona's handles in use the main one, shown on its profile. The others stay in use.
@@ -5621,6 +5634,7 @@ final class AppModel {
         profile.updatedAt = Date()
         setProfile(profile, for: persona)
         save()
+        shareProfileSoon(persona)
     }
 
     /// Stops using one handle: it leaves the directory and is kept for this identity for three months (see
@@ -5643,6 +5657,7 @@ final class AppModel {
             }
         }
         save()
+        shareProfileSoon(persona)
     }
 
     /// Takes the active persona out of the directory and stops reading its request mailbox.
@@ -5658,6 +5673,7 @@ final class AppModel {
         profile.updatedAt = Date()
         setProfile(profile, for: persona)
         save()
+        shareProfileSoon(persona)
     }
 
     private func release(_ handle: String, persona: UUID?) async {
@@ -6920,6 +6936,12 @@ final class AppModel {
         profile.updatedAt = Date()
         setProfile(profile, for: persona)
         save()
+        shareProfileSoon(persona)
+    }
+
+    /// A moment after a change to a profile (or to the handles it's listed under): it goes to that identity's contacts,
+    /// and every handle in use is listed again with it.
+    private func shareProfileSoon(_ persona: UUID?) {
         let slot = persona?.uuidString ?? "main"
         profileTasks[slot]?.cancel()
         profileTasks[slot] = Task { [weak self] in
@@ -10634,7 +10656,7 @@ final class AppModel {
         case let .callEnd(id):
             guard call?.invite.id == id, call?.peer == fp, call?.persona == persona else { break }
             endCall(note: call?.phase == .ringing && call?.outgoing == false ? "Missed call" : nil, tell: false)
-        case let .profile(name, avatar, color, banner, bio, handle, links, notes, showcase, stamp):
+        case let .profile(name, avatar, color, banner, bio, handle, links, notes, showcase, stamp, handles):
             // An older profile arriving after a newer one (sent again, or delivered out of order) is ignored: it could
             // bring back a note taken away or an old wallet.
             if let stamp, let held = sender.profileStamp, stamp <= held { break }
@@ -10661,6 +10683,12 @@ final class AppModel {
             let claimed = handle.flatMap(DirectoryProfile.validHandle)
             if claimed != sender.handle { sender.handle = nil }
             if let claimed, claimed != sender.handle { confirmHandle(claimed, of: sender) }
+            // Their other handles: the ones already confirmed stay while they're still claimed, new ones are checked.
+            let extras = claimed == nil ? [] : DirectoryProfile.claimedExtras(handles, main: claimed)
+            let kept = (sender.moreHandles ?? []).filter { extras.contains($0) }
+            sender.moreHandles = kept.isEmpty ? nil : kept
+            claimedExtras["\(sender.persona?.uuidString ?? "")|\(fp)"] = extras
+            for extra in extras where !kept.contains(extra) { confirmHandle(extra, of: sender, extra: true) }
             // A picture bigger than any this app makes is not kept, so one contact can't fill the vault.
             sender.avatar = avatar.flatMap { $0.count <= Self.maxAvatarBytes ? $0 : nil }
             sender.banner = banner.flatMap { $0.count <= Self.maxBannerBytes ? $0 : nil }
@@ -11360,9 +11388,11 @@ final class AppModel {
     /// off as someone else's handle (or the creator's).
     /// Checks a handle a contact's profile claims. It waits a random while and goes on a connection used for nothing
     /// else, so the relay can't tie the lookup to the profile that just arrived, or to another persona's lookups.
-    private func confirmHandle(_ handle: String, of contact: Contact) {
+    /// `extra` is one of their other handles (`Contact.moreHandles`), kept only if they still claim it by then.
+    private func confirmHandle(_ handle: String, of contact: Contact, extra: Bool = false) {
         let (fp, persona) = (contact.fingerprint, contact.persona)
-        let check = "\(persona?.uuidString ?? "")|\(fp)"
+        let who = "\(persona?.uuidString ?? "")|\(fp)"
+        let check = extra ? who + "|" + handle : who
         guard handleChecks.insert(check).inserted else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(Double.random(in: 2...20)))
@@ -11371,10 +11401,38 @@ final class AppModel {
             self?.handleChecks.remove(check)
             guard let self, let found = try? await self.findProfile(handle, lane: lane), found.fingerprint == fp,
                   var current = self.contact(fp, in: persona) else { return }
-            current.handle = handle
+            if extra {
+                var list = current.moreHandles ?? []
+                guard self.claimedExtras[who]?.contains(handle) == true, handle != current.handle, !list.contains(handle),
+                      list.count < Self.maxHandles - 1 else { return }
+                list.append(handle)
+                current.moreHandles = list
+            } else {
+                current.handle = handle
+                current.moreHandles = current.moreHandles.flatMap { more in
+                    let rest = more.filter { $0 != handle }
+                    return rest.isEmpty ? nil : rest
+                }
+            }
             self.upsert(current)
             self.save()
         }
+    }
+
+    /// The other handles each contact's newest profile claims, by persona and fingerprint, while they're being checked.
+    /// Memory only: what has been confirmed is on the contact.
+    @ObservationIgnored private var claimedExtras: [String: [String]] = [:]
+
+    /// The other handles a profile found in the directory claims, each looked up (on a connection of its own, used once)
+    /// and given back only if the directory has it under the same key. So nobody can list a handle that isn't theirs.
+    func confirmedHandles(of profile: DirectoryProfile) async -> [String] {
+        var confirmed: [String] = []
+        for handle in DirectoryProfile.claimedExtras(profile.moreHandles, main: profile.handle) {
+            let lane = "lookup-once|" + UUID().uuidString
+            defer { RelayClient.retire(lane: lane) }
+            if let found = try? await findProfile(handle, lane: lane), found.signingKey == profile.signingKey { confirmed.append(handle) }
+        }
+        return confirmed
     }
 
     /// Read receipts go only in direct chats, only with the setting on, and never in a one-time chat.

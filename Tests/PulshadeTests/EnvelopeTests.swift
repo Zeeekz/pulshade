@@ -137,7 +137,7 @@ import Foundation
                                                   "collectibles": [worn, worn],
                                                   "links": [["kind": "github", "value": "https://github.com/octocat"]]]]
         let readProfile = try Payload.fromWire(JSONSerialization.data(withJSONObject: profile))
-        guard case let .profile(name, avatar, color, banner, bio, handle, links, notes, showcase, stamp) = readProfile else {
+        guard case let .profile(name, avatar, color, banner, bio, handle, links, notes, showcase, stamp, _) = readProfile else {
             Issue.record("not read as a profile: \(readProfile)")
             return
         }
