@@ -358,7 +358,7 @@ struct HeldJoin: Codable, Equatable, Identifiable {
     /// box, `boxed`, its number there, which is never acknowledged).
     var envelope: UInt64
     var seen: Date
-    /// The hash of the sealed request as it came (the same as `handledJoins` keeps), so the request is known again after a
+    /// The hash of the sealed request as it came (the same as `handledJoinsTimed` keeps), so the request is known again after a
     /// relaunch without being judged afresh by its age. Nil from before build 25.
     var digest: Data?
     /// When the sender sealed it: it is kept no longer than `JoinAsk.life` after. Nil from before build 25.
@@ -375,8 +375,8 @@ struct HeldJoin: Codable, Equatable, Identifiable {
     /// A request sealed longer ago than this goes, read for the first time or held already (the asker's app gives up then).
     static let maxAge = JoinAsk.life
     /// One first read later than this after it was sealed is never let in without an admin's yes, even through an open link:
-    /// the requests already dealt with are remembered only so far back (`handledJoins`), so an old one sent again (by the
-    /// relay, say) must not put someone back on its own.
+    /// an old one sent again (by the relay, say) must not put someone back on its own, should the note that it was dealt
+    /// with be gone (`SharedGroup.handledJoinsTimed` keeps it for a request's whole life, up to a ceiling).
     static let freshFor: TimeInterval = 86_400
     /// How far ahead of this phone's clock a request may say it was sealed (the asker's clock may be a little fast).
     static let clockSkew: TimeInterval = 600

@@ -270,7 +270,11 @@ struct SharedGroup: Codable, Equatable {
     var linksSealedTo: [Data]?
     var linksExposed: [Data]?
     /// As an admin: requests already dealt with (hash of the envelope), so the relay can't replay one to add someone again.
+    /// From before build 27, which kept the last thousand however old; moved into `handledJoinsTimed` at the next one.
     var handledJoins: [Data]?
+    /// The same, each with the hour it may be forgotten after (the 16 bytes of the hash, then hours since 1970 in four):
+    /// kept for as long as the request could still be taken (`HeldJoin.maxAge`), however many others come meanwhile.
+    var handledJoinsTimed: [Data]?
     /// When this device last asked for a key it missed (`Payload.groupKeyWanted`).
     var keyAskedAt: Date?
     /// When this device last asked the admin who invited it for the current key over their 1:1 chat.
@@ -388,4 +392,35 @@ struct RenewalMark: Codable, Equatable {
     var version: Int
 
     static let kept = 64
+}
+
+extension SharedGroup {
+    /// The most requests remembered as dealt with. One link lets in thirty an hour on its own (`admitsPerHour`), about
+    /// five thousand in the week a request lives, so this is several links at full rate; past it the oldest go.
+    static let handledCeiling = 20_000
+
+    /// Whether a request (by the hash of its envelope) was already dealt with.
+    func hasHandled(_ digest: Data) -> Bool {
+        handledJoins?.contains(digest) == true || handledJoinsTimed?.contains { $0.prefix(16) == digest } == true
+    }
+
+    /// Remembers a request as dealt with until it could no longer be taken anyway: a request is refused once it is
+    /// `HeldJoin.maxAge` old, and may be dated `HeldJoin.clockSkew` ahead of this phone's clock or the relay's (`ahead`,
+    /// whichever is later, as the check that takes a request goes by), so that long from then covers it. What is
+    /// forgotten goes by this phone's clock alone: a relay that says it is later can't make a phone forget sooner.
+    mutating func noteHandled(_ digest: Data, now: Date = Date(), ahead: Date? = nil, ceiling: Int = SharedGroup.handledCeiling) {
+        guard digest.count == 16, !hasHandled(digest) else { return }
+        func hour(_ date: Date) -> UInt32 { UInt32(clamping: Int(date.timeIntervalSince1970 / 3600)) }
+        func entry(_ digest: Data, until: UInt32) -> Data { digest + withUnsafeBytes(of: until.bigEndian) { Data($0) } }
+        let until = hour(max(now, ahead ?? now).addingTimeInterval(HeldJoin.maxAge + HeldJoin.clockSkew)) + 1
+        var timed = handledJoinsTimed ?? []
+        // The ones kept by count before: nothing says when they were dealt with, so they stay as long as one dealt with now.
+        for old in handledJoins ?? [] where old.count == 16 { timed.append(entry(old, until: until)) }
+        handledJoins = nil
+        let current = hour(now)
+        timed.removeAll { $0.count != 20 || $0.suffix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) } < current }
+        timed.append(entry(digest, until: until))
+        if timed.count > ceiling { timed.removeFirst(timed.count - ceiling) }
+        handledJoinsTimed = timed
+    }
 }

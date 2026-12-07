@@ -31,8 +31,7 @@ extension AppModel {
         settings.mods.removeAll { removed.contains($0) }
         settings.epoch = next.number
         settings.epochCheck = next.check
-        settings.version = shared.settings.version + 1
-        settings.sign(with: keys)
+        settings.sign(after: shared.settings, with: keys)
         guard shared.settings.accepts(settings), settings.fitsInMailbox else { return }
         if !hasReadThrough(at: i) { signedUnread[data.conversations[i].id, default: []].insert(settings.version) }
         // The key goes out in the old mailbox first, then the settings that move to it, in that order.
@@ -151,8 +150,7 @@ extension AppModel {
         next.mods = s.mods.map(swap)
         next.epoch = epoch.number
         next.epochCheck = epoch.check
-        next.version = s.version + 1
-        next.sign(with: old)
+        next.sign(after: s, with: old)
         guard s.accepts(next), next.fitsInMailbox else { return false }
         // Sealed to the new card too, so this account's other devices can open it before their settings move.
         let channel = s.kind == .channel
@@ -247,6 +245,7 @@ extension AppModel {
         counter.epoch = epoch.number
         counter.epochCheck = epoch.check
         counter.version = move.version
+        counter.previous = nil
         counter.sign(with: keys)
         if s.renewal(to: counter) != nil, counter.fitsInMailbox {
             let channel = s.kind == .channel

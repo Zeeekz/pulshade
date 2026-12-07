@@ -121,4 +121,126 @@ struct SignedHistoryTests {
         // Settings that leave it on sign the same bytes as before the field existed.
         #expect(!String(decoding: signedBefore, as: UTF8.self).contains("history"))
     }
+
+    /// Settings may name the version they were made from. A version that does is the next step only from that one; one
+    /// that doesn't is judged as before, and its signed bytes are what they were before the field existed. Nothing
+    /// writes the field yet: a version made here never carries it, even when the one it was made from does.
+    @Test func aVersionThatNamesTheOneBeforeItIsTakenOnlyFromThatOne() {
+        let owner = keys(), admin = keys(), member = keys(), mod = keys()
+        var base = GroupSettings(group: group, kind: .group, version: 1, epoch: 1, title: "Crew", owner: owner.publicKey,
+                                 admins: [admin.publicKey], mods: [mod.publicKey],
+                                 members: [owner, admin, member, mod].map { MemberCard.make($0, group: group, name: "m", avatar: nil, color: nil) },
+                                 epochCheck: GroupEpoch.fresh(number: 1).check)
+        base.sign(with: owner)
+        #expect(!String(decoding: base.signable(), as: UTF8.self).contains("previous"))
+        var other = base
+        other.title = "Other crew"
+        other.sign(with: owner)
+
+        func renamed(from made: GroupSettings?, by signer: GroupMemberKeys) -> GroupSettings {
+            var next = base
+            next.title = "Crew two"
+            next.version = 2
+            next.previous = made?.tieBreak
+            next.sign(with: signer)
+            return next
+        }
+        // Until the day every app in use knows the field, a version that carries it is refused, as older apps refuse it.
+        let before = GroupSettings.tieTakenFrom.addingTimeInterval(-1), after = GroupSettings.tieTakenFrom
+        #expect(base.accepts(renamed(from: nil, by: admin), now: before), "as before")
+        #expect(!base.accepts(renamed(from: base, by: admin), now: before))
+        #expect(!base.accepts(renamed(from: base, by: owner), now: before))
+        #expect(base.accepts(renamed(from: nil, by: admin), now: after), "as before")
+        #expect(base.accepts(renamed(from: base, by: admin), now: after))
+        #expect(base.accepts(renamed(from: base, by: owner), now: after))
+        #expect(!base.accepts(renamed(from: other, by: admin), now: after), "made from a version this device doesn't hold")
+        #expect(!base.accepts(renamed(from: other, by: owner), now: after))
+        // Signed again, the version before is still the same version.
+        var again = base
+        again.sign(with: owner)
+        #expect(again.accepts(renamed(from: base, by: admin), now: after))
+        // The tie is signed: changed or dropped on the way, the signature no longer fits.
+        var cut = renamed(from: base, by: admin)
+        cut.previous = nil
+        #expect(!cut.signatureIsValid && !base.accepts(cut, now: after))
+        var bent = renamed(from: base, by: admin)
+        bent.previous = other.tieBreak
+        #expect(!bent.signatureIsValid)
+        var short = base
+        short.version = 2
+        short.previous = Data(count: 8)
+        short.sign(with: owner)
+        #expect(!base.accepts(short, now: after), "not a hash")
+
+        // The other changes are judged with the tie set aside: a mod's removal, a member's own card.
+        var removal = base
+        removal.members.removeAll { $0.signingKey == member.publicKey }
+        removal.epoch = 2
+        removal.epochCheck = GroupEpoch.fresh(number: 2).check
+        removal.version = 2
+        removal.previous = base.tieBreak
+        removal.sign(with: mod)
+        #expect(base.accepts(removal, now: after) && !base.accepts(removal, now: before))
+        var card = base
+        card.members[2] = MemberCard.make(member, group: group, name: "new name", avatar: nil, color: nil)
+        card.version = 2
+        card.previous = base.tieBreak
+        card.sign(with: member)
+        #expect(base.accepts(card, now: after) && !base.accepts(card, now: before))
+
+        // The owner's jump past versions someone missed names a version they don't hold, and is still where the group is.
+        var jump = renamed(from: other, by: owner)
+        jump.version = 5
+        jump.sign(with: owner)
+        #expect(base.acceptsJump(jump, now: after) && !base.acceptsJump(jump, now: before))
+
+        // A version made from one that carries a tie doesn't take that tie along.
+        let held = renamed(from: base, by: admin)
+        var next = held
+        next.title = "Crew three"
+        next.sign(after: held, with: owner)
+        #expect(next.version == 3 && next.previous == nil && held.accepts(next, now: before) && held.accepts(next, now: after))
+    }
+
+    /// A join request dealt with is remembered for as long as it could still be taken, however many others are dealt
+    /// with meanwhile, and forgotten after; the ones an older build kept by count are carried over.
+    @Test func handledJoinRequestsAreRememberedForARequestsWholeLife() {
+        var shared = SharedGroup(settings: GroupSettings(group: group, kind: .group, version: 1, epoch: 1, title: "G", owner: Data.random(32), members: []),
+                                 epochs: [.fresh(number: 1)])
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let old = Data.random(16), first = Data.random(16)
+        shared.handledJoins = [old]
+        shared.noteHandled(first, now: start)
+        #expect(shared.handledJoins == nil && shared.hasHandled(old) && shared.hasHandled(first))
+        // More than the old limit of a thousand, over the next days.
+        for n in 0..<1_500 { shared.noteHandled(Data.random(16), now: start.addingTimeInterval(Double(n) * 200)) }
+        #expect(shared.hasHandled(first) && shared.hasHandled(old), "still inside a request's life")
+        #expect(shared.handledJoinsTimed?.count == 1_502)
+        shared.noteHandled(first, now: start.addingTimeInterval(86_400))
+        #expect(shared.handledJoinsTimed?.count == 1_502, "once each")
+        // Just before a request sealed then (even dated a little ahead) could no longer be taken: still known. After: gone.
+        let life = HeldJoin.maxAge + HeldJoin.clockSkew
+        shared.noteHandled(Data.random(16), now: start.addingTimeInterval(life - 60))
+        #expect(shared.hasHandled(first))
+        let late = Data.random(16)
+        shared.noteHandled(late, now: start.addingTimeInterval(life + 2 * 3600))
+        #expect(!shared.hasHandled(first) && !shared.hasHandled(old) && shared.hasHandled(late))
+        // Never more than the ceiling, the newest kept.
+        for _ in 0..<60 { shared.noteHandled(Data.random(16), now: start.addingTimeInterval(life + 2 * 3600), ceiling: 50) }
+        #expect(shared.handledJoinsTimed?.count == 50 && SharedGroup.handledCeiling >= 5_040 * 2, "room for links at full rate")
+        // A relay whose clock runs ahead takes requests dated by it, so the note lasts that much longer too.
+        var fast = SharedGroup(settings: shared.settings, epochs: [.fresh(number: 1)])
+        let early = Data.random(16)
+        fast.noteHandled(early, now: start, ahead: start.addingTimeInterval(3 * 86_400))
+        fast.noteHandled(Data.random(16), now: start.addingTimeInterval(life + 2 * 86_400))
+        #expect(fast.hasHandled(early))
+        fast.noteHandled(Data.random(16), now: start.addingTimeInterval(life + 3 * 86_400 + 2 * 3600))
+        #expect(!fast.hasHandled(early))
+        // Something that isn't a request's hash is not kept.
+        shared.noteHandled(Data.random(8), now: start)
+        #expect(!shared.hasHandled(Data.random(8)))
+        // It survives being saved and read back.
+        let back = try? JSONDecoder().decode(SharedGroup.self, from: (try? JSONEncoder().encode(shared)) ?? Data())
+        #expect(back?.handledJoinsTimed == shared.handledJoinsTimed)
+    }
 }

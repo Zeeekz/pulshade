@@ -1828,7 +1828,10 @@ struct AppData: Codable {
     /// (`pushConfirmed`), a relay backup still to be deleted (`backupDeleteOwed`), a received message's timer waiting to
     /// be seen (`Message.expiresAfter`), whether a file is up (`Message.fileUploaded`) and timer changes in order
     /// (`timerStamp`, `timerBy`). All optional.
-    static let currentFormat = 32
+    /// 33: join requests already dealt with, each kept for a request's whole life (`SharedGroup.handledJoinsTimed`, in
+    /// place of `handledJoins`), and a group's settings may name the version they were made from
+    /// (`GroupSettings.previous`, read and checked, not yet written). Both optional.
+    static let currentFormat = 33
     var profile = Profile()
     var contacts: [Contact] = []
     var invites: [OpenInvite] = []

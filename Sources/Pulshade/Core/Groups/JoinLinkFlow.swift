@@ -511,7 +511,7 @@ extension AppModel {
         let gid = data.conversations[i].wireID
         // One already dealt with, sent again (by the relay, say): nothing more to do.
         let digest = Data(SHA256.hash(data: envelope.blob).prefix(16))
-        if shared.handledJoins?.contains(digest) == true { return .done }
+        if shared.hasHandled(digest) { return .done }
         let cacheKey = digest.hex
         let request: JoinRequest
         let sealedAt: Date
@@ -600,12 +600,9 @@ extension AppModel {
         return .admit(request)
     }
 
-    /// Remembers a request as dealt with, for long enough that the relay can't replay it.
+    /// Remembers a request as dealt with for as long as it could still be taken, so the relay can't replay it.
     private func markHandled(_ digest: Data, at i: Int) {
-        var handled = data.conversations[i].shared?.handledJoins ?? []
-        guard !handled.contains(digest) else { return }
-        handled.append(digest)
-        data.conversations[i].shared?.handledJoins = Array(handled.suffix(1_000))
+        data.conversations[i].shared?.noteHandled(digest, ahead: RelayClock.now)
     }
 
     /// Tells the admins a request is waiting, at most once every ten minutes per group, without the name the requester

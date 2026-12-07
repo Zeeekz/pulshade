@@ -23,8 +23,7 @@ extension AppModel {
     func publishSettings(_ proposed: GroupSettings, at i: Int) -> Bool {
         guard let shared = data.conversations[i].shared, let keys = memberKeys(data.conversations[i].persona, group: data.conversations[i].wireID) else { return false }
         var next = proposed
-        next.version = shared.settings.version + 1
-        next.sign(with: keys)
+        next.sign(after: shared.settings, with: keys)
         guard shared.settings.accepts(next), next.fitsInMailbox else { return false }
         if !hasReadThrough(at: i) { signedUnread[data.conversations[i].id, default: []].insert(next.version) }
         data.conversations[i].shared?.movedOn(from: shared.settings)

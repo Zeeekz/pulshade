@@ -28,6 +28,15 @@ struct GroupSettings: Codable, Equatable {
     /// the newest posts from before they joined (`Payload.groupHistory`), and an admin's device signs a version turning it
     /// back on (`tendGroups`). Apps before build 24 can't check a version that says false (they don't know the field).
     var history: Bool?
+    /// The hash of the version this one was made from (that version's `tieBreak`), so a version is tied to the one
+    /// before it and not only judged by what changed. Nil leaves the signed bytes as they were. An app that doesn't know
+    /// the field can't check a version that carries it (as with `history`), so nothing writes it yet, and until
+    /// `tieTakenFrom` a version that carries it is refused here as well, exactly as those apps refuse it: taken sooner,
+    /// one member with a changed app could send such a version and leave everyone on an older app behind. From that day
+    /// it is taken when it names the version held (`accepts`); writing it comes in a build after.
+    var previous: Data?
+    /// 1 June 2027, by this phone's clock: by then the apps from before build 27 are long out of use.
+    static let tieTakenFrom = Date(timeIntervalSince1970: 1_811_808_000)
     /// Who signed this version, and the signature.
     var signer = Data()
     var signature = Data()
@@ -44,6 +53,14 @@ struct GroupSettings: Codable, Equatable {
     mutating func sign(with keys: GroupMemberKeys) {
         signer = keys.publicKey
         signature = (try? keys.signing.signature(for: signable())) ?? Data()
+    }
+
+    /// Numbers this the version after `base` and signs it. The tie to `base` isn't written yet (see `previous`), and one
+    /// `base` itself carries, to the version before it, must not ride along into this one.
+    mutating func sign(after base: GroupSettings, with keys: GroupMemberKeys) {
+        version = base.version + 1
+        previous = nil
+        sign(with: keys)
     }
 
     var signatureIsValid: Bool {
@@ -71,7 +88,7 @@ struct GroupSettings: Codable, Equatable {
     func wellFormed() -> Bool {
         let keys = members.map(\.signingKey)
         guard groupNumberRange.contains(version), groupNumberRange.contains(epoch), (avatar?.count ?? 0) <= 64 * 1024,
-              epochCheck?.count == 32, members.allSatisfy({ $0.avatar == nil }) else { return false }
+              epochCheck?.count == 32, previous.map({ $0.count == 32 }) ?? true, members.allSatisfy({ $0.avatar == nil }) else { return false }
         return Set(keys).count == keys.count && keys.contains(owner) && members.allSatisfy { $0.verified(group: group) }
             && admins.allSatisfy(keys.contains) && mods.allSatisfy(keys.contains) && members.count <= Self.maxMembers
             && title.count <= 100 && (about?.count ?? 0) <= 500 && title.utf8.count <= 400 && (about?.utf8.count ?? 0) <= 2_000
@@ -171,18 +188,21 @@ struct GroupSettings: Codable, Equatable {
 
     /// A version further on than the next, signed by the owner: the owner may change anything (but who owns it), so a
     /// member who missed versions in between can catch up on it.
-    func acceptsJump(_ next: GroupSettings) -> Bool {
-        groupNumberRange.contains(next.version) && next.group == group && next.kind == kind && next.version > version
+    func acceptsJump(_ next: GroupSettings, now: Date = Date()) -> Bool {
+        (next.previous == nil || now >= Self.tieTakenFrom) && groupNumberRange.contains(next.version) && next.group == group && next.kind == kind && next.version > version
             && next.signer == owner && next.owner == owner && next.epoch >= epoch && next.signatureIsValid && next.wellFormed()
     }
 
     /// Whether `next` may replace this version: signed by its signer, numbered one on, well-formed, for the same group,
     /// and every change in it is one its signer may make.
-    func accepts(_ next: GroupSettings) -> Bool {
+    func accepts(_ next: GroupSettings, now: Date = Date()) -> Bool {
         // The cheap checks first (numbers, signer's place and role, what changed), the signature and the cards, which
         // cost a signature check each, only for a version that could be accepted at all.
         guard groupNumberRange.contains(next.version), next.group == group, next.kind == kind, next.version == version + 1,
               next.epoch == epoch || next.epoch == epoch + 1, isMember(next.signer), allowsChange(to: next) else { return false }
+        // Made from another version than this one (a branch this device isn't on): not the next step from here. And
+        // not taken at all before the day every app in use knows the field.
+        if let made = next.previous, now < Self.tieTakenFrom || made != tieBreak { return false }
         return next.signatureIsValid && next.wellFormed()
     }
 
@@ -204,6 +224,7 @@ struct GroupSettings: Codable, Equatable {
         expected.version = next.version
         expected.epoch = next.epoch
         expected.epochCheck = next.epochCheck
+        expected.previous = next.previous
         expected.signer = next.signer
         expected.signature = next.signature
         return expected == next ? (who, new) : nil
@@ -233,6 +254,7 @@ struct GroupSettings: Codable, Equatable {
             expected.version = next.version
             expected.epoch = next.epoch
             expected.epochCheck = next.epochCheck
+            expected.previous = next.previous
             expected.signer = next.signer
             expected.signature = next.signature
             return added.isEmpty && !removed.isEmpty && removed.allSatisfy { !isAdmin($0) && !mods.contains($0) } && expected == next
@@ -243,6 +265,7 @@ struct GroupSettings: Codable, Equatable {
             expected.members[i] = theirs
         }
         expected.version = next.version
+        expected.previous = next.previous
         expected.signer = next.signer
         expected.signature = next.signature
         return expected == next
