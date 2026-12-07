@@ -102,6 +102,9 @@ final class AppModel {
     var personaFlash: PersonaFlash?
     /// The chat on screen, so incoming messages there don't count as unread.
     var openConversation: Conversation.ID?
+    /// Asks a chat to open its search: with `query` already typed, and at one message if `target` is set (a message
+    /// picked from the chat list's search). Memory only, and cleared by the chat as it takes it.
+    var chatFind: ChatFind?
     /// Contacts whose "compare your Pulse check" prompt was put away this time the app is open. Only in memory: which
     /// contacts you verified is in the vault, and a list of names on disk outside it would say who you talk to.
     var verifyPromptDismissed: Set<String> = []
@@ -1454,6 +1457,7 @@ final class AppModel {
                 shareProfileSoon(persona)
             }
         }
+        recheckClaimedHandles()
         if fromBeforeDeviceKeys { restartSessionsFromBeforeDeviceKeys() }
         // Every unlock brings the saved format up to date, not only the one that restarted sessions: data left at 23 to 25
         // stayed there, and each start then took its shared groups for ones from before format 24 and closed them.
@@ -4449,6 +4453,15 @@ final class AppModel {
     func togglePin(_ id: Conversation.ID) {
         guard let i = index(of: id) else { return }
         withAnimation(.snappy) { data.conversations[i].pinned.toggle() }
+        save()
+    }
+
+    /// Gives one chat a look of its own, or (nil) puts it back to the app's chat background.
+    func setBackdrop(_ style: ChatBackground.Style?, in id: Conversation.ID) {
+        guard let i = index(of: id), data.conversations[i].backdrop != style else { return }
+        withAnimation(.smooth(duration: 0.35)) {
+            data.conversations[i].backdrop = style.flatMap { ChatBackground.Style.builtIn.contains($0) ? $0 : nil }
+        }
         save()
     }
 
@@ -8813,6 +8826,7 @@ final class AppModel {
         }
         collectiblesTick()
         giftsTick()
+        scheduledTick()
     }
 
     private func startSync() {
@@ -10715,7 +10729,7 @@ final class AppModel {
             let extras = claimed == nil ? [] : DirectoryProfile.claimedExtras(handles, main: claimed)
             let kept = (sender.moreHandles ?? []).filter { extras.contains($0) }
             sender.moreHandles = kept.isEmpty ? nil : kept
-            claimedExtras["\(sender.persona?.uuidString ?? "")|\(fp)"] = extras
+            sender.claimedHandles = extras.isEmpty ? nil : extras
             for extra in extras where !kept.contains(extra) { confirmHandle(extra, of: sender, extra: true) }
             // A picture bigger than any this app makes is not kept, so one contact can't fill the vault.
             sender.avatar = avatar.flatMap { $0.count <= Self.maxAvatarBytes ? $0 : nil }
@@ -11429,7 +11443,7 @@ final class AppModel {
                   var current = self.contact(fp, in: persona) else { return }
             if extra {
                 var list = current.moreHandles ?? []
-                guard self.claimedExtras[who]?.contains(handle) == true, handle != current.handle, !list.contains(handle),
+                guard current.claimedHandles?.contains(handle) == true, handle != current.handle, !list.contains(handle),
                       list.count < Self.maxHandles - 1 else { return }
                 list.append(handle)
                 current.moreHandles = list
@@ -11468,9 +11482,18 @@ final class AppModel {
         return nil
     }
 
-    /// The other handles each contact's newest profile claims, by persona and fingerprint, while they're being checked.
-    /// Memory only: what has been confirmed is on the contact.
-    @ObservationIgnored private var claimedExtras: [String: [String]] = [:]
+    /// Checks again the handles contacts claim that weren't confirmed before the app last closed (or whose check never
+    /// reached the relay). A few at a time, each after its own wait and on its own connection, like any other check.
+    func recheckClaimedHandles() {
+        var left = 10
+        for c in data.contacts where !c.isSelf {
+            for handle in DirectoryProfile.claimedExtras(c.claimedHandles, main: c.handle) where c.moreHandles?.contains(handle) != true {
+                guard left > 0 else { return }
+                left -= 1
+                confirmHandle(handle, of: c, extra: true)
+            }
+        }
+    }
 
     /// The other handles a profile found in the directory claims, each looked up (on a connection of its own, used once)
     /// and given back only if the directory has it under the same key. So nobody can list a handle that isn't theirs.
@@ -12285,6 +12308,8 @@ extension AppModel {
         // Nor the last posts of groups you left or deleted, or the notes of when your messages were handed to the relay:
         // both are about chat on this device.
         kept.partingPosts = []
+        // Nor messages waiting for their time: chat that hasn't been sent is still chat.
+        kept.scheduled = nil
         kept.seenNames = nil
         kept.nameAlerts = nil
         kept.nameReports = nil

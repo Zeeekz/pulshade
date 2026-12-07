@@ -87,7 +87,12 @@ struct ChatSearchResults: View {
             if !messages.isEmpty {
                 header("Messages")
                 ForEach(messages, id: \.message.id) { hit in
-                    Button { model.markRead(hit.chat.id); open(hit.chat.id) } label: { MessageHit(chat: hit.chat, message: hit.message) }
+                    Button {
+                        // The chat opens at the message, with the same words in its own search.
+                        model.chatFind = ChatFind(conversation: hit.chat.id, query: bare, target: hit.message.id)
+                        model.markRead(hit.chat.id)
+                        open(hit.chat.id)
+                    } label: { MessageHit(chat: hit.chat, message: hit.message) }
                         .buttonStyle(.plain)
                 }
             }

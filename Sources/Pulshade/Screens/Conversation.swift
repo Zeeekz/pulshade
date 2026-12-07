@@ -47,6 +47,17 @@ struct ConversationView: View {
     @State private var dismissedPreview: String?
     @State private var previewTask: Task<Void, Never>?
     @State private var flash: UUID?
+    /// Search inside this chat: the words, the messages that have them (oldest first) and the one being looked at.
+    /// Kept only while the chat is open; nothing typed here is saved.
+    @State private var finding = false
+    @State private var findText = ""
+    @State private var findHits: [UUID] = []
+    @State private var findAt = 0
+    /// A message the list should scroll to, set from outside the list.
+    @State private var jumpRequest: UUID?
+    /// The "Send later" sheet for what is typed.
+    @State private var scheduling = false
+    @FocusState private var findFocused: Bool
     /// Messages from someone you blocked that you tapped to show.
     @State private var shownBlocked: Set<UUID> = []
     /// The chat follows the bottom as it fills and settles, until you scroll away from it yourself.
@@ -83,6 +94,7 @@ struct ConversationView: View {
         if let c = model.conversation(id), model.belongsHere(c) {
             VStack(spacing: 0) {
                 header(c)
+                if finding { findBar(c) }
                 strangerBar(c)
                 verifyPrompt(c)
                 messages(c)
@@ -109,8 +121,9 @@ struct ConversationView: View {
                 }
             }
             // Fills the whole screen, keyboard or not, so the background doesn't jump when it opens.
-            .background { ChatBackdrop(background: model.data.chatBackground, theme: model.theme).equatable().ignoresSafeArea() }
+            .background { ChatBackdrop(background: model.data.chatBackground.with(c.backdrop), theme: model.theme).equatable().ignoresSafeArea() }
             .onAppear {
+                takeFind(c)
                 model.openConversation = id
                 model.markRead(id)
                 model.readySendLane(for: id)
@@ -132,6 +145,8 @@ struct ConversationView: View {
                 #endif
             }
             .onChange(of: c.messages.count) { model.markRead(id) }
+            .onChange(of: model.chatFind) { takeFind(c) }
+            .onChange(of: findText) { search(c, keeping: nil) }
             .onChange(of: swiping) { _, held in
                 guard !held else { return }
                 // A moment later: a swipe that did end has by then been dealt with where it ended.
@@ -142,6 +157,18 @@ struct ConversationView: View {
                 }
             }
             .sheet(isPresented: $showInfo) { ConversationInfo(id: id) }
+            .sheet(isPresented: $scheduling) {
+                ScheduleSheet(text: draft.trimmingCharacters(in: .whitespacesAndNewlines)) { date in
+                    guard model.schedule(draft, at: date, in: id) else { return }
+                    Haptics.snap()
+                    draft = ""
+                    picks = []
+                    draftPreview = nil
+                    dismissedPreview = nil
+                    previewTask?.cancel()
+                }
+                .presentationDetents([.medium, .large])
+            }
             .alert("Anonymous voice note not sent", isPresented: Binding(get: { anonymousProblem != nil },
                                                                           set: { if !$0 { anonymousProblem = nil } })) {
                 Button("OK", role: .cancel) { anonymousProblem = nil }
@@ -157,6 +184,86 @@ struct ConversationView: View {
                 QuickSendSheet(conversation: id).presentationDetents([.medium, .large])
             }
         }
+    }
+
+    // MARK: Search in this chat
+
+    /// Takes a request to open the search (from the chat's details, or a message picked in the chat list's search).
+    private func takeFind(_ c: Conversation) {
+        guard let ask = model.chatFind, ask.conversation == id else { return }
+        model.chatFind = nil
+        withAnimation(.snappy(duration: 0.25)) { finding = true }
+        findText = ask.query
+        search(c, keeping: ask.target)
+        if let target = ask.target {
+            // A moment later, once the list is there to scroll.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { jumpRequest = target }
+        } else {
+            findFocused = true
+        }
+    }
+
+    /// Finds the messages with the words in them and goes to the newest, or stays on `keeping` if it is one of them.
+    private func search(_ c: Conversation, keeping: UUID?) {
+        findHits = ChatFind.hits(findText, in: c.messages) { model.foldedAsBlocked($0, in: c) && !shownBlocked.contains($0.id) }
+        if let keeping, let at = findHits.firstIndex(of: keeping) {
+            findAt = at
+        } else {
+            findAt = max(0, findHits.count - 1)
+            if finding, let last = findHits.last { jumpRequest = last }
+        }
+    }
+
+    private func step(_ by: Int) {
+        guard !findHits.isEmpty else { return }
+        findAt = (findAt + by + findHits.count) % findHits.count
+        Haptics.tick()
+        jumpRequest = findHits[findAt]
+    }
+
+    private func findBar(_ c: Conversation) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.faint)
+                TextField("", text: $findText, prompt: Text("Search this chat").foregroundStyle(Ink.faint))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Ink.text)
+                    .focused($findFocused)
+                    .submitLabel(.search)
+                    .onSubmit { step(-1) }
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    #endif
+                if !findText.isEmpty {
+                    Text(findHits.isEmpty ? "None" : "\(findHits.count - findAt) of \(findHits.count)")
+                        .font(.system(size: 12)).monospacedDigit().foregroundStyle(Ink.faint)
+                        .accessibilityLabel(findHits.isEmpty ? "No messages found" : "Message \(findHits.count - findAt) of \(findHits.count), newest first")
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(Ink.raised, in: .rect(cornerRadius: 10, style: .continuous))
+            // Up goes to older messages, down to newer, as they sit on the page.
+            Button { step(-1) } label: { Image(systemName: "chevron.up") }
+                .buttonStyle(BarButtonStyle()).disabled(findHits.count < 2).accessibilityLabel("Older match")
+            Button { step(1) } label: { Image(systemName: "chevron.down") }
+                .buttonStyle(BarButtonStyle()).disabled(findHits.count < 2).accessibilityLabel("Newer match")
+            Button("Done") {
+                findFocused = false
+                withAnimation(.snappy(duration: 0.25)) { finding = false }
+                findText = ""
+                findHits = []
+            }
+            .buttonStyle(.plain)
+            .font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.accent)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Ink.base)
+        .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     // MARK: Header
@@ -575,6 +682,11 @@ struct ConversationView: View {
             .onTapGesture { focused = false }
             #endif
             .onChange(of: id) { shown = Self.page }
+            .onChange(of: jumpRequest) { _, target in
+                guard let target else { return }
+                jumpRequest = nil
+                jump(to: target, proxy: proxy)
+            }
             .onChange(of: c.messages.count) { old, new in
                 // The page grows with what arrives, so nothing drops off its top while you read.
                 if new > old, old > 0 { shown += new - old }
@@ -727,6 +839,7 @@ struct ConversationView: View {
 
     private func composer(_ c: Conversation) -> some View {
         VStack(spacing: 8) {
+            ScheduledBar(conversation: id)
             let suggestions = mentionSuggestions(c)
             if !suggestions.isEmpty {
                 VStack(spacing: 0) {
@@ -867,6 +980,12 @@ struct ConversationView: View {
                             .buttonStyle(BarButtonStyle(prominent: true, size: Self.barHeight))
                             .keyboardShortcut(.return, modifiers: .command)
                             .accessibilityLabel("Send")
+                            // Held: a plain text message can be set to go later.
+                            .contextMenu {
+                                if canSchedule {
+                                    Button { focused = false; scheduling = true } label: { Label("Send later…", systemImage: "clock") }
+                                }
+                            }
                             // A video still being made ready can't go yet.
                             .disabled(videoDraft?.preparing == true)
                             .opacity(videoDraft?.preparing == true ? 0.4 : 1)
@@ -995,6 +1114,12 @@ struct ConversationView: View {
                 videoDraft = VideoDraft(preparing: false, failed: true)
             }
         }
+    }
+
+    /// Only words can wait: no photos, video, reply or voice note with them.
+    private var canSchedule: Bool {
+        attachments.isEmpty && videoDraft == nil && replyingTo == nil
+            && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func send() {
@@ -2287,6 +2412,23 @@ struct ConversationInfo: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(Ink.text)
                         Spacer()
+                        // A look for this chat alone, from the built-in ones.
+                        Menu {
+                            Picker("Background", selection: Binding(get: { c.backdrop }, set: { model.setBackdrop($0, in: id) })) {
+                                Text("Same as other chats").tag(ChatBackground.Style?.none)
+                                ForEach(ChatBackground.Style.builtIn) { Text($0.name).tag(ChatBackground.Style?.some($0)) }
+                            }
+                        } label: { Image(systemName: "paintbrush") }
+                            .buttonStyle(IconButtonStyle(size: 26))
+                            .accessibilityLabel("Background for this chat")
+                        if !c.messages.isEmpty {
+                            Button {
+                                model.chatFind = ChatFind(conversation: id, query: "", target: nil)
+                                dismiss()
+                            } label: { Image(systemName: "magnifyingglass") }
+                                .buttonStyle(IconButtonStyle(size: 26))
+                                .accessibilityLabel("Search this chat")
+                        }
                         Button { dismiss() } label: { Image(systemName: "xmark") }
                             .buttonStyle(IconButtonStyle(size: 26))
                             .keyboardShortcut(.cancelAction)

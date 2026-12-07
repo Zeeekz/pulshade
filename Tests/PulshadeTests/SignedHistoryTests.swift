@@ -228,6 +228,17 @@ struct SignedHistoryTests {
         // Never more than the ceiling, the newest kept.
         for _ in 0..<60 { shared.noteHandled(Data.random(16), now: start.addingTimeInterval(life + 2 * 3600), ceiling: 50) }
         #expect(shared.handledJoinsTimed?.count == 50 && SharedGroup.handledCeiling >= 5_040 * 2, "room for links at full rate")
+        // Requests turned away go first when the list is full: thousands of them can't push out one that was let in.
+        var flooded = SharedGroup(settings: shared.settings, epochs: [.fresh(number: 1)])
+        let letIn = Data.random(16)
+        flooded.noteHandled(letIn, now: start, ceiling: 50)
+        for _ in 0..<500 { flooded.noteHandled(Data.random(16), turnedAway: true, now: start, ceiling: 50) }
+        #expect(flooded.hasHandled(letIn) && flooded.handledJoinsTimed?.count == 50)
+        // A phone whose clock is set far ahead for a while forgets nothing the relay's clock says could still come back.
+        var jumped = SharedGroup(settings: shared.settings, epochs: [.fresh(number: 1)])
+        jumped.noteHandled(letIn, now: start, ahead: start)
+        jumped.noteHandled(Data.random(16), now: start.addingTimeInterval(30 * 86_400), ahead: start.addingTimeInterval(3600))
+        #expect(jumped.hasHandled(letIn))
         // A relay whose clock runs ahead takes requests dated by it, so the note lasts that much longer too.
         var fast = SharedGroup(settings: shared.settings, epochs: [.fresh(number: 1)])
         let early = Data.random(16)

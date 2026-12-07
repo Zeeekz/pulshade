@@ -48,6 +48,14 @@ struct ChatBackground: Codable, Equatable {
 
     init() {}
 
+    /// This background with one chat's own look in place of its style, if that chat has one.
+    func with(_ own: Style?) -> ChatBackground {
+        guard let own, Style.builtIn.contains(own) else { return self }
+        var next = self
+        next.style = own
+        return next
+    }
+
     /// What is actually drawn with this theme: the theme's own look when none is picked, or when a photo is picked
     /// but isn't here (it never travels in the backup).
     func shown(in theme: Theme) -> Style {

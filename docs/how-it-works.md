@@ -359,6 +359,12 @@ clock still shows and sends the right times.
 
 ## The servers and the network
 
+**Scheduled messages and search.** A text message can be set to go later (hold the send button). It waits in the
+vault on your device, sealed like the rest and gone with Burn, and is never part of the sealed backup. Nothing is
+handed to the server early: your own phone sends it when the time comes, so it goes only while the app is open and
+unlocked, or the next time it is. Searching inside a chat reads the messages already open in memory; the words you
+type are not saved or sent. A chat can also be given a background of its own, which is kept on the device only.
+
 **Pulshade's servers.** The official app talks to Pulshade's own servers and no others, apart from those listed
 under "Outside the app" in the [Privacy Policy](privacy-policy.md) (Apple's push service, link previews you turn on and
 bridges). An invite, profile,

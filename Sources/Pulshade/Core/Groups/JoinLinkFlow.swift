@@ -541,7 +541,7 @@ extension AppModel {
             return .done
         }
         let key = request.card.signingKey
-        if shared.links?.bans.contains(key) == true { answer(.declined(group: gid), to: request, at: i); markHandled(digest, at: i); return .done }
+        if shared.links?.bans.contains(key) == true { answer(.declined(group: gid), to: request, at: i); markHandled(digest, at: i, turnedAway: true); return .done }
         if shared.settings.isMember(key) {
             // In already: the answer may have gone astray, so it goes again, but only from the phone that lets people in
             // through this link and not more than once a day per person.
@@ -552,7 +552,7 @@ extension AppModel {
         }
         guard current.isOpen(), shared.settings.members.count < GroupSettings.maxMembers else {
             answer(.declined(group: gid), to: request, at: i)
-            markHandled(digest, at: i)
+            markHandled(digest, at: i, turnedAway: true)
             return .done
         }
         let recent = (joinAdmits[link.id] ?? []).filter { Date().timeIntervalSince($0) < 3600 }
@@ -601,8 +601,8 @@ extension AppModel {
     }
 
     /// Remembers a request as dealt with for as long as it could still be taken, so the relay can't replay it.
-    private func markHandled(_ digest: Data, at i: Int) {
-        data.conversations[i].shared?.noteHandled(digest, ahead: RelayClock.now)
+    private func markHandled(_ digest: Data, at i: Int, turnedAway: Bool = false) {
+        data.conversations[i].shared?.noteHandled(digest, turnedAway: turnedAway, ahead: RelayClock.now)
     }
 
     /// Tells the admins a request is waiting, at most once every ten minutes per group, without the name the requester

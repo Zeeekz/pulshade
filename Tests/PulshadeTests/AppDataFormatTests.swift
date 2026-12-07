@@ -99,7 +99,7 @@ struct AppDataFormatTests {
                           "inviteRelay", "invites", "joinAsks", "mediaFillers", "nameAlerts", "nameChain", "nameHeadMisses", "nameLetGo",
                           "nameReports", "nameSlips", "nameTrouble", "nameUnchecked", "nameUncheckedAt", "nameWaiting", "nameWitnessAsked",
                           "nameWitnessed", "namesToRelease", "outbox", "ownNameVersions", "panicSeed", "partingPosts", "pendingBackupForget",
-                          "personas", "profile", "profileShared", "publicNames", "pushConfirmed", "relay", "requests", "security", "seenEnvelopes",
+                          "personas", "profile", "profileShared", "publicNames", "pushConfirmed", "relay", "requests", "scheduled", "security", "seenEnvelopes",
                           "seenNames", "sentDigests", "setAside", "setAsideUnseen", "shortLinks", "stories", "storyChoices", "theme"]
     /// `nameBadge` joined in 30 before that format shipped, so no bump.
     /// The collectible fields (`badge`, `collectibles`, `collectionCode`, `collectibleCodes`) were removed without a bump on
@@ -107,8 +107,8 @@ struct AppDataFormatTests {
     /// `quietHandles` joined in 33 before that format shipped, so no bump.
     static let profileKeys = ["avatar", "banner", "bio", "color", "format", "handle", "links",
                               "moreHandles", "name", "nameBadge", "notes", "quietHandles", "showcase", "updatedAt"]
-    /// A contact's `moreHandles` joined in 33 before that format shipped, so no bump.
-    static let contactKeys = ["addedAt", "agreementKey", "avatar", "awaitingAcceptance", "banner", "bio", "color", "contested", "departing", "devices",
+    /// A contact's `moreHandles` and `claimedHandles` joined in 33 before that format shipped, so no bump.
+    static let contactKeys = ["addedAt", "agreementKey", "avatar", "awaitingAcceptance", "banner", "bio", "claimedHandles", "color", "contested", "departing", "devices",
                               "fingerprint", "followLater", "formerMailboxes", "handle", "hidden", "isSelf", "knownWallets", "links", "mailboxSince", "moreHandles", "moreSpares", "movedHeard", "name", "nickname", "notes", "oldSpares", "persona", "pq", "pqCardSent", "pqCommit", "profileStamp", "receiveKey", "relay", "revoked",
                               "showcase", "signingKey", "spare", "toldPresence", "tooOld", "unlinked", "verified", "viaCode", "walletChangedAt", "wantsMyPresence"]
 }

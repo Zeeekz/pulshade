@@ -274,6 +274,7 @@ struct SharedGroup: Codable, Equatable {
     var handledJoins: [Data]?
     /// The same, each with the hour it may be forgotten after (the 16 bytes of the hash, then hours since 1970 in four):
     /// kept for as long as the request could still be taken (`HeldJoin.maxAge`), however many others come meanwhile.
+    /// One more byte, a 1, marks a request that was turned away: those go first when the list is full.
     var handledJoinsTimed: [Data]?
     /// When this device last asked for a key it missed (`Payload.groupKeyWanted`).
     var keyAskedAt: Date?
@@ -407,20 +408,37 @@ extension SharedGroup {
     /// Remembers a request as dealt with until it could no longer be taken anyway: a request is refused once it is
     /// `HeldJoin.maxAge` old, and may be dated `HeldJoin.clockSkew` ahead of this phone's clock or the relay's (`ahead`,
     /// whichever is later, as the check that takes a request goes by), so that long from then covers it. What is
-    /// forgotten goes by this phone's clock alone: a relay that says it is later can't make a phone forget sooner.
-    mutating func noteHandled(_ digest: Data, now: Date = Date(), ahead: Date? = nil, ceiling: Int = SharedGroup.handledCeiling) {
+    /// forgotten goes by the earlier of this phone's clock and the relay's (the same `ahead`): a relay that says it is
+    /// later can't make a phone forget sooner, and a phone whose clock was set ahead for a while doesn't forget what a
+    /// replay could still bring back once the clock is right again.
+    /// `turnedAway` marks a request that was refused (a banned key, a closed or full link). Anyone can send those by the
+    /// thousand, so when the list is full they go first: they can't push out the note of someone who was let in, whose
+    /// request replayed would add them again.
+    mutating func noteHandled(_ digest: Data, turnedAway: Bool = false, now: Date = Date(), ahead: Date? = nil,
+                              ceiling: Int = SharedGroup.handledCeiling) {
         guard digest.count == 16, !hasHandled(digest) else { return }
         func hour(_ date: Date) -> UInt32 { UInt32(clamping: Int(date.timeIntervalSince1970 / 3600)) }
-        func entry(_ digest: Data, until: UInt32) -> Data { digest + withUnsafeBytes(of: until.bigEndian) { Data($0) } }
+        func entry(_ digest: Data, until: UInt32, away: Bool = false) -> Data {
+            digest + withUnsafeBytes(of: until.bigEndian) { Data($0) } + (away ? Data([1]) : Data())
+        }
         let until = hour(max(now, ahead ?? now).addingTimeInterval(HeldJoin.maxAge + HeldJoin.clockSkew)) + 1
         var timed = handledJoinsTimed ?? []
         // The ones kept by count before: nothing says when they were dealt with, so they stay as long as one dealt with now.
         for old in handledJoins ?? [] where old.count == 16 { timed.append(entry(old, until: until)) }
         handledJoins = nil
-        let current = hour(now)
-        timed.removeAll { $0.count != 20 || $0.suffix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) } < current }
-        timed.append(entry(digest, until: until))
-        if timed.count > ceiling { timed.removeFirst(timed.count - ceiling) }
+        let current = hour(min(now, ahead ?? now))
+        timed.removeAll { ($0.count != 20 && $0.count != 21) || $0.dropFirst(16).prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) } < current }
+        timed.append(entry(digest, until: until, away: turnedAway))
+        if timed.count > ceiling {
+            // The oldest of the ones turned away first, then the oldest of the rest.
+            var over = timed.count - ceiling
+            timed.removeAll { one in
+                guard over > 0, one.count == 21 else { return false }
+                over -= 1
+                return true
+            }
+            if over > 0 { timed.removeFirst(over) }
+        }
         handledJoinsTimed = timed
     }
 }

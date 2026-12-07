@@ -210,6 +210,9 @@ struct Contact: Codable, Identifiable {
     var handle: String?
     /// Their other @handles in use, each kept only once the directory confirmed it the same way.
     var moreHandles: [String]? = nil
+    /// The other handles their newest profile says they use, checked or not. One not in `moreHandles` yet is still to be
+    /// checked, which is done again at the next unlock if the app closed first.
+    var claimedHandles: [String]? = nil
     /// You checked their safety code in person.
     var verified = false
     var signingKey: Data
@@ -300,7 +303,7 @@ struct Contact: Codable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case fingerprint, name, nickname, avatar, banner, color, bio, links, walletChangedAt, knownWallets, profileStamp, notes, showcase, handle, moreHandles, verified, signingKey, agreementKey, devices, receiveKey, relay
+        case fingerprint, name, nickname, avatar, banner, color, bio, links, walletChangedAt, knownWallets, profileStamp, notes, showcase, handle, moreHandles, claimedHandles, verified, signingKey, agreementKey, devices, receiveKey, relay
         case hidden, isSelf, awaitingAcceptance, addedAt, persona, wantsMyPresence, toldPresence, spare, oldSpares, moreSpares, departing, pq, pqCommit, pqCardSent, tooOld, revoked, contested, unlinked
         case viaCode, mailboxSince, formerMailboxes, movedHeard
         // Single-device fields from before linked devices.
@@ -327,6 +330,7 @@ struct Contact: Codable, Identifiable {
         showcase = try? c.decodeIfPresent(Showcase.self, forKey: .showcase)
         handle = try c.decodeIfPresent(String.self, forKey: .handle)
         moreHandles = try c.decodeIfPresent([String].self, forKey: .moreHandles)
+        claimedHandles = try? c.decodeIfPresent([String].self, forKey: .claimedHandles)
         verified = try c.decodeIfPresent(Bool.self, forKey: .verified) ?? false
         receiveKey = try c.decodeIfPresent(Data.self, forKey: .receiveKey)
         relay = try c.decodeIfPresent(String.self, forKey: .relay)
@@ -385,6 +389,7 @@ struct Contact: Codable, Identifiable {
         try c.encodeIfPresent(showcase, forKey: .showcase)
         try c.encodeIfPresent(handle, forKey: .handle)
         try c.encodeIfPresent(moreHandles, forKey: .moreHandles)
+        try c.encodeIfPresent(claimedHandles, forKey: .claimedHandles)
         try c.encode(verified, forKey: .verified)
         try c.encode(signingKey, forKey: .signingKey)
         try c.encode(agreementKey, forKey: .agreementKey)
@@ -1067,6 +1072,8 @@ struct Conversation: Codable, Identifiable, Equatable {
     var members: [String]
     var messages: [Message] = []
     var createdAt = Date()
+    /// A look for this chat alone, one of the built-in ones; nil follows the app's chat background. Only on this device.
+    var backdrop: ChatBackground.Style?
     var pinned = false
     var muted = false
     /// Kept out of the chat list, under Archived. A new message brings it back, unless it's muted.
@@ -1121,7 +1128,7 @@ struct Conversation: Codable, Identifiable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, title, avatar, members, messages, createdAt, pinned, muted, archived, unread, disappearAfter, persona
         case about, owner, admins, mods, postPolicy, version, isOwner, shared, groupID, protectPosts, isRequest
-        case timerStamp, timerBy
+        case timerStamp, timerBy, backdrop
     }
 
     init(from decoder: Decoder) throws {
@@ -1135,6 +1142,7 @@ struct Conversation: Codable, Identifiable, Equatable {
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
+        backdrop = (try? c.decodeIfPresent(ChatBackground.Style.self, forKey: .backdrop)).flatMap { $0 }
         archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         unread = try c.decodeIfPresent(Int.self, forKey: .unread) ?? 0
         disappearAfter = try c.decodeIfPresent(TimeInterval.self, forKey: .disappearAfter)
@@ -1171,6 +1179,7 @@ struct Conversation: Codable, Identifiable, Equatable {
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(pinned, forKey: .pinned)
         try c.encode(muted, forKey: .muted)
+        try c.encodeIfPresent(backdrop, forKey: .backdrop)
         if archived { try c.encode(archived, forKey: .archived) }
         try c.encode(unread, forKey: .unread)
         try c.encodeIfPresent(disappearAfter, forKey: .disappearAfter)
@@ -2022,6 +2031,9 @@ struct AppData: Codable {
     /// Gifts of collectibles given and received (`GiftRecord`): the open ones with their tokens, and the ids of settled
     /// ones for a while.
     var gifts: [GiftRecord]?
+    /// Messages written to go out later (`ScheduledMessage`). In the vault like everything else, wiped with it, and never
+    /// in the relay backup: they are chat, and chat stays on the device.
+    var scheduled: [ScheduledMessage]?
     /// Friends don't see your collection or showcase.
     var hideCollection: Bool?
     init() {}
@@ -2162,6 +2174,7 @@ struct AppData: Codable {
         collectiblePictures = try? c.decodeIfPresent([String: MediaFileRef].self, forKey: .collectiblePictures)
         gifts = try? c.decodeIfPresent([GiftRecord].self, forKey: .gifts)
         hideCollection = try? c.decodeIfPresent(Bool.self, forKey: .hideCollection)
+        scheduled = try? c.decodeIfPresent([ScheduledMessage].self, forKey: .scheduled)
     }
 }
 

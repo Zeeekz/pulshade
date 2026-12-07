@@ -27,8 +27,9 @@ import Foundation
                         sendID: Mailbox.make().sendID, receiveKey: Mailbox.make().receiveKey)
         c.handle = "ann"
         c.moreHandles = ["ann_work"]
+        c.claimedHandles = ["ann_work", "ann_new"]
         let back = try JSONDecoder().decode(Contact.self, from: JSONEncoder().encode(c))
-        #expect(back.moreHandles == ["ann_work"])
+        #expect(back.moreHandles == ["ann_work"] && back.claimedHandles == ["ann_work", "ann_new"])
         var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(c)) as! [String: Any]
         old["moreHandles"] = nil
         #expect(try JSONDecoder().decode(Contact.self, from: JSONSerialization.data(withJSONObject: old)).moreHandles == nil)
@@ -147,6 +148,14 @@ struct MoreHandlesRelayTests {
         // Shown again, it comes back.
         alice.showOnProfile(second, true)
         await until([alice, bob], seconds: 90) { bob.contact(a.fingerprint)?.moreHandles == [second] }
+        #expect(bob.contact(a.fingerprint)?.moreHandles == [second])
+
+        // A check that never finished (the app closed first) is made again at the next unlock.
+        let i = try #require(bob.data.contacts.firstIndex { $0.fingerprint == a.fingerprint })
+        bob.data.contacts[i].moreHandles = nil
+        #expect(bob.data.contacts[i].claimedHandles == [second])
+        bob.recheckClaimedHandles()
+        await until([bob], seconds: 60) { bob.contact(a.fingerprint)?.moreHandles == [second] }
         #expect(bob.contact(a.fingerprint)?.moreHandles == [second])
 
         // She stops using the second: it leaves his copy of her profile.
