@@ -478,7 +478,7 @@ requests an hour). Mailboxes still move.
 
 **What the relay can still infer.** Lanes hide which mailboxes one request names together, not timing. The relay sees
 when mail lands in a mailbox and which circuit is waiting on it, so mail landing in one of your mailboxes followed by your
-phone's delivery receipt landing in the sender's mailbox 5 to 20 seconds later still pairs the two mailboxes statistically
+phone's delivery receipt landing in the sender's mailbox 1 to 5 seconds later still pairs the two mailboxes statistically
 if it watches long enough (as with any relay that sees both ends); moving mailboxes weekly limits how long one pairing
 stays useful, and while an old and a new mailbox are both read they are fetched on the same phone's lanes, which can tie
 them together. A phone's lanes also start and stop together across unlocks and wake-ups, which a patient relay can line
@@ -830,8 +830,7 @@ hasn't confirmed goes to it again at once, at most once every ten minutes and at
 Collecting mail while locked was switched off in build 16; from build 24 a locked phone confirms delivery another
 way, with no keys (below).
 
-Ordinary receipts are ratchet messages like any other. A receipt waits a random 5 to 20 seconds (from build 22; 1 to 5
-before) and goes out batched with others for the same person, on a Tor circuit used for nothing else, so it pairs "a
+Ordinary receipts are ratchet messages like any other. A receipt waits a random 1 to 5 seconds (5 to 20 in builds 22 to 26, which made the second tick slow) and goes out batched with others for the same person, on a Tor circuit used for nothing else, so it pairs "a
 message arrived" with "a message was sent" less tightly in time and not by circuit. A phone woken by a push in the
 background has about half a minute in all, so there the wait is cut to what is left of that (as little as half a
 second); a receipt still waiting when iOS suspends the app goes when Pulshade next runs. A message that arrives again

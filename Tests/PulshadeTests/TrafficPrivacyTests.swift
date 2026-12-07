@@ -130,10 +130,10 @@ import UniformTypeIdentifiers
 
     // MARK: Receipts
 
-    @Test func receiptsWaitFiveToTwentySecondsOrWhatTheBackgroundAllows() {
+    @Test func receiptsWaitOneToFiveSecondsOrWhatTheBackgroundAllows() {
         for _ in 0..<200 {
             let wait = Lanes.receiptWait(room: nil)
-            #expect((5...20).contains(wait))
+            #expect((1...5).contains(wait))
             let short = Lanes.receiptWait(room: 3)
             #expect((0.5...3).contains(short))
             #expect(Lanes.receiptWait(room: -4) == 0.5, "out of time: as soon as it can")
@@ -144,35 +144,23 @@ import UniformTypeIdentifiers
         for _ in 0..<200 { #expect((0.3...1.2).contains(Lanes.receiptWait(room: nil, spread: false))) }
     }
 
-    /// A receipt still waiting when the app is put away is brought forward, so it leaves in the time iOS gives.
-    @Test @MainActor func puttingTheAppAwayBringsWaitingReceiptsForward() throws {
+    /// A receipt waiting when the app is put away is due inside the time iOS gives, and one far off is brought forward.
+    @Test @MainActor func waitingReceiptsFitTheTimeTheAppHasWhenPutAway() throws {
         let model = AppModel.demo()
+        defer { model.lock() }
         model.trafficShaping = true
         model.isolateLanesForTests = true
         let friend = try #require(model.data.contacts.first)
-        let now = Date()
-        var late = false
-        for _ in 0..<40 where !late {
-            model.lock()
-            let again = AppModel.demo()
-            again.trafficShaping = true
-            again.isolateLanesForTests = true
-            again.queueReceipt(UUID(), to: friend)
-            let due = try #require(again.receiptsDueForTests.first)
-            guard due.timeIntervalSince(now) > 13 else { continue }
-            late = true
-            again.hurryReceipts(now: now)
-            let hurried = try #require(again.receiptsDueForTests.first)
-            #expect(hurried.timeIntervalSince(now) <= AppModel.sendBehindFor - AppModel.receiptSendTime + 0.01)
-            #expect(hurried.timeIntervalSince(now) >= 0.5)
-        }
-        #expect(late, "one of forty waits is long")
-        // One already due soon is left alone.
-        model.isolateLanesForTests = false
         model.queueReceipt(UUID(), to: friend)
-        let soon = model.receiptsDueForTests
+        let due = try #require(model.receiptsDueForTests.first)
+        #expect(due.timeIntervalSinceNow <= 5)
         model.hurryReceipts()
-        #expect(model.receiptsDueForTests == soon)
+        #expect(model.receiptsDueForTests == [due], "already soon enough: left alone")
+        // Seen from a minute earlier it is far off, and is brought forward.
+        let earlier = Date().addingTimeInterval(-60)
+        model.hurryReceipts(now: earlier)
+        let hurried = try #require(model.receiptsDueForTests.first)
+        #expect((0.5...(AppModel.sendBehindFor - AppModel.receiptSendTime)).contains(hurried.timeIntervalSince(earlier)))
     }
 
     @Test func aDuplicateIsAnsweredOnceADayAndOnlySoOftenPerContact() async throws {

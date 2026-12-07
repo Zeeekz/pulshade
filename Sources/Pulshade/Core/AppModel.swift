@@ -11513,7 +11513,7 @@ final class AppModel {
         return data.personas.first(where: { $0.id == convo.persona })?.oneTimeChat != true
     }
 
-    /// Delivery receipts wait a random while (`Lanes.receiptDelay`, 5 to 20 seconds) and go out together, each on a
+    /// Delivery receipts wait a random while (`Lanes.receiptDelay`, 1 to 5 seconds) and go out together, each on a
     /// connection used for nothing else (`Lanes.once`), so a receipt doesn't follow the fetch that brought the message
     /// closely enough, or on the same circuit as anything else, to show the relay who was writing to whom.
     /// Read receipts are batched the same way.

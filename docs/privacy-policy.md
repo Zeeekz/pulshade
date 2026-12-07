@@ -120,7 +120,7 @@ on Fast you are trusting us not to; Tor removes the need.
 **What the server can see about traffic.** It can see that a sealed envelope arrived at a random mailbox, when, and
 how large (within a few set sizes). It can't see who sent it, who you are behind Tor, or what is inside. Over Tor the app
 spreads what it does over separate connections (each chat's mailboxes over a few, each group, each delivery receipt and
-each file on their own), moves to new mailboxes every week and waits a random 5 to 20 seconds before saying a message
+each file on their own), moves to new mailboxes every week and waits a random 1 to 5 seconds before saying a message
 arrived, so the server can't simply read off who talks to whom. It can still try to match them up from timing over a
 long time, as any server that carries both ends can, and the wake-up token above links the mailboxes of one phone.
 
@@ -248,7 +248,7 @@ announcements. The code and documentation show what the app does at any time.
   copying chats or settings between your own devices are gone, so nothing about your account is sent to another device
   of yours. Devices linked on an older build are signed out after the update, and your contacts are told they're gone.
 - **Build 22 (who talks to whom):** Tor is chosen already on the first screen (Fast is still there, with what it shows the
-  server said plainly); typing indicators are off for new accounts; the second tick comes 5 to 20 seconds after a message
+  server said plainly); typing indicators are off for new accounts; the second tick comes 5 to 20 seconds (1 to 5 from build 27) after a message
   arrives, on a connection of its own; each chat's mailbox moves every week; files are padded to size steps and pictures
   sent as files lose their hidden details and their name; the wake-up token's link to your mailboxes, and that it outlives
   a Burn on an iPhone, are said plainly.

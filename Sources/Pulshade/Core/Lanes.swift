@@ -48,7 +48,7 @@ enum Lanes {
 
     /// The wait before a delivery receipt goes out: long enough that it doesn't follow the fetch that brought the
     /// message closely enough to pair the two mailboxes on the relay.
-    static let receiptDelay: ClosedRange<Double> = 5...20
+    static let receiptDelay: ClosedRange<Double> = 1...5
     static let receiptDelayDirect: ClosedRange<Double> = 0.3...1.2
 
     /// How long a receipt waits. In the background, after a wake-up push, iOS gives Pulshade about half a minute in all;
