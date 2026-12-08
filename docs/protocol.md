@@ -887,7 +887,9 @@ sender sees one tick until the recipient unlocks.
    it once used.
 2. The push asks iOS to run a small **notification helper** from Pulshade for a few seconds, even when the phone is
    locked. The helper hands the code straight back to the relay (`POST /v1/rang`). The relay then counts the stamped
-   mail waiting in that mailbox as having reached this phone; a fetch counts too.
+   mail waiting in that mailbox as having reached this phone; a fetch counts too. A phone is not woken twice within
+   three seconds, so the relay looks at the mailbox once more when those seconds are over: mail that landed there
+   meanwhile, with no wake-up of its own, is counted with it.
 3. The sender's app asks the relay about its own envelopes, by the hash in each one's recall stamp
    (`POST /v1/collected`), and shows "delivered". The relay keeps these answers in memory only.
 4. The relay's word changes only what the sender sees: a message is still sent again when due until the friend's app
