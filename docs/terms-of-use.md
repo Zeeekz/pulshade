@@ -54,7 +54,7 @@ envelopes. Public handles, names and pictures you choose to publish are visible 
 
 ## Open source
 
-The code is under the MIT License (see [LICENSE](../LICENSE)). The license covers the code, not the name. A build or fork
+The app's code is under the MIT License (see [LICENSE](../LICENSE)); the server's code is not published. The license covers the code, not the name. A build or fork
 you run yourself must use its own servers and its own name.
 
 ## Ending your use

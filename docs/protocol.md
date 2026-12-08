@@ -17,10 +17,12 @@ aims to make that trust small: the relay only ever handles sealed bytes.
 
 - No accounts. You have a key pair made on your device. No phone number, email or name is needed.
 - Every message is end-to-end encrypted with its own key, used once.
-- The relay is a post box. It holds sealed envelopes until the other phone collects them, then forgets them. It cannot
-  read an envelope and does not learn who sent it.
+- The relay is a post box. It holds sealed envelopes until the other phone collects them, then forgets them (group mail
+  stays for its epoch's life instead, see 7a). It cannot read an envelope and is not told who sent it.
 - Over Tor the relay cannot see your IP address. In Fast mode it can (see [Tor and Fast](#tor-and-fast)).
-- Anything the relay keeps beyond waiting mail is sealed on your phone first, with keys the relay never has.
+- Anything private the relay keeps beyond waiting mail (backups, files, spare keys) is sealed on your phone first, with
+  keys the relay never has. Its own working records (wake-up tokens, the handle directory, the name record) are not;
+  they are listed under [What the relay stores](#what-the-relay-stores-and-for-how-long).
 
 ## 1. Identity keys and fingerprints
 
@@ -69,7 +71,8 @@ by side.
   screen says that someone whose code shows 30 digits needs to update. A contact already marked verified stays so.
 
 Nothing is verified for you automatically: the first time you meet a key you trust it, the way most messengers do, and
-the code is how you catch someone sitting in the middle. There is no key transparency log.
+the code is how you catch someone sitting in the middle. There is no key transparency log for contacts' keys; public
+@handles have the name record of [section 10a](#10a-the-name-record), which detects a swapped key but does not prevent one.
 
 One account can be several **personas** (separate identities), on one phone. See
 [section 6](#6-devices-and-personas).
@@ -287,8 +290,9 @@ The rest of this section describes the layers; in version 3 each mixes in the ML
   app can read, and the payload.
 - **Deniable:** only the sender could have made the inner seal, so the recipient knows who it is from, but the
   recipient could have made it too. It proves nothing to a third party. The signature covers only the key pairing, and
-  is the same every time; **no chat message is ever signed** (only key setup and control messages carry the ML-DSA
-  signature above). What those signatures do show a third party is that the sender's account set up keys with the
+  is the same every time; **no one-to-one chat message is ever signed** (only key setup and control messages carry the ML-DSA
+  signature above). Posts in a group are different: each is signed with the sender's key for that group (7a), so a
+  member can show that a post came from that group key. What those signatures do show a third party is that the sender's account set up keys with the
   recipient (and, for a request, its card: name, picture and mailbox), never what was said: a request's note is left
   out of its signature. (Public directory entries, @handles and announcements *are*
   signed, because they are meant to be checked by anyone.)
@@ -432,7 +436,7 @@ cannot match them by device id. Over Tor each persona uses its own **lane**: its
 Personas are not linked to each other anywhere on the relay, unless you use Fast mode, where they come from the same
 IP address (see [Tor and Fast](#tor-and-fast)).
 
-**Lanes.** The app keeps separate network "lanes": each persona, each public inbox, sending, linking, reports,
+**Lanes.** The app keeps separate network "lanes": each persona, each public inbox, sending, reports,
 each call. Each lane signs in to Tor under its own name, so each gets its own circuits and none can be tied to another by
 address. Each lane's fetches also run on their own timers. *Code: `Lanes.swift`, `AppModel.currentLanes`, `flush`.*
 Over Tor, from build 22:
@@ -537,7 +541,7 @@ when every follower's app takes part (bit 6, see 7a-i below).
   an envelope from the relay, and the start of each member device's sending chain. Each message takes the next chain key
   (HMAC steps), so a used key is not kept. An epoch key is replaced when someone is removed, and also by an admin's
   device once the epoch is **3 days old or 300 chat posts long** and something was said in it (a quiet group keeps its
-  epoch); two admins doing it together settle like two removals. Old epoch keys are kept only until a week after the
+  epoch); two admins doing it together settle like two removals. Old epoch keys are kept only until eight days after the
   next epoch began, for late mail. Each envelope is signed by the sender's group key, so one member cannot pass
   a message off as another's. Each device of an account posts on its own chain, tagged with 8 random bytes it makes for
   itself; a restored device makes its own.
@@ -1062,6 +1066,7 @@ Each deposit also carries a few plain headers the relay acts on:
   on them). Some signals, key requests and resends carry a tag so a newer copy replaces the older one. The tag is a hash of the kind of signal,
   the sender's device id, the mailbox and a ten-minute window: it says nothing else, and it changes every ten minutes,
   so the relay can tell that repeated signals to one mailbox come from the same sender device only within a window.
+  A message sent again is the exception: its tag also covers the message id and holds for a three-day window (section 10).
 - **Recall stamp:** a random number and a hash only the sender can make the matching token for. It lets a Burn take
   back the account's mail that is still waiting. When a Burn hands over those tokens, the relay learns which waiting
   envelopes came from the account that burned (not who it was).
@@ -1086,7 +1091,8 @@ or who you are behind Tor.
 - Not a defence against **malware on your device**, or a **modified or fake app**.
 - Not able to stop a **contact** keeping, copying or photographing what you sent them.
 - No protection if you give your **recovery code** away.
-- No **key transparency**: you trust the first key you see, and check by comparing the pulse code.
+- No **key transparency** for contacts' keys: you trust the first key you see, and check by comparing the pulse code.
+  The name record (section 10a) covers public @handles only, and detects a swap without preventing it.
 - Not **audited** yet.
 
 ## Who can learn what
@@ -1096,7 +1102,7 @@ or who you are behind Tor.
 | Can learn | Cannot learn |
 | --- | --- |
 | That an envelope was deposited to a mailbox, when, and its size class | What it says, who sent it, or the real names behind mailboxes |
-| Which mailboxes a fetch asks for, and when mail is collected | Your contacts, groups, or who is in them |
+| Which mailboxes a fetch asks for, and when mail is collected; how many devices read a group mailbox and, while notifications are on, which push tokens are registered for it | Who your contacts are, what your groups are called, or the names or keys of their members |
 | Roughly when you are online (a fetch waits up to 25 seconds) | File names, types, or what a file is |
 | Fast mode: your IP address and rough location while connected | Over Tor: your IP address |
 | Which mailboxes share a push token (your @handle's request mailbox among them), while notifications are on | Anything that ties your personas together, apart from Fast-mode IP or a shared push token (main identity only) |
@@ -1190,7 +1196,7 @@ the apps.
 | Message content | **Still safe.** The handshake mixes ML-KEM-768, and the sparse post-quantum ratchet adds a fresh ML-KEM-768 secret about every 6 to 10 short messages of a back-and-forth chat. |
 | The sealed-sender layer (version 3 envelopes) | **Still safe.** ML-KEM-768 is mixed into both layers. Exceptions: the first, introducing envelope each way (hello, request or introduction), and group-member envelopes, which are classical. |
 | Any TLS/Tor layers (X25519-based) | **Could be opened** (outside what Pulshade controls). That would reveal the mailbox read keys sent in requests and timing, not message content or, for version 3 envelopes, the sender. |
-| Identity authentication | **Hybrid.** Control messages need an Ed25519 and an ML-DSA-65 signature, and a pinned contact can't be downgraded. Pinning is trust on first use; the pulse code covers both signing keys and both agreement keys (Ed25519 and X25519), not the post-quantum keys, and public directory entries and admin signatures are still Ed25519 only. |
+| Identity authentication | **Hybrid.** Control messages need an Ed25519 and an ML-DSA-65 signature, and a pinned contact can't be downgraded. Pinning is trust on first use; the pulse code covers the Ed25519 and X25519 keys and, once they are known, the ML-KEM-768 and ML-DSA-65 keys (section 1); public directory entries and admin signatures are still Ed25519 only. |
 | Files, backups, the vault | Symmetric (256-bit) and hash-based: **still safe** at current estimates. |
 
 ## Honest limits

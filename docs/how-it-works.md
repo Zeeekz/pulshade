@@ -44,9 +44,13 @@ is next recovered.
   with the recovery code from the sealed backup (below), but every chat, story and request on this device is gone
   for good. From the lock screen the flame can also do a Detach that first seals the account with the recovery code
   and tells your contacts; the device is then wiped.
-- *Burn* deletes the account as if it never existed: every chat for both sides, every contact forgets you, every
+- *Burn* deletes the account: every chat for both sides, every contact forgets you, every
   @handle is retired (unclaimable for three months, and tied to no one), the server's backup and waiting messages are gone, and this device keeps
-  nothing (not even a revoked Keychain key). The recovery code can't bring it back.
+  nothing of the account (not even a revoked Keychain key). The recovery code can't bring it back. What a Burn doesn't
+  take back: posts already waiting in a group's mailbox (they run out within 7 days), the public record of name changes
+  (hashes, kept for good), anything a friend's phone has already collected if their app doesn't honour the request, and
+  Apple's push token for this copy of the app. Until the server confirms, a sealed burn order stays on the phone (30
+  days at most), which shows that a Burn happened.
 
 The flame on the lock screen does Detach (this device) or Burn without the passcode, using the recovery code instead.
 
@@ -83,8 +87,9 @@ shows "Backup from <date>" and asks first; a device that still has the account's
 newest it made or restored. A freshly installed or detached device can't tell, so the date is what shows an old copy.
 
 **Decoy and panic passcodes.** `identity.lock` always holds three equal-sized slots and there are always four data
-files, real or random, padded to the same sizes and rewritten together whenever Pulshade locks, so the disk doesn't
-show what's set up. The decoy passcode opens a separate, empty identity wearing your name, theme and settings, and
+files, real or random, padded to the same sizes and rewritten together whenever Pulshade locks, so these files don't
+show what's set up. (The media pool's file count and size still show roughly how much media the device keeps, which
+an empty decoy can't explain.) The decoy passcode opens a separate, empty identity wearing your name, theme and settings, and
 its Settings look exactly like the real ones (setting a decoy or panic passcode there only pretends). Touch ID and
 Face ID turn off while a decoy or panic passcode is set, since they'd open an account without asking which. The
 panic passcode shreds the real identity, the decoy and the Face ID or Touch ID copy under a fresh Secure Enclave key, then opens an
@@ -154,11 +159,13 @@ post-quantum key (also made from the seed), so breaking X25519 later doesn't rev
 other control messages are signed with ML-DSA as well as Ed25519, and both must check out; once a contact's
 post-quantum keys are known, nothing classical is accepted from them, so it can't be downgraded. The first envelope
 each way, which has to introduce the keys, is the one exception; an app from before is told to update. Only you could have made it, so the recipient knows it's from you,
-but the recipient could have made it too, so it proves nothing to anyone else: nothing you say is signed. Your
+but the recipient could have made it too, so it proves nothing to anyone else: nothing you say in a one-to-one chat is signed (a group post is signed with
+your key for that group alone, so members can show it came from that key). Your
 signing key vouches once for your agreement key, never for a message. The ML-DSA signature on key setup covers the keys
 and, on a friend request, your card, but not the request's note. Each persona writes with its own device id,
 and anything sent outside a ratchet session (introductions, erasing) is stamped and counted once, so it can't be
-replayed. The server sees random blobs and send ids, and none of what's inside.
+replayed. The server sees random blobs and send ids, and none of what's inside; each deposit also carries a few plain
+headers the server acts on (whether to wake the phone, a replace tag, a recall stamp: see `protocol.md`).
 
 Big things (photos, pieces of a video) travel inside the seals as raw bytes after a short description, a "frame",
 rather than as text within text, which used to make a 1 MB piece of video take 3 MiB. Every envelope says, inside
@@ -305,16 +312,19 @@ that gets no answer is sent again a few times over the next hours, so one lost o
 
 **Groups that share one mailbox.** New groups, once everyone in them runs an app that can, post each message once into
 one mailbox on the server that every member reads, instead of a copy to each person: up to 1,000 people. Each member
-is known in the group by a key made for that group alone, so the group can't be tied to your profile or to your other
+is known in the group by a key made for that group alone, so members can't tie the group to your profile or to your other
 groups, and members never get each other's mailboxes. The group's name, roles and member list are one signed document
 that only someone allowed can change, and nobody can change someone else's card. Taking someone out gives everyone
 else a new key that person never gets. Someone newly added gets the last 100 messages from the admin who added them,
 each checked against its author's key; disappearing messages and ones marked not to be passed on are never included,
 and someone added back after being in the group gets nothing. The server keeps group mail
-sealed for up to 7 days and can't tell who reads it over Tor. Each member's device keeps its own key chain in
+sealed for up to 7 days, whoever has read it. It is given no member list, but it can count the devices that read a
+group's mailbox and how far each has read, and while notifications are on it holds each reading phone's wake-up token
+for that mailbox, so it can tell which phones read one group; on Fast it also sees their IP addresses. Each member's device keeps its own key chain in
 each group, started from fresh random bytes and moved on with every post, and hands its starting point to the other
 members' devices over private, post-quantum sessions; group keys are handed out sealed with post-quantum keys as well
-as classical ones. So someone who takes a member's phone can't open the group posts it had already read. When a phone linked on an older
+as classical ones. So someone who takes a member's phone can't open the posts it had already read from others (its own posts of the
+last three days it can still open). When a phone linked on an older
 build is unlinked, every group you're in moves to new keys it can't work out, so it reads nothing said there from then
 on, and your contacts drop it for good and hold any new device of your account until they allow it. In groups, should
 an unlinked phone try to keep your place by moving it to keys of its own, the members see two moves of one place and
@@ -369,10 +379,10 @@ type are not saved or sent. A chat can also be given a background of its own, wh
 under "Outside the app" in the [Privacy Policy](privacy-policy.md) (Apple's push service, link previews you turn on and
 bridges). An invite, profile,
 or friend request that names any other server is refused, and the app never connects to one, whatever a contact once
-said. Every code you scan or open asks before it does anything. The code is open, so anyone can check what the app and
-the server do; a build someone makes themselves uses its own server, and isn't Pulshade.
+said. Every code you scan or open asks before it does anything. The app's code is open, so anyone can check what the app
+does (the server's code is not published); a build someone makes themselves uses its own server, and isn't Pulshade.
 
-**The server (relay).** A small Rust program. No accounts and no request logs (it prints only start-up and error lines, and a count when it is short of room, none naming an address or a mailbox). A waiting envelope is written to the server's disk before the sender is told it was taken, sealed, in a segment file with a key of its own (the keys are kept in an index sealed by the server's storage key), and the server keeps no copy beside it in memory (a message collected a moment after it lands is read back from the disk). It is deleted on pickup or after 30 days; their ids are random, so they don't reveal how busy it is. How much can wait is limited by the mail's share of the disk (2 GiB unless set otherwise) and, per mailbox, by a byte cap; a full share turns new mail away (the sender keeps it and tries again) and never drops mail that is already waiting. Wake-up registrations (which device token to wake for which mailbox, only for phones with notifications on) are kept the same way, in a sealed file that is rewritten within seconds of a change and drops a phone as soon as it turns notifications off. Waiting envelopes survive a restart, a crash and a reboot. When a phone has collected an envelope it is marked gone; a segment with nothing left waiting in it has its key forgotten and its file overwritten with random bytes and deleted at once (within a fraction of a second), and one kept alive by a single slow reader is rewritten without the collected mail once most of it is gone, and after a burn or a recall straight away. On a disk that writes new blocks elsewhere overwriting only helps; what makes old bytes unreadable is that they are sealed, the segment's key is forgotten, and the storage key is held only in memory. The handle directory, held handles, moderation
+**The server (relay).** A small Rust program. No accounts and no request logs (it prints only start-up and error lines, and a count when it is short of room, none naming an address or a mailbox). A waiting envelope is written to the server's disk before the sender is told it was taken, sealed, in a segment file with a key of its own (the keys are kept in an index sealed by the server's storage key), and the server keeps no copy beside it in memory (a message collected a moment after it lands is read back from the disk). It is deleted on pickup or after 30 days; their ids are random, so they don't reveal how busy it is. How much can wait is limited by the mail's share of the disk (2 GiB unless set otherwise) and, per mailbox, by a byte cap; a full share turns new mail away (the sender keeps it and tries again) and never drops mail that is already waiting. Wake-up registrations (which device token to wake for which mailbox, only for phones with notifications on) are kept the same way, in a sealed file that is rewritten within seconds of a change and drops a phone as soon as it turns notifications off. Waiting envelopes survive a restart, a crash and a reboot. When a phone has collected an envelope it is marked gone; a segment with nothing left waiting in it has its key forgotten and its file overwritten with random bytes and deleted at once (within a fraction of a second), and one kept alive by a single slow reader is rewritten without the collected mail once at least half of it is collected mail, and after a burn or a recall straight away. On a disk that writes new blocks elsewhere overwriting only helps; what makes old bytes unreadable is that they are sealed, the segment's key is forgotten, and the storage key is held only in memory. The handle directory, held handles, moderation
 lists and accounts' sealed backups (no chats) are saved to disk too, the first three sealed with the same storage
 key, as are the push key and the onion service's key (Arti's own keystore is kept in memory, and
 the relay hands it the unsealed key at start), and so are the backups' side files. On the Linux server that key is kept off the disk once the operator moves it there (a new server's install writes
@@ -386,7 +396,7 @@ locked (never swapped) and zeroed when let go, keys and index text are wiped aft
 start while the server swaps to a disk. So a copy of the disk, a snapshot or its backups hold nothing that opens with a
 key that was never on that disk; someone who controls the running server could still read the key from memory. A
 backup that hasn't been saved again for 180 days (a detached account's, once its device is gone) is erased. The server turns off core dumps, so a crash never writes its memory to disk. Rate
-limits never keep an IP address, only a hash with a salt that's replaced every hour. Admin actions need the operator's token, which only root
+limits never keep an IP address, only a hash with a salt that's replaced every hour (once a day for the limits that count by the day). Admin actions need the operator's token, which only root
 on the server can read (the relay keeps just a hash of it); the Pulshade app has no admin in it at all. Abuse reports are sealed to
 Pulshade Admin's two reports keys (X25519 and ML-KEM-768 together, so one recorded today doesn't open for someone who
 later breaks elliptic curves alone) and go only to a mailbox signed by the admin key built into the app, from a

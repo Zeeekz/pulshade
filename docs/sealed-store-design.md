@@ -1,6 +1,10 @@
 # Sealed store: a design proposal
 
-Status: proposal, partly built: stage 0's relay part (section 7) and the phone's media pool (section 10).
+Status: proposal, partly built: stage 0's relay part (section 7) and the phone's media pool (section 10). Sections 1 to 9
+are as written on 2026-11-11 and are not kept up to date: 1:1 mail now waits on the relay's disk for up to 30 days (not in
+memory, not 7 days), a full share refuses mail and drops none, and device linking is gone (build 22). Section 10 and
+[protocol.md](protocol.md) say what is built. Rule 1 below is a goal: the relay does keep waiting mail (30 days), group
+mail (7 days), files, backups and its own records.
 Scope: the phone's media store, group mail life, the relay's memory cap, threats, build order.
 
 ## 0. The rule this proposal serves
@@ -315,7 +319,7 @@ fix these first.
 
 | Threat | What they get | What stops the rest | Honest limits |
 | --- | --- | --- | --- |
-| **Seized phone, locked, never unlocked since boot** | Ciphertext only. Keychain keys with "after first unlock" are not released before the first unlock. | Passcode, Secure Enclave binding (`identity.lock`), our keys | A weak passcode is attacked on the device, throttled by the Secure Enclave and our own wait counter. |
+| **Seized phone, locked, never unlocked since boot** | Ciphertext only. Keychain keys with "after first unlock" are not released before the first unlock. | Passcode, Secure Enclave binding (`identity.lock`), our keys | A weak passcode is attacked on the device: each guess needs the Secure Enclave and an Argon2id run, but the chip does not limit how many it answers, and the app's own wait and wipe count don't bind code running on the device (see SECURITY.md, Known limits). |
 | **Seized phone, unlocked once since boot** | The Keychain items can be read by someone with the right tools. | The shelf and vault need the identity key (passcode) as well as the Keychain key, because of the double wrap | The vault today does not have that second wrap for its rotation, only the identity key. Section 3.3 adds the Keychain wrapper. |
 | **Coerced passcode** | Everything. | Decoy and panic passcodes | Shelf size gives away a lot (question A). |
 | **Forensic recovery from flash** | Stale ciphertext of deleted files, old index copies, possibly old Keychain rows. | Item keys destroyed; Keychain wrapper replaced after each delete | Needs the passcode plus an old Keychain row plus the old index. Not zero, and not provable. |

@@ -13,7 +13,7 @@ see the [Privacy Policy](privacy-policy.md).
 ## General
 
 **What is Pulshade?**
-An anonymous, end-to-end encrypted messenger for iPhone. There is no phone number, email address or username
+An end-to-end encrypted messenger for iPhone. There is no phone number, email address or username
 to sign up with. The first time you open it you choose how it connects: privately through Tor, built in, or Fast.
 
 **Who is it for?**
@@ -27,7 +27,8 @@ An iPhone with iOS 26 or later.
 Yes, it's free, on the App Store for iPhone (not in France or mainland China). No ads, no analytics and no tracking, in the app or on the server. We don't sell or share your information.
 
 **Who makes it?**
-Zeekz. The apps are open source under the MIT License, so anyone can check what they do. The server is not published.
+Zeekz. The app is open source under the MIT License, so anyone can check what it does. The server is not published, so
+what we say about the server can't be checked from its code.
 
 **Where do I download it?**
 From the App Store. Wherever you download from can see your IP address and
@@ -36,7 +37,8 @@ what you download, as with any app. See the Privacy Policy, "Outside the app".
 ## Getting started
 
 **Do I need a phone number or email?**
-No. Your account is a set of keys made on your device. Nothing identifies you to us.
+No. Your account is a set of keys made on your device, and you give us nothing that identifies you. (On Fast the server
+does see your IP address; see below.)
 
 **What is the recovery code?**
 The only way back into your account if you lose the device or forget the passcode. We never see it and can't
@@ -58,28 +60,34 @@ passes on sealed envelopes.
 **What does the server know about me?**
 That a sealed envelope arrived at a random mailbox, when, and roughly how large. It has no accounts, no names, no
 contacts, no sender on envelopes and no request logs. On Tor it doesn't see your IP address either. On Fast it does,
-while you're connected, but doesn't write it down.
+while you're connected, but doesn't write it down. While notifications are on (the default) it also keeps your phone's
+Apple device token with the mailboxes it wakes, so it can tell those mailboxes belong to one phone. A @handle, if you
+claim one, is public.
 
 **Does the server log my IP address?**
 No. There is no request log, the web proxy in front of it keeps no access log, and rate limits keep only a hash of your
-address that is thrown away every hour. On Fast your address is still in the server's memory while you're connected,
+address that is thrown away every hour (after a day for the limits that count by the day). On Fast your address is still in the server's memory while you're connected,
 and in principle a server could match who sent a message with who collected it; ours doesn't record that, but if it
 matters, use Tor.
 
 **Is anything on the server readable?**
-No. Messages, files and backups are sealed on phones before they arrive. The server's own records and keys are sealed
-too, with a key that is never written to its disk, so a copy of the disk holds nothing that can be opened.
+Nothing private. Messages, files and backups are sealed on phones before they arrive. What you publish (a @handle, its
+profile, the collectibles a key holds) is readable by design. The server's own records and keys (wake-up tokens among
+them) are sealed with a key it keeps in memory, not on its disk, so a copy of the disk holds nothing that can be
+opened; whoever controls the running server could read that key from memory. A new server's key is on its disk until
+we move it into memory.
 
 **Does it protect against quantum computers?**
 Chats start with a handshake that mixes X25519 and ML-KEM-768, and new post-quantum secrets are mixed in as you chat
 (about every 6 to 10 messages of a back-and-forth conversation).
 
 **Can someone prove I said something?**
-No. Nothing you say is signed, so a message can't be shown to a third party as coming from you.
+Not in a one-to-one chat: nothing you say there is signed, so a message can't be shown to a third party as coming from
+you. A group post is signed with a key made for that group alone, so members can show it came from that key.
 
 **What are personas?**
-Separate identities with their own keys, mailboxes, contacts and chats. With Tor on they can't be tied to each other,
-because each connects over its own circuit. On Fast they share your IP address, so the server could tie them together.
+Separate identities with their own keys, mailboxes, contacts and chats. With Tor on the server can't tie them to each
+other by address, because each connects over its own circuit (timing is not hidden). On Fast they share your IP address, so the server could tie them together.
 Burners are personas that destroy themselves on a timer.
 
 **Do you read my address book?**
@@ -157,8 +165,9 @@ don't lose it. Other mail sent in that time is lost, since the backup holds no c
 Up to 100 MB. Chat videos are up to 30 seconds.
 
 **Does the server keep my files?**
-Briefly, and only sealed. A file is encrypted on your phone, uploaded, sealed again by the server, and erased the moment
-the other person has it, when you delete the message, or after 30 days at most (7 in groups).
+Briefly, and only sealed. A file is encrypted on your phone, uploaded, sealed again by the server, and erased when you
+delete the message or after 30 days at most (7 in groups). In a one-to-one chat it is also erased as soon as the other
+person's phone has it.
 
 **Does the app save the files I receive?**
 No. They open from memory. Tap "Save a copy" if you want to keep one. Saving a picture from a chat adds it to Photos;
@@ -175,7 +184,8 @@ All three are on the Burn tab.
 - **Lock** closes the vault. Everything stays on the device, encrypted.
 - **Detach** wipes this device at once. Your profile, contacts and groups come back with the recovery code. Chats on
   this device are gone for good.
-- **Burn** deletes the account everywhere, as if it had never existed. It can't be undone.
+- **Burn** deletes the account: the phone is wiped at once and the server is ordered to erase what it holds for it. It
+  can't be undone. What a Burn can't take back is listed in [How Pulshade works](how-it-works.md).
 
 **What are decoy and panic passcodes?**
 The decoy passcode opens a separate, harmless, empty account. The panic passcode quietly destroys the real account and
