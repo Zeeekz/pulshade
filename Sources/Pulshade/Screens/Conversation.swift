@@ -83,6 +83,10 @@ struct ConversationView: View {
     @State private var saveNotice: (text: String, symbol: String)?
     /// A video from the hold menu, waiting on the warning about saving it out of Pulshade.
     @State private var videoToSave: Data?
+    /// Making a poll.
+    @State private var makingPoll = false
+    /// Which pinned message the bar under the header shows: 0 is the newest pin.
+    @State private var pinAt = 0
     @FocusState private var focused: Bool
 
     /// How far a swipe has to travel before letting go starts a reply.
@@ -94,6 +98,7 @@ struct ConversationView: View {
         if let c = model.conversation(id), model.belongsHere(c) {
             VStack(spacing: 0) {
                 header(c)
+                pinnedBar(c)
                 if finding { findBar(c) }
                 strangerBar(c)
                 verifyPrompt(c)
@@ -183,6 +188,34 @@ struct ConversationView: View {
             .sheet(isPresented: $quickSending) {
                 QuickSendSheet(conversation: id).presentationDetents([.medium, .large])
             }
+            .sheet(isPresented: $makingPoll) {
+                PollComposer { question, options, multiple in
+                    guard model.sendPoll(question: question, options: options, multiple: multiple, in: id) else { return false }
+                    Haptics.snap()
+                    return true
+                }
+                .presentationDetents([.large])
+            }
+            // The bar starts again from the newest pin whenever the pins change.
+            .onChange(of: c.pins) { pinAt = 0 }
+        }
+    }
+
+    // MARK: Pinned messages
+
+    /// The bar under the header: one pinned message at a time, newest first. A tap goes to it, and the bar moves on to
+    /// the pin before it (round to the newest again after the oldest).
+    @ViewBuilder private func pinnedBar(_ c: Conversation) -> some View {
+        let pins = c.pinnedMessages
+        if !pins.isEmpty {
+            let at = min(pinAt, pins.count - 1)
+            let message = c.messages.first { $0.id == pins[at].id }
+            PinnedBar(snippet: message.map(AppModel.snippet(of:)) ?? "Message", position: at + 1, count: pins.count) {
+                Haptics.tick()
+                jumpRequest = pins[at].id
+                pinAt = (at + 1) % pins.count
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
     }
 
@@ -500,6 +533,13 @@ struct ConversationView: View {
                canForward: model.canForward(m, in: c),
                canCopy: model.canCopy(m),
                forward: { forwarding = m },
+               pinned: c.isPinned(m.id),
+               canPin: model.canPin(in: c),
+               togglePin: { model.setPinned(!c.isPinned(m.id), message: m.id, in: id) },
+               canVote: m.poll != nil && model.canVote(in: c),
+               countedPoll: m.poll.map(c.counted),
+               pollNote: m.poll == nil ? nil : model.peerNeedingUpdateToVote(in: c).map { "\($0) needs to update Pulshade to vote" },
+               vote: { model.vote($0, on: m.id, in: id) },
                info: { infoFor = m },
                openSender: { profileOf = MemberRef(fingerprint: m.sender) },
                lift: copy ? nil : { frame in
@@ -558,6 +598,12 @@ struct ConversationView: View {
             actions.append(.init(title: "Save video", symbol: "arrow.down.to.line") {
                 guard let clip = model.videoData(for: m), !clip.isEmpty else { return }
                 if model.data.security.warnBeforeSaving { videoToSave = clip } else { saveVideo(clip) }
+            })
+        }
+        if model.canPin(in: c) {
+            let pinned = c.isPinned(m.id)
+            actions.append(.init(title: pinned ? "Unpin" : "Pin", symbol: pinned ? "pin.slash" : "pin") {
+                model.setPinned(!pinned, message: m.id, in: id)
             })
         }
         if m.isMine {
@@ -936,6 +982,7 @@ struct ConversationView: View {
                                camera: { takingPhoto = true },
                                library: chooseMedia,
                                file: { choosingFile = true },
+                               poll: model.canPoll(in: c) ? { focused = false; makingPoll = true } : nil,
                                pinned: { quickSending = true })
 
                     TextField("", text: $draft, prompt: Text(placeholder(c)).foregroundStyle(Ink.faint), axis: .vertical)
@@ -1200,6 +1247,8 @@ private struct AttachMenu: View {
     var camera: () -> Void
     var library: () -> Void
     var file: () -> Void
+    /// Opens the poll sheet; nil where polls aren't offered.
+    var poll: (() -> Void)? = nil
     var pinned: () -> Void
 
     var body: some View {
@@ -1211,6 +1260,7 @@ private struct AttachMenu: View {
                 Label { Text("Upload media"); Text("Photos and videos") } icon: { Image(systemName: "photo.on.rectangle") }
             }
             Button(action: file) { Label("File", systemImage: "paperclip") }
+            if let poll { Button(action: poll) { Label("Poll", systemImage: "chart.bar") } }
             if hasPinned { Button(action: pinned) { Label("Pinned", systemImage: "pin") } }
         } label: {
             PulseLine()
@@ -1226,8 +1276,8 @@ private struct AttachMenu: View {
         .menuIndicator(.hidden)
         .menuOrder(.fixed)
         .fixedSize()
-        .help("Photo, video, file or pinned")
-        .accessibilityLabel("Add a photo, video, file or something pinned")
+        .help("Photo, video, file, poll or pinned")
+        .accessibilityLabel("Add a photo, video, file, poll or something pinned")
     }
 }
 
@@ -1331,6 +1381,16 @@ fileprivate struct Bubble: View, Equatable {
     var canForward = false
     var canCopy = true
     var forward: () -> Void = {}
+    /// Pinned in this chat: a pin sits beside its time. `canPin` offers Pin or Unpin to whoever may.
+    var pinned = false
+    var canPin = false
+    var togglePin: () -> Void = {}
+    /// On a poll: whether you can answer here, a quiet line under it (whose app has to update), and sending an answer.
+    var canVote = false
+    /// The poll as it is counted here (`Conversation.counted`): in a group, without the answers of people no longer in it.
+    var countedPoll: Poll?
+    var pollNote: String?
+    var vote: ([Int]) -> Void = { _ in }
     /// Opens Info on one of your messages: when it was sent, delivered and read.
     var info: () -> Void = {}
     /// Opens the sender's profile (their name was tapped).
@@ -1358,6 +1418,8 @@ fileprivate struct Bubble: View, Equatable {
             && a.tint == b.tint && a.quoteAuthor == b.quoteAuthor && a.first == b.first && a.last == b.last
             && a.canReact == b.canReact && a.highlighted == b.highlighted && a.swipe == b.swipe && a.notSent == b.notSent
             && a.canForward == b.canForward && a.canCopy == b.canCopy && a.isLifted == b.isLifted
+            && a.pinned == b.pinned && a.canPin == b.canPin && a.canVote == b.canVote && a.pollNote == b.pollNote
+            && a.countedPoll == b.countedPoll
     }
 
     /// Message text: a size up from before, so chats read easily at a glance.
@@ -1475,6 +1537,7 @@ fileprivate struct Bubble: View, Equatable {
                 }
             }
         }
+        if canPin { Button(pinned ? "Unpin" : "Pin", action: togglePin) }
         if mine {
             Button("Info", action: info)
             Divider()
@@ -1503,7 +1566,7 @@ fileprivate struct Bubble: View, Equatable {
     private var wallet: WalletMessage? { Self.wallet(in: message) }
 
     static func wallet(in message: Message) -> WalletMessage? {
-        guard message.note == nil, message.voice == nil, !message.isVideo else { return nil }
+        guard message.note == nil, message.voice == nil, !message.isVideo, message.poll == nil else { return nil }
         return WalletMessage(text: message.text)
     }
 
@@ -1668,6 +1731,7 @@ fileprivate struct Bubble: View, Equatable {
 
     private func timeLine(on backdrop: StatusTicks.Backdrop) -> some View {
         HStack(spacing: 4) {
+            if pinned { Image(systemName: "pin.fill").font(.system(size: 9, weight: .medium)).accessibilityLabel("Pinned") }
             if message.hasTimer { Image(systemName: "timer") }
             Text(message.date.formatted(date: .omitted, time: .shortened))
             if message.isMine {
@@ -1691,7 +1755,7 @@ fileprivate struct Bubble: View, Equatable {
             }
             media(size)
                 .overlay(alignment: .bottomTrailing) {
-                    if !below && last {
+                    if !below && showsTime {
                         timeLine(on: .dark)
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7).padding(.vertical, 3)
@@ -1705,7 +1769,7 @@ fileprivate struct Bubble: View, Equatable {
                 VStack(alignment: .leading, spacing: 6) {
                     if caption { words.frame(maxWidth: .infinity, alignment: .leading) }
                     if let preview = message.preview { PreviewCard(preview: preview, mine: mine) }
-                    if last {
+                    if showsTime {
                         timeLine(on: mine ? .bubble : .plain)
                             .foregroundStyle(mine ? Ink.onAccent.opacity(0.5) : Ink.faint)
                             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1813,7 +1877,11 @@ fileprivate struct Bubble: View, Equatable {
             if message.gift != nil {
                 GiftBubble(message: message, mine: mine)
             }
-            if message.note != nil || message.gift != nil {
+            if let poll = countedPoll ?? message.poll {
+                PollBody(card: poll.card, tally: poll.tally, voters: poll.voters, chosen: poll.mine, mine: mine,
+                         canVote: canVote, note: pollNote, vote: vote)
+            }
+            if message.note != nil || message.gift != nil || message.poll != nil {
                 // The card says it all; the words are only for apps that don't know cards.
             } else if bare {
                 BigEmoji(text: message.text, fresh: Date().timeIntervalSince(message.date) < 6)
@@ -1823,7 +1891,7 @@ fileprivate struct Bubble: View, Equatable {
             if let preview = message.preview {
                 PreviewCard(preview: preview, mine: mine)
             }
-            if last {
+            if showsTime {
                 timeLine(on: mine && !bare ? .bubble : .plain)
                     .foregroundStyle(mine && !bare ? Ink.onAccent.opacity(0.5) : Ink.faint)
                     .transition(.opacity)
@@ -1838,9 +1906,12 @@ fileprivate struct Bubble: View, Equatable {
         .help(message.status == .queued ? "Sealed, waiting for the relay" : "")
     }
 
+    /// The time shows under the last message of a run, and under a pinned one wherever it is, so its pin has a place.
+    private var showsTime: Bool { last || pinned }
+
     /// Emoji-only messages float without a bubble, big.
     private var bare: Bool {
-        message.image == nil && message.imageFile == nil && !message.isVideo && message.voice == nil && message.reply == nil
+        message.poll == nil && message.image == nil && message.imageFile == nil && !message.isVideo && message.voice == nil && message.reply == nil
             && message.text.isOnlyEmoji
     }
 

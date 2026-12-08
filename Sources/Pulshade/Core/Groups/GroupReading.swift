@@ -262,6 +262,15 @@ extension AppModel {
             if case .clipBlob = payload, let signed = GroupSeal.signedPost(outer, epoch: number, messageKey: messageKey) {
                 keepSigned(signed, of: payload, from: fp, at: i)
             }
+        case let .pin(message, on, stamp):
+            // Only from someone who may pin under the settings held now: the owner or an admin, in a channel staff who
+            // can post. Checked here, by the key the post is signed with, and about this group's messages only.
+            guard !ours, shared.settings.canPin(outer.sender) else { return }
+            takePin(message, on: on, stamp: stamp, by: fp, at: i)
+        case let .pollVote(message, choices, card, stamp):
+            // Only from someone listed in the group now. A channel has no polls.
+            guard !ours, shared.settings.kind == .group, shared.settings.isMember(outer.sender) else { return }
+            takeVote(message, choices: choices, card: card, stamp: stamp, by: fp, at: i)
         default:
             // Nothing else is said in a group's mailbox.
             break

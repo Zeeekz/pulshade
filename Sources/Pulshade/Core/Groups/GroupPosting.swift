@@ -675,7 +675,8 @@ extension Payload {
         }
     }
 
-    /// Something people said (not the group's own housekeeping): a newcomer shouldn't be able to read it.
+    /// Something people said (not the group's own housekeeping): a newcomer shouldn't be able to read it. A pin and an
+    /// answer to a poll count too: they say something about a message, and are posted again for a member who was away.
     var isChat: Bool {
         switch self {
         case .groupSettings, .groupSettingsRef, .groupRekey, .groupLinks, .groupRoster, .groupKeyWanted, .groupCatchUp, .friendAsk, .membersAdded,

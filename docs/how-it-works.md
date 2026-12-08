@@ -172,8 +172,11 @@ rather than as text within text, which used to make a 1 MB piece of video take 3
 its seal, that its sender's app reads frames; an app only sends them to a device that has said so, and anything for
 an older app goes the earlier way. A video story is cut into pieces that each fill one 2 MiB message.
 
-**Everything travels the same way.** Reactions, typing dots, unsends, story views, disappearing timers and their
-changes all go through the ratchet like any other message. Disappearing messages are removed from each device when their timer
+**Everything travels the same way.** Reactions, typing dots, unsends, story views, pinned messages, poll votes,
+disappearing timers and their changes all go through the ratchet like any other message. The relay can't tell a pin
+or a vote from any other message and keeps no tallies. A poll shows only how many chose each answer, but votes travel
+like messages: in a group, the app of every member does receive who chose what, so a poll is not anonymous towards
+the people in the chat. Disappearing messages are removed from each device when their timer
 runs out, while Pulshade is running there (open, or covered by its auto-lock). A phone that is fully locked or has
 Pulshade closed when the timer ends removes them the next time it is opened, as other messengers do; until then they
 are still in the sealed vault. A copy still waiting to be sent goes with its message, and is never sent late.

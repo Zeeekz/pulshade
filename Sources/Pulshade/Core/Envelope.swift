@@ -31,7 +31,10 @@ enum Envelope {
     /// never sent one: they would drop it unread, and the collectible would wait for nobody.
     /// Bit 1: it takes a newcomer's earlier posts as their authors signed them (`Payload.groupHistory`). Builds before 24
     /// are sent none.
-    static let readsMore: UInt8 = 3
+    /// Bit 2: it reads pinned messages and votes on polls (`Payload.pin`, `Payload.pollVote`). In a direct chat a build
+    /// that doesn't say so is sent neither: it would drop them unread, and the two phones would show different things
+    /// without either knowing.
+    static let readsMore: UInt8 = 7
 
     /// Opened envelope: the payload, who sent it, from which of their devices, and when.
     struct Opened {
@@ -62,6 +65,7 @@ enum Envelope {
         var readsChannels: Bool { caps & 64 == 64 }
         var readsGifts: Bool { more & 1 == 1 }
         var readsSignedHistory: Bool { more & 2 == 2 }
+        var readsPinsAndPolls: Bool { more & 4 == 4 }
         /// Its chats speak this build's ratchet. A build that leaves the version out, or says an older one, has to update.
         var readsPostQuantumRatchet: Bool { caps & 128 == 128 && ratchet >= RatchetHeader.version }
         /// Seals to and opens post-quantum envelopes (identity keys with an ML-KEM key and an ML-DSA key).

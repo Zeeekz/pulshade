@@ -106,7 +106,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             return (title(conversation, sender: sender), message.mentionsMe ? "Mentioned you" : "New message")
         case .full:
             let body: String
-            if message.voice != nil { body = "🎤 Voice note" }
+            if let poll = message.poll { body = poll.card.summary }
+            else if message.voice != nil { body = "🎤 Voice note" }
             else if !message.text.isEmpty { body = String(message.text.prefix(200)) }
             else if message.isVideo { body = "🎥 Video" }
             else if message.image != nil || message.imageFile != nil { body = "📷 Photo" }

@@ -138,6 +138,7 @@ struct ChatPeek: View {
     static func summary(of m: Message) -> (text: String, symbol: String?) {
         // Its timer starts when it's seen, and this isn't seeing it.
         if m.expiresAfter != nil { return ("Disappearing message. Open the chat to read it.", "timer") }
+        if let poll = m.poll { return (poll.card.summary, "chart.bar") }
         if !m.text.isEmpty { return (m.text, nil) }
         if m.voice != nil { return ("Voice message", "waveform") }
         if m.video != nil || m.videoFile != nil { return ("Video", "video") }

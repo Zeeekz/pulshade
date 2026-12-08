@@ -71,6 +71,9 @@ struct WireMessage: Codable, Equatable {
     /// is only a tiny preview, and `voice` has its length and waveform but no sound. Only sent to apps that say they
     /// read it (`Envelope.reads` bit 5).
     var mediaFollows: Attachment.Kind? = nil
+    /// A poll (`PollCard`): the question and what can be answered. `text` says the same in plain words, which is what
+    /// apps from before polls show. Votes travel on their own (`Payload.pollVote`).
+    var poll: PollCard? = nil
 }
 
 /// One earlier post of a channel, as apps before build 24 handed it to a newcomer (`Payload.channelHistory`), on the
@@ -364,6 +367,16 @@ enum Payload: Codable, Equatable {
     case gift(id: UUID, item: String, serial: UInt32, token: Data, note: String? = nil)
     /// "I opened your gift": the copy is in the sender's collection now.
     case giftOpened(id: UUID)
+    /// Pins a message for everyone in the chat (`on`), or takes its pin away. In a direct chat either person may; in a
+    /// group's mailbox it counts only from the owner or an admin, in a channel's from staff who can post. `stamp`
+    /// (milliseconds) orders the changes to one message: the higher wins, and at the same stamp it stays unpinned. In a
+    /// direct chat only sent to apps that say they read it (`Envelope.readsMore` bit 2); apps from before drop it.
+    case pin(message: UUID, on: Bool, stamp: UInt64)
+    /// The sender's answer to a poll (`WireMessage.poll`): the options chosen, by their place in the list; none takes
+    /// the vote back. `card` names the poll it answers (`PollCard.digest`); a vote for any other card is dropped. Each
+    /// voter's newest `stamp` (milliseconds) counts. In a direct chat only sent to apps that say they read it
+    /// (`Envelope.readsMore` bit 2); apps from before drop it.
+    case pollVote(message: UUID, choices: [Int], card: Data, stamp: UInt64)
 
     /// Signals that are worthless late: only the newest one waiting for a mailbox is kept, and one that fails
     /// to send is dropped, not retried.
@@ -418,7 +431,7 @@ enum Payload: Codable, Equatable {
     var staysOutOfBackup: Bool {
         switch self {
         case .message, .story, .storyPart, .clipBlob, .channelHistory, .groupHistory, .groupChainKeys, .groupDirect,
-             .report, .reaction, .receipt, .collected, .storyViewed, .storyViewedAck, .storyReceived, .storyWant,
+             .report, .reaction, .pin, .pollVote, .receipt, .collected, .storyViewed, .storyViewedAck, .storyReceived, .storyWant,
              .typing, .presence, .callOffer, .callAnswer, .callEnd:
             true
         default:

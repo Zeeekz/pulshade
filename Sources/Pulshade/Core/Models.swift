@@ -140,6 +140,12 @@ struct DeviceLink: Codable {
     /// Their app takes a newcomer's earlier group posts as their authors signed them (`Payload.groupHistory`). Nil for an
     /// app from before, which is sent none.
     var readsSignedHistory: Bool?
+    /// Their app reads pinned messages and votes on polls (`Payload.pin`, `Payload.pollVote`). Nil for an app from
+    /// before, which is sent neither in a direct chat.
+    var readsPinsAndPolls: Bool?
+    /// The pins and votes kept back while their app couldn't read them were sent to this device (`tellPinsAndVotes`):
+    /// that happens once. Nil until then, and in data saved before this.
+    var toldPinsAndVotes: Bool?
     /// Their app is from before the sparse post-quantum ratchet (bit 7 of what it can read; its messages say so too),
     /// so nothing is sent to it and nothing of its is read, until it updates. Nil: it isn't known to be.
     var needsUpdate: Bool?
@@ -811,6 +817,9 @@ struct Message: Codable, Identifiable, Equatable {
     /// On a file of yours: each person's token for collecting it (by `AppModel.personKey`), so a copy sent again still
     /// lets the relay erase the file once they all have it.
     var readerTokens: [String: Data]? = nil
+    /// A poll: what was asked, and who answered what (`Poll`). `text` holds the same question and options in plain
+    /// words, for search, copying and forwarding. Nil on anything that isn't a poll.
+    var poll: Poll? = nil
 
     /// What the ticks show: delivered once the relay said it reached their phone, even before their app's receipt.
     var shownStatus: MessageStatus { status == .sent && reachedAt != nil ? .delivered : status }
@@ -883,6 +892,7 @@ struct Message: Codable, Identifiable, Equatable {
         reachedAt = try? c.decodeIfPresent(Date.self, forKey: .reachedAt)
         fileUploaded = try? c.decodeIfPresent(Bool.self, forKey: .fileUploaded)
         readerTokens = try? c.decodeIfPresent([String: Data].self, forKey: .readerTokens)
+        poll = try? c.decodeIfPresent(Poll.self, forKey: .poll)
     }
 
     /// A file of yours whose upload never finished: its pointer must not go out.
@@ -1138,6 +1148,9 @@ struct Conversation: Codable, Identifiable, Equatable {
     /// A chat someone not in your contacts started after finding your username: kept under Message requests, with no read
     /// receipts or typing, until you reply or add them.
     var isRequest: Bool?
+    /// Messages pinned in this chat, and pins taken away again (`PinMark`): what `Payload.pin` changes. Nil when
+    /// nothing was ever pinned. A mark goes with its message.
+    var pins: [PinMark]? = nil
 
     init(id: UUID = UUID(), kind: ConversationKind, title: String, avatar: Data? = nil, members: [String],
          messages: [Message] = [], pinned: Bool = false, unread: Int = 0, disappearAfter: TimeInterval? = nil) {
@@ -1156,7 +1169,7 @@ struct Conversation: Codable, Identifiable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case id, kind, title, avatar, members, messages, createdAt, pinned, muted, archived, unread, disappearAfter, persona
         case about, owner, admins, mods, postPolicy, version, isOwner, shared, groupID, protectPosts, isRequest
-        case timerStamp, timerBy, backdrop
+        case timerStamp, timerBy, backdrop, pins
     }
 
     init(from decoder: Decoder) throws {
@@ -1185,6 +1198,7 @@ struct Conversation: Codable, Identifiable, Equatable {
         isRequest = try? c.decodeIfPresent(Bool.self, forKey: .isRequest)
         timerStamp = try? c.decodeIfPresent(UInt64.self, forKey: .timerStamp)
         timerBy = try? c.decodeIfPresent(String.self, forKey: .timerBy)
+        pins = try? c.decodeIfPresent([PinMark].self, forKey: .pins)
         if let owner = try c.decodeIfPresent(String.self, forKey: .owner) {
             self.owner = owner
             postPolicy = (try? c.decodeIfPresent(PostPolicy.self, forKey: .postPolicy)) ?? .everyone
@@ -1224,6 +1238,7 @@ struct Conversation: Codable, Identifiable, Equatable {
         if isRequest == true { try c.encode(true, forKey: .isRequest) }
         try c.encodeIfPresent(timerStamp, forKey: .timerStamp)
         try c.encodeIfPresent(timerBy, forKey: .timerBy)
+        if let pins, !pins.isEmpty { try c.encode(pins, forKey: .pins) }
     }
 
     /// The id the group goes by between devices: in every payload, settings and key.

@@ -219,6 +219,50 @@ views) goes through the ratchet. A few things travel only inside the sealed-send
 Someone who later steals your long-term agreement key, and kept copies of these envelopes, could open them. That includes
 the text of friend-request notes sent to you.
 
+### 3a. Pinned messages and polls
+
+Two more things travel as ordinary payloads through the ratchet (in a direct chat) or as posts in a group's or
+channel's shared mailbox ([section 7a](#7a-groups-that-share-one-mailbox)). The relay sees neither: a pin or a vote is
+one more sealed envelope of the usual size, and nothing about pins, polls or tallies is stored or counted on the server.
+
+- **`pin(message, on, stamp)`** pins or unpins one message of the chat it arrives in. `stamp` is the sender's clock in
+  milliseconds. For each message the change with the higher stamp wins, whatever order changes are read in, and at the
+  same stamp the message stays unpinned. A change stamped more than a day ahead of the receiver's clock is dropped,
+  so a made-up stamp can't hold a pin for good. A chat keeps at most 20 pins; a 21st unpins the one with the lowest stamp
+  on every phone. A pin for a message the chat doesn't hold is ignored, and a pin goes when its message goes (unsent,
+  timer run out, chat removed).
+  - *Who is listened to.* In a direct chat, either person. In a group, only the owner and admins: the receiver checks
+    the post's signing key against the signed settings it holds, so a plain member's pin is dropped by every other
+    phone. In a channel, staff who may post. Broadcast lists and message requests have no pins.
+- **A poll** is a message (`WireMessage.poll`: a question of up to 255 characters, 2 to 10 answers of up to 100
+  characters each, and whether several answers may be chosen). Hidden characters (control, format and direction
+  marks) are taken out of both, and two answers that differ only by case, accents or width are the same answer. The
+  message's `text` says the same in plain words, which
+  is what an app from before polls shows. A card that breaks the limits is dropped by the receiver and the message is
+  shown as its text. Polls exist in direct chats and groups, not in channels, broadcast lists or message requests.
+- **`pollVote(message, choices, card, stamp)`** is one person's answer: the positions of the answers they chose, or
+  none to take the vote back. `card` names the poll it answers: the first 8 bytes of SHA-256 over one byte for whether
+  several answers are allowed (1 or 0), the question, one byte for how many options there are, then each option in
+  order; the question and each option are UTF-8 with a 4-byte big-endian length in front, taken of the card as the
+  receiver keeps it (tidied as above). A vote whose `card` differs from the card held for that message is dropped.
+  Each voter's newest stamp counts, and one more than a day ahead is dropped as for pins. A vote is taken only from
+  someone in that chat, only for a poll message in that chat, and only if the choices fit the poll (in range, no
+  repeats, one answer unless the poll allows several). No more voters are kept than a group can have members, and a
+  group counts only the answers of people in it now.
+  - **Who can see votes.** The screen shows only how many chose each answer. But a vote is a message from its voter: in
+    a direct chat the other person's app knows it is yours, and **in a group every member's app receives who voted for
+    what**, authenticated like any other post. Someone with a changed app, or who reads their own unlocked vault, can
+    see it. Polls are not anonymous towards the people in the chat. They are towards the relay and everyone else.
+  - **Late joiners.** Someone who joins a group later gets a poll with the history they are shown (as its message), but
+    not the votes cast before they joined, nor earlier pins. Their counts start from the votes they see arrive.
+- **Older apps.** An app says it reads both with bit 2 of the envelope's second capability byte (`Envelope.readsMore`,
+  value 4). In a direct chat a pin or a vote is only sent to a friend whose app has said so; until then a pin is kept on
+  the sender's phone alone and the poll says the friend needs to update to vote. When the friend's app first says the
+  bit, the pins and votes held back are sent, once per device. The bit is only taken from an envelope that was opened
+  and not read before (a ratchet message only once its session has opened it), and what arrives never turns it off. The poll itself always goes, and reads as text on an older app. In a
+  group the payloads are posted for everyone; an older app can't read an unknown payload and drops it after its keys
+  have moved on, so nothing is repaired or asked for again.
+
 ## 4. Sealed-sender envelopes and padding buckets
 
 *Code: `Sources/Pulshade/Core/EnvelopeCore.swift`, `Envelope.swift`.*

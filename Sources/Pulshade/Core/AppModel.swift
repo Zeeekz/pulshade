@@ -1732,7 +1732,10 @@ final class AppModel {
         for story in data.stories where story.author == "me" {
             if let a = story.clipBlob { note(BlobWipe(id: a.id, secret: a.secret, expires: a.expires)) }
         }
-        for i in data.conversations.indices { data.conversations[i].messages = [] }
+        for i in data.conversations.indices {
+            data.conversations[i].messages = []
+            data.conversations[i].pins = nil
+        }
         data.stories = []
         data.requests = []
         data.setAside = nil
@@ -2400,7 +2403,8 @@ final class AppModel {
     @discardableResult
     func send(_ text: String, image: Data? = nil, voice: VoiceNote? = nil, replyTo: Message? = nil,
               quote: ReplyRef? = nil, preview: LinkPreview? = nil, note: NoteCard? = nil,
-              mentioning picks: [(fingerprint: String, name: String)] = [], forwarded: Bool = false, in id: Conversation.ID) -> Bool {
+              mentioning picks: [(fingerprint: String, name: String)] = [], forwarded: Bool = false,
+              poll: PollCard? = nil, in id: Conversation.ID) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || image != nil || voice != nil || note != nil, let i = index(of: id) else { return false }
         let convo = data.conversations[i]
@@ -2417,6 +2421,8 @@ final class AppModel {
         message.note = note
         message.noForward = noForwardFlag(for: convo)
         message.forwarded = forwarded ? true : nil
+        // A poll's words are its question and options (`PollCard.fallbackText`); the card itself rides beside them.
+        message.poll = poll.map { Poll(card: $0) }
         // Only people of this group that are your contacts can be mentioned.
         let allowed = Set(mentionable(in: convo).map(\.fingerprint))
         message.mentions = Mention.locate(picks.filter { allowed.contains($0.fingerprint) }, in: trimmed)
@@ -2430,6 +2436,7 @@ final class AppModel {
                                mentions: message.mentions.isEmpty ? nil : message.mentions)
         wire.noForward = message.noForward
         wire.forwarded = message.forwarded
+        wire.poll = poll
         // A big photo or voice note in a group that shares one mailbox goes to the relay once, not into the mailbox,
         // where the relay would hold it in memory for as long as the group's mail lives.
         if convo.shared != nil, relayClipsEnabled, let light = lightened(wire) {
@@ -3321,6 +3328,7 @@ final class AppModel {
         guard let i = index(of: id) else { return }
         eraseFiles(in: data.conversations[i].messages.filter { $0.id == messageID })
         withAnimation(.easeOut(duration: 0.3)) { data.conversations[i].messages.removeAll { $0.id == messageID } }
+        forgetPins(at: i)
         save()
     }
 
@@ -4143,6 +4151,7 @@ final class AppModel {
 
     /// A short line describing a message, for quotes and previews.
     static func snippet(of message: Message) -> String {
+        if let poll = message.poll { return poll.card.summary }
         if !message.text.isEmpty { return String(message.text.prefix(120)) }
         if message.voice != nil { return "Voice message" }
         if let a = message.attachment, a.kind == .file { return "📎 " + a.shownName }
@@ -4183,6 +4192,7 @@ final class AppModel {
         let neverLeft = withdrawOutgoing(messageID) && message.status == .queued && convo.shared == nil
         eraseFiles(in: [message])
         withAnimation(.easeOut(duration: 0.38)) { data.conversations[i].messages.removeAll { $0.id == messageID } }
+        forgetPins(at: i)
         blankQuotes(of: [messageID], at: i, saying: "Message deleted")
         // Nobody has it, so there's nothing to take back: an unsend would only tell them there was something.
         if !neverLeft, !postIfGroup(.unsend(ids: [messageID]), in: id) {
@@ -4423,6 +4433,7 @@ final class AppModel {
             eraseFiles(in: going)
             deleteStoredMedia(in: going)
             withAnimation(.smooth) { data.conversations[i].messages.removeAll { ($0.expiresAt ?? .distantFuture) <= now } }
+            forgetPins(at: i)
             blankQuotes(of: Set(going.map(\.id)), at: i, saying: "Message disappeared")
             clampUnread(i)
             changed = true
@@ -8327,7 +8338,7 @@ final class AppModel {
             ReplyRef(id: $0.id, author: $0.author == "me" ? (mine ?? "") : $0.author,
                      snippet: $0.snippet, picture: $0.picture)
         }
-        return WireMessage(id: message.id, conversation: sharedID(convo),
+        var wire = WireMessage(id: message.id, conversation: sharedID(convo),
                            kind: convo.kind == .broadcast ? .direct : convo.kind,
                            text: message.text, image: message.image, voice: message.voice,
                            date: RelayClock.relay(message.date),
@@ -8337,6 +8348,8 @@ final class AppModel {
                            mentions: message.mentions.isEmpty ? nil : message.mentions,
                            attachment: message.attachment?.kind == .file && !message.fileNotUp ? resendPointer(message, for: member) : nil,
                            noForward: message.noForward, forwarded: message.forwarded)
+        wire.poll = message.poll?.card
+        return wire
     }
 
     /// Handshakes that got no answer (the other side didn't know us yet, say) are tried again. Not a request's: it
@@ -8774,6 +8787,32 @@ final class AppModel {
         // for new keys because our answer named a spare they no longer have can come in the very same second, and must
         // be taken. (Compared with the exact moment, an ask sent half a second after it read as sent before.)
         return sentAt < Date(timeIntervalSince1970: taken.timeIntervalSince1970.rounded(.down))
+    }
+
+    /// Whether their answer to a spare of this device's was sent before what opened the keys in use, so that the spare's
+    /// keys are ones their device has already moved on from:
+    /// - before their answer to an ask of this device's. They answered the spare, then took the ask (it was sent after,
+    ///   see `hello(_:crossedSpareOf:)`) and moved to the keys that opens. Their clock stamps both, in whole seconds, so
+    ///   the two can carry the same second. Then the spare's answer is still the older one: a device answers a spare only
+    ///   when it has no keys and nothing asked, which it isn't in the second it has just answered an ask in. (Taken in
+    ///   the order they came, two such answers that the relay turned round left this device on the spare's keys and
+    ///   theirs on the ask's.)
+    /// - no later than an ask of theirs that this device took. They answered the spare, then asked for new keys (a second
+    ///   repair), and the ask got here first: they finish it with this device's answer and drop the spare's keys. An ask
+    ///   never comes before a spare's answer in the same second either (nothing is asked while a spare is being fetched,
+    ///   and no spare is fetched while an ask is out). Only within the time the relay keeps mail, as for an ask
+    ///   (`hello(_:overtakenIn:)`): a phone whose clock was set back can still start over.
+    /// An answer to a spare that came first and was taken is no trouble: the answer to the ask replaces it.
+    private func spareAnswer(_ sentAt: Date, overtakenIn link: DeviceLink) -> Bool {
+        guard link.session != nil else { return false }
+        if let answered = believable(link.answeredAt) {
+            // `sessionAskAt` is only there while the keys in use are from an answer to an ask of this device's.
+            return sentAt < answered || (sentAt == answered && link.sessionAskAt != nil)
+        }
+        if link.acceptedHello != nil, let asked = believable(link.acceptedHelloAt) {
+            return sentAt <= asked && asked.timeIntervalSince(sentAt) < Self.replayWindow
+        }
+        return false
     }
 
     /// When two devices start a handshake with each other at once, the lower (fingerprint, device) wins.
@@ -10422,14 +10461,10 @@ final class AppModel {
                 heard(contact: i, device: d)
                 return .handled
             }
-            // Older than the answer behind the keys in use: they answered the spare first, then an ask of this device's
-            // (it was sent after, see `hello(_:crossedSpareOf:)`) and moved to the keys that opens, and the two answers
-            // got here the other way round. Going back to the spare's keys would leave the two sides apart. Their
-            // clock stamps both, in whole seconds, so only strictly older counts (as for an answer to an ask): two in
-            // the same second are taken in the order they come, which is the order they were sent in unless the relay
-            // turned them round.
-            if !keysBroken(contact: i, device: d), link.session != nil,
-               let answered = believable(link.answeredAt), opened.sentAt < answered {
+            // Sent before what opened the keys in use: they answered the spare first and have moved on since (see
+            // `spareAnswer(_:overtakenIn:)`), and the answers got here the other way round. Going back to the spare's
+            // keys would leave the two sides apart.
+            if !keysBroken(contact: i, device: d), spareAnswer(opened.sentAt, overtakenIn: link) {
                 // What they wrote on the spare's keys in between stays readable.
                 keepRecovered(session, sessionKey(contact: i, device: d))
                 heard(contact: i, device: d)
@@ -10516,6 +10551,13 @@ final class AppModel {
                    RelayClock.now.timeIntervalSince(opened.sentAt) > Self.replayWindow || since.map({ opened.sentAt < $0 }) == true {
                     return .handled
                 }
+                // Stamped in the very second they answered the ask behind the keys in use (stamps are whole seconds): what
+                // they wrote on the keys of a spare they answered just before, got here ahead of that answer (see
+                // `spareAnswer(_:overtakenIn:)`). Not keys out of step either: a repair over it would be a second one for
+                // nothing. If these keys really don't work, the next thing they send, a second or more later, says so.
+                if link.session != nil, link.sessionAskAt != nil, let answered = believable(link.answeredAt), opened.sentAt == answered {
+                    return .handled
+                }
                 // Sent no later than the newest digest the table had to let go of: very likely one read already that the
                 // relay is sending again, so no new keys over it either.
                 if link.session != nil, let floor = data.seenEnvelopes[SeenPool.ratchet.floorKey!], opened.sentAt <= floor {
@@ -10539,6 +10581,8 @@ final class AppModel {
             unreadable[keptKey] = nil
             deadSpareFrom[keptKey] = nil
             noteSeen(readBefore, in: .ratchet)
+            // Opened by the session and not read before: what its envelope says the app reads counts now.
+            notePinsRead(opened, from: fp, persona: persona, device: device)
             guard let inner = try? Payload.fromWire(plain), !inner.isSetup else { return .handled }
             handlingSentAt = opened.sentAt
             handle(inner, from: fp, persona: persona, device: device)
@@ -10551,6 +10595,11 @@ final class AppModel {
             // Anything else arriving outside a session is refused.
             return .junk
         }
+    }
+
+    private func isRatchetPayload(_ payload: Payload) -> Bool {
+        if case .ratchet = payload { return true }
+        return false
     }
 
     /// Keeps what a device's app says it can read, as of the last thing it sent. Only written when it changes.
@@ -10580,6 +10629,8 @@ final class AppModel {
         if (data.contacts[i].devices[d].readsSignedHistory == true) != opened.readsSignedHistory {
             data.contacts[i].devices[d].readsSignedHistory = opened.readsSignedHistory ? true : nil
         }
+        // Pins and votes are noted apart (`notePinsRead`): a ratchet message says nothing until its session opened it.
+        if !isRatchetPayload(opened.payload) { notePinsRead(opened, from: fp, persona: persona, device: opened.device) }
         // Said on everything it sends, so a device that updates is let in again by its next envelope. A ratchet message in an
         // older header form is behind whatever its envelope says, so it never lets the device back in.
         var behind = !opened.readsPostQuantumRatchet
@@ -10996,6 +11047,12 @@ final class AppModel {
             applyUnsend(Array(ids.prefix(Self.maxIDsPerSignal)), from: sender)
         case let .reaction(message, emoji):
             applyReaction(emoji, to: message, from: sender)
+        case let .pin(message, on, stamp):
+            // Over a chat's own session this is about the direct chat with whoever sent it, and no other. A group's pins
+            // are read in its mailbox (`receiveGroupMail`), where who may pin is known.
+            receiveDirectPin(message, on: on, stamp: stamp, from: sender)
+        case let .pollVote(message, choices, card, stamp):
+            receiveDirectVote(message, choices: choices, card: card, stamp: stamp, from: sender)
         case let .typing(shared):
             // A typing signal waits on the relay as long as a message would, so one that reached it a while ago says
             // nothing now.
@@ -11337,8 +11394,15 @@ final class AppModel {
         message.note = wire.note.flatMap(NoteCard.cleaned)
         message.noForward = wire.noForward == true ? true : nil
         message.forwarded = wire.forwarded == true ? true : nil
+        // A poll that keeps to the limits is shown as one, and its words become exactly what the card says, so search,
+        // previews and Copy can't show anything else. One that doesn't is dropped, and the message stays as its text.
+        if let poll = receivedPoll(wire, in: data.conversations[i]) {
+            message.poll = poll
+            message.text = poll.card.fallbackText
+            message.preview = nil
+        }
         // A mention counts only in a group, and only as far as it fits the words; yours is stored as "me".
-        if data.conversations[i].kind == .group {
+        if data.conversations[i].kind == .group, message.poll == nil {
             message.mentions = Mention.cleaned(wire.mentions, in: message.text).map {
                 Mention(fingerprint: $0.fingerprint == mine ? "me" : $0.fingerprint, start: $0.start, length: $0.length)
             }
@@ -11640,6 +11704,7 @@ final class AppModel {
             withAnimation(.easeOut(duration: 0.38)) {
                 data.conversations[i].messages.removeAll { ids.contains($0.id) && $0.sender == sender.fingerprint }
             }
+            forgetPins(at: i)
             blankQuotes(of: Set(going.map(\.id)), at: i, saying: "Message deleted")
             clampUnread(i)
             rebuildReceivedMedia()
@@ -12202,6 +12267,7 @@ extension AppModel {
         kept.conversations = data.conversations.filter { $0.kind != .direct }.map {
             var c = $0
             c.messages = []
+            c.pins = nil
             // A shared group's sending chains and tag belong to this device alone: another (or this one restored) makes
             // its own, so no message key is ever used twice. What's waiting to be posted is chat.
             c.shared?.myTag = nil
@@ -12591,9 +12657,11 @@ extension AppModel {
             // Every chat, not just ones they're still in: leaving first doesn't keep their messages behind.
             for i in data.conversations.indices {
                 data.conversations[i].messages.removeAll { $0.sender == fp }
-                // Their reactions, and the quotes of their words in replies.
+                forgetPins(at: i)
+                // Their reactions, their answers to polls, and the quotes of their words in replies.
                 for m in data.conversations[i].messages.indices {
                     data.conversations[i].messages[m].reactions[fp] = nil
+                    if data.conversations[i].messages[m].poll?.votes[fp] != nil { data.conversations[i].messages[m].poll?.votes[fp] = nil }
                     if data.conversations[i].messages[m].reply?.author == fp { data.conversations[i].messages[m].reply = nil }
                 }
                 data.conversations[i].members.removeAll { $0 == fp }

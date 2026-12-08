@@ -144,6 +144,7 @@ struct MessageInfoSheet: View {
     }
 
     private static func snippet(of m: Message) -> String {
+        if let poll = m.poll { return poll.card.summary }
         if !m.text.isEmpty { return m.text }
         if m.voice != nil { return "🎤 Voice note" }
         if m.isVideo { return "🎬 Video" }
