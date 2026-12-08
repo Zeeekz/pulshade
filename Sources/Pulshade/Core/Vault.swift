@@ -81,6 +81,8 @@ struct Vault {
 
     static func finishSetAside(in directory: URL) {
         let files = FileManager.default
+        // And a staging file left by a write the app died in (`StagedWrite`).
+        StagedWrite.clear(directory)
         var left = ((try? files.contentsOfDirectory(at: workURL(in: directory), includingPropertiesForKeys: nil)) ?? [])
         left += ((try? files.contentsOfDirectory(atPath: directory.path)) ?? [])
             .filter { $0.hasPrefix(".media-gone-") }.map { directory.appendingPathComponent($0, isDirectory: true) }
@@ -510,6 +512,8 @@ struct Vault {
                 dataKeys(url).forget()
                 setAside(url)
             }
+            // A staging file a killed write left could be a copy of one of them.
+            StagedWrite.clear(directory)
             disableBiometrics()
             rebalance(real: [landing])
             // The landing account is always new and empty, so every media file is the destroyed accounts' (or their
@@ -666,8 +670,27 @@ struct Vault {
         }
         let sealed = try AES.GCM.seal(plain, using: fresh).combined!
         try write(Self.encoder.encode(SealedFile(sealed: sealed)), to: url)
+        #if DEBUG
+        Self.writtenForTests?(url)
+        #endif
+        // Read back before the old keys go, as a data file is (`save`). One that can't be read back yet (an iPhone
+        // that locked) keeps them until the next rewrite; one that reads back but doesn't open is an error, and the
+        // old keys stay for whatever copy still does.
+        guard let back = try? Data(contentsOf: url) else { return }
+        guard let file = try? JSONDecoder().decode(SealedFile.self, from: back),
+              let box = try? AES.GCM.SealedBox(combined: file.sealed),
+              (try? AES.GCM.open(box, using: fresh)) != nil else { throw VaultError.corrupt }
         try? keys.store([fresh])
     }
+
+    #if DEBUG
+    /// Tests only: called with a sealed file or data file just written, before it is read back.
+    static var writtenForTests: (@Sendable (URL) -> Void)? {
+        get { writtenHook.withLock { $0 } }
+        set { writtenHook.withLock { $0 = newValue } }
+    }
+    private static let writtenHook = OSAllocatedUnfairLock<(@Sendable (URL) -> Void)?>(initialState: nil)
+    #endif
 
     private func readSealed(_ url: URL, keys: FileKeys) throws -> Data {
         guard let raw = try? Data(contentsOf: url) else { throw VaultError.missing }
@@ -1012,7 +1035,7 @@ struct Vault {
         // On macOS (the test build), a key left in the other Keychain by a build that could (or couldn't) use the data protection one.
         for wrap in keys.loadEverywhere().reversed() {
             guard let plain = try? AES.GCM.open(box, using: Self.dataKey(identity, wrap)) else { continue }
-            try? keys.store([wrap])
+            try? keys.storePadded([wrap])
             return plain
         }
         if !keys.inUse { return try AES.GCM.open(box, using: identity.storageKey) }
@@ -1021,7 +1044,7 @@ struct Vault {
         for stray in keys.others() where !mine.contains(stray.account) {
             for wrap in stray.load() {
                 guard let plain = try? AES.GCM.open(box, using: Self.dataKey(identity, wrap)) else { continue }
-                try keys.store([wrap])
+                try keys.storePadded([wrap])
                 stray.forget()
                 return plain
             }
@@ -1038,12 +1061,59 @@ struct Vault {
     }
 
     /// A fresh Keychain key for a filler file, so it has one like any real file and the count and changes match. The
-    /// item is made anew (not updated), so its creation date moves with the others' rather than marking it.
+    /// item is written over, as a save writes over a real file's item, never deleted and added again: that gave every
+    /// filler a new creation date at each lock while a real file's item kept its first one, and the dates told them
+    /// apart. Random bytes of the length every data file's item has (`FileKeys.storePadded`).
     private func refreshFillerKey(_ url: URL) {
-        let keys = dataKeys(url)
-        keys.forget()
-        try? keys.store([SymmetricKey(size: .bits256)])
+        try? dataKeys(url).storePadded([])
     }
+
+    /// The names of the data files in the folder, real and filler alike, in an order that says nothing about which is
+    /// which (the names are hashes and random bytes).
+    private var dataFileNames: [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { $0.hasPrefix("data-") && $0.hasSuffix(".vault") }.sorted()
+    }
+
+    /// Creation dates this close together are one pass's (`evenOutDataKeys`).
+    private static let onePass: TimeInterval = 5
+
+    /// Whether the Keychain's records for the data files' items could tell one from another: creation dates that aren't
+    /// one pass's, or values of different lengths. So on an install from before this (a real file's item kept the date
+    /// of its first save and could hold two or three keys; a filler's was made anew at every lock and held one), and
+    /// after a pass that was cut short. An item whose value isn't a whole number of keys can't be made anew
+    /// (`FileKeys.recreate` leaves it alone) and isn't counted, or the pass would run for ever. A spare copy left
+    /// beside any item (a pass the app died in) stands out too: the next pass puts it right and removes it.
+    var dataKeysStandOut: Bool {
+        var made: [Date] = [], lengths: Set<Int> = []
+        for name in dataFileNames {
+            let keys = dataKeys(directory.appendingPathComponent(name))
+            if keys.hasSpare { return true }
+            guard let length = keys.valueLength, length > 0, length % 32 == 0, let dates = keys.dates else { continue }
+            made.append(dates.created)
+            lengths.insert(length)
+        }
+        guard let first = made.min(), let last = made.max() else { return false }
+        return last.timeIntervalSince(first) > Self.onePass || lengths.count > 1
+    }
+
+    /// Makes every data file's Keychain item anew, one after another, each holding the keys it held (filled out to the
+    /// fixed length), so all of them carry the same moment as their creation date and the same length, and neither
+    /// says which files are real. Run when the set of files changes (`rebalance`), when a file gets its first key
+    /// (`save`), and once by the main account on an install whose items still differ (`dataKeysStandOut`). It needs no
+    /// account's keys and changes none: see `FileKeys.recreate` for how no key can be lost on the way.
+    func evenOutDataKeys() {
+        Self.mutation.lock()
+        defer { Self.mutation.unlock() }
+        for name in dataFileNames { dataKeys(directory.appendingPathComponent(name)).recreate() }
+    }
+
+    #if DEBUG
+    /// Tests only: the Keychain item of the data file an identity opens, and of every data file in the folder.
+    func dataKeysForTests(_ identity: Identity) -> FileKeys { dataKeys(dataURL(for: identity)) }
+    var allDataKeysForTests: [FileKeys] { dataFileNames.map { dataKeys(directory.appendingPathComponent($0)) } }
+    func dataURLForTests(_ identity: Identity) -> URL { dataURL(for: identity) }
+    #endif
 
     /// Whether any data file has no Keychain key yet (written by an older build): the main account then gives every
     /// file one in a single pass (`AppModel.wrapDataFilesTogether`), so their creation dates don't single out the real one.
@@ -1068,7 +1138,20 @@ struct Vault {
         // that would then be saved over it.
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let raw = try Data(contentsOf: url)
-        let plain = try openData(raw, identity: identity, url: url)
+        let plain: Data
+        do {
+            plain = try openData(raw, identity: identity, url: url)
+        } catch {
+            // The file's Keychain item may be out of the Keychain for the moment it takes to make it anew
+            // (`evenOutDataKeys`, on another thread), or have been left out by a pass the app died in. Tried once more
+            // with that settled, taking turns with it; the first try's error stands if this one fails too.
+            guard let again = (Self.mutation.withLock { () -> Data? in
+                dataKeys(url).finishRecreation()
+                guard let raw = try? Data(contentsOf: url) else { return nil }
+                return try? openData(raw, identity: identity, url: url)
+            }) else { throw error }
+            plain = again
+        }
         let json = try Self.unpad(plain)
         do {
             return try JSONDecoder.pulshade.decode(AppData.self, from: json)
@@ -1089,7 +1172,14 @@ struct Vault {
         let keys = dataKeys(url)
         Self.mutation.lock()
         defer { Self.mutation.unlock() }
-        let old = keys.load()
+        // No item yet (the file's first key), or one a pass left out of the Keychain (`FileKeys.recreate`, cut short):
+        // either way it is about to be made, at a moment of its own.
+        let firstKey = !keys.inUse
+        // One left out comes back from its spare first. If it couldn't be put back, the keys the spare holds go into
+        // the new item: the file there now may still need them.
+        keys.finishRecreation()
+        let absent = !keys.inUse
+        let old = absent ? keys.spareKeys : keys.load()
         let fresh = SymmetricKey(size: .bits256)
         let sealed = try AES.GCM.seal(Self.pad(plain), using: Self.dataKey(identity, fresh)).combined!
         // Checked in memory before anything is written.
@@ -1102,14 +1192,34 @@ struct Vault {
         let opener = current.flatMap { box in old.last { (try? AES.GCM.open(box, using: Self.dataKey(identity, $0))) != nil } }
         let keep = opener.map { [$0] } ?? (current == nil ? Array(old.suffix(2)) : [])
         // Never a file without its Keychain key: failing here beats quietly writing one an old key still opens.
-        try keys.store(keep + [fresh])
-        try write(sealed, to: url)
+        try keys.storePadded(keep + [fresh])
+        do {
+            try write(sealed, to: url)
+        } catch {
+            // Nothing was written, so the new key opens nothing: the list goes back to what it was. Left in, three
+            // failed saves on an iPhone that had locked pushed out the key of the file still on the disk.
+            if !absent {
+                try? keys.storePadded(old)
+            } else if !keys.hasSpare {
+                keys.forget()
+            }
+            throw error
+        }
+        #if DEBUG
+        Self.writtenForTests?(url)
+        #endif
         // Read back before the old key goes. A file that can't be read back yet (an iPhone that locked: the file is
         // written, but can't be opened again until it unlocks) isn't a failure: the old key stays until the next save.
         guard let back = try? Data(contentsOf: url) else { return }
         guard let box = try? AES.GCM.SealedBox(combined: back),
               (try? AES.GCM.open(box, using: Self.dataKey(identity, fresh))) != nil else { throw VaultError.corrupt }
-        try? keys.store([fresh])
+        try? keys.storePadded([fresh])
+        // The file opens with a key the item holds, so a spare copy still beside it has nothing left to give. It is
+        // only removed here, never read: an older key can't come back over the new one.
+        keys.clearSpare()
+        // An item made just now would be the one with a creation date of its own: every data file's is made anew
+        // together, so none stands out.
+        if firstKey { evenOutDataKeys() }
     }
 
     /// Data files come in a few sizes only: 64 KB, then doubling. An empty decoy and a filler file look
@@ -1144,37 +1254,120 @@ struct Vault {
 
     /// Tops up or trims the random filler files around the identities we know are real.
     func rebalance(real: [Identity]) {
+        Self.mutation.lock()
+        defer { Self.mutation.unlock() }
         let realNames = Set(real.map { dataURL(for: $0).lastPathComponent })
         let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         var fillers = files.filter { $0.hasPrefix("data-") && $0.hasSuffix(".vault") && !realNames.contains($0) }
         let wanted = max(0, Self.dataFileCount - realNames.count)
-        while fillers.count > wanted { shredData(directory.appendingPathComponent(fillers.removeLast())) }
+        var changed = false
+        while fillers.count > wanted {
+            shredData(directory.appendingPathComponent(fillers.removeLast()))
+            changed = true
+        }
         for _ in fillers.count..<wanted {
             let url = directory.appendingPathComponent("data-\(Data.random(12).hex).vault")
             try? write(.random(fillerSize(real: real)), to: url)
             refreshFillerKey(url)
+            changed = true
         }
+        // A filler made just now has a Keychain item made just now, beside older ones: every data file's item is made
+        // anew together, so their creation dates don't say which files came later.
+        if changed { evenOutDataKeys() }
         // Fillers from before data files had Keychain keys get theirs from `refreshFillers`, which only the main account
         // runs: from here (a decoy runs this too) a real file written by an older build would look like filler, and a
         // random key put on it would lock that account out.
     }
 
-    /// Rewrites the filler files with fresh random bytes, so they change size and time together with the
-    /// real ones and nothing about the files says which is which.
+    /// Rewrites the filler files with fresh random bytes, so they change time together with the real ones and nothing
+    /// about the files says which is which.
+    ///
+    /// A filler keeps its size from one pass to the next. A decoy's session can only write the other files back as they
+    /// were (`rewriteOthers`), so fillers that changed size at every lock showed which sessions were the real
+    /// account's. They are given new sizes only when the largest real file has grown since the last pass, so that a
+    /// real file doesn't end up the one that outgrew the rest. A filler that can't be read right now (an iPhone that
+    /// has locked) is left alone, as a decoy's session has to leave it.
     func refreshFillers(real: [Identity]) {
+        Self.mutation.lock()
+        defer { Self.mutation.unlock() }
         let realNames = Set(real.map { dataURL(for: $0).lastPathComponent })
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        for name in files where name.hasPrefix("data-") && name.hasSuffix(".vault") && !realNames.contains(name) {
+        let grew = noteLargest(real: real)
+        for name in dataFileNames where !realNames.contains(name) {
             let url = directory.appendingPathComponent(name)
-            try? write(.random(fillerSize(real: real)), to: url)
+            guard canRead(url) else { continue }
+            let now = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+            let size = !grew && now >= 65_536 && now == Self.paddedSize(now) ? now : fillerSize(real: real)
+            try? write(.random(size), to: url)
             refreshFillerKey(url)
+        }
+    }
+
+    /// The size of the largest of these accounts' data files.
+    private func largestSize(real: [Identity]) -> Int {
+        real.compactMap { try? FileManager.default.attributesOfItem(atPath: dataURL(for: $0).path)[.size] as? Int }.max() ?? 0
+    }
+
+    /// The largest real file's size at the last pass, by vault folder. Memory only: on disk it would say which sizes
+    /// are real.
+    private static let largestSeen = OSAllocatedUnfairLock<[String: Int]>(initialState: [:])
+
+    /// Notes the largest real file's size, and says whether it has grown since it was last noted. Called when the main
+    /// account opens too, so growth during the session shows at its first pass.
+    @discardableResult
+    func noteLargest(real: [Identity]) -> Bool {
+        let largest = largestSize(real: real), path = directory.standardizedFileURL.path
+        return Self.largestSeen.withLock { seen in
+            defer { seen[path] = largest }
+            return seen[path].map { largest > $0 } ?? false
+        }
+    }
+
+    /// Whether a file's bytes can be read right now. On an iPhone that has locked they can't be, though the file can
+    /// still be replaced.
+    private func canRead(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 1))?.isEmpty == false
+    }
+
+    /// For a session that holds only one account's keys and isn't the main one (a decoy's): writes every other data
+    /// file back with the bytes it has, through the same write as a save (a new file put in the old one's place, with
+    /// the same protection), and writes each one's Keychain item back with the value it has. The main account's pass
+    /// rewrites every data file and every item whenever Pulshade locks; without this a decoy's session rewrote only
+    /// its own, and the dates on the others said the session wasn't the real one.
+    ///
+    /// It needs no keys and can't tell a real file from filler, so it changes nothing in any of them. A file is only
+    /// ever replaced by its own bytes, whole (the write is atomic), and its length is checked afterwards; one that
+    /// can't be read or written is skipped. It takes turns with everything else that changes the vault's files, so a
+    /// file a panic or a wipe has taken away can't be put back by it, and a Keychain item that is gone is never made
+    /// again (`FileKeys.touch`).
+    func rewriteOthers(than identity: Identity) {
+        Self.mutation.lock()
+        defer { Self.mutation.unlock() }
+        let own = dataURL(for: identity).lastPathComponent
+        for name in dataFileNames where name != own {
+            let url = directory.appendingPathComponent(name)
+            autoreleasepool {
+                guard let bytes = try? Data(contentsOf: url), !bytes.isEmpty,
+                      FileManager.default.fileExists(atPath: url.path) else { return }
+                // Only the whole file, at a size a data file has: a read that came back short or odd is never
+                // written back in its place.
+                guard bytes.count == Self.paddedSize(bytes.count),
+                      (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) == bytes.count else { return }
+                guard (try? write(bytes, to: url)) != nil else { return }
+                // The write leaves the old file or the whole new one. Should the length be off all the same,
+                // the bytes still held here go down once more.
+                if ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? -1) != bytes.count {
+                    try? write(bytes, to: url)
+                }
+                dataKeys(url).touch()
+            }
         }
     }
 
     /// A bucket size somewhere between the smallest and twice the largest real file.
     private func fillerSize(real: [Identity]) -> Int {
-        let largest = real.compactMap { try? FileManager.default.attributesOfItem(atPath: dataURL(for: $0).path)[.size] as? Int }
-            .max() ?? 0
+        let largest = largestSize(real: real)
         var sizes = [65_536]
         while let last = sizes.last, last < largest * 2 { sizes.append(last * 2) }
         return sizes.randomElement() ?? 65_536
@@ -1205,6 +1398,7 @@ struct Vault {
         let aside = ((try? FileManager.default.contentsOfDirectory(at: workURL, includingPropertiesForKeys: nil)) ?? [])
             + present.filter { $0.lastPathComponent.hasPrefix(".media-gone-") }
         for url in aside { Self.scrub(item: url) }
+        StagedWrite.clear(directory)
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         for url in files where ["lock", "vault", "bio", "cache"].contains(url.pathExtension) { shred(url) }
         if leavingNoTrace {
@@ -1218,8 +1412,12 @@ struct Vault {
     /// Overwrites and deletes whatever Pulshade left in its temporary and cache folders, and forgets anything the system
     /// kept of its web requests. On iPhone those folders belong to Pulshade alone, so they're emptied. On macOS (the test
     /// build) they are shared with every other app, so only Pulshade's own cache folder and its own temporary files go, never
-    /// anything of anyone else's. The overwriting runs in the background, since it can take a moment.
-    static func scrubLeftovers() {
+    /// anything of anyone else's. The overwriting runs in the background, since it can take a moment, unless `waiting`:
+    /// a wipe that is marked as due waits for it, so the mark outlives it (`AppModel.destroyEverything`).
+    ///
+    /// What is in the temporary folder is only removed, never written over first: the system stages files there on
+    /// their way to somewhere else, and writing over one as it was moved would land in the file it became.
+    static func scrubLeftovers(waiting: Bool = false) {
         // Not the sealed media pool: Burn and Detach (`destroy`) and a panic unlock (`panic`) remove it themselves, after
         // its keys are gone.
         URLCache.shared.removeAllCachedResponses()
@@ -1228,8 +1426,10 @@ struct Vault {
         func contents(of folder: URL) -> [URL] { (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] }
         let caches = files.urls(for: .cachesDirectory, in: .userDomainMask).first
         var items: [URL] = []
+        let temporary: [URL]
         #if os(iOS)
-        items = contents(of: files.temporaryDirectory) + (caches.map(contents(of:)) ?? [])
+        temporary = contents(of: files.temporaryDirectory)
+        items = caches.map(contents(of:)) ?? []
         #else
         // Under a test runner the bundle is Apple's, not ours: leave its folder alone.
         if let caches, let id = Bundle.main.bundleIdentifier, !id.hasPrefix("com.apple.") {
@@ -1237,9 +1437,17 @@ struct Vault {
         }
         // Tor's relay lists and bridge descriptors live here, separate from the bundle's own cache folder.
         if let caches { items.append(caches.appendingPathComponent("Pulshade", isDirectory: true)) }
-        items += contents(of: files.temporaryDirectory).filter { TempFiles.isOurs($0.lastPathComponent) }
+        temporary = contents(of: files.temporaryDirectory).filter { TempFiles.isOurs($0.lastPathComponent) }
         #endif
-        Task.detached(priority: .userInitiated) { for item in items { scrub(item: item) } }
+        if waiting {
+            for item in temporary { try? files.removeItem(at: item) }
+            for item in items { scrub(item: item) }
+        } else {
+            Task.detached(priority: .userInitiated) { [items, temporary] in
+                for item in temporary { try? FileManager.default.removeItem(at: item) }
+                for item in items { scrub(item: item) }
+            }
+        }
     }
 
     /// Overwrites a file or everything under a folder, then deletes it.
@@ -1290,11 +1498,8 @@ struct Vault {
         // Contents are already sealed by us (and the disk by FileVault). Data Protection classes add
         // little on macOS (the test build) and some setups refuse them outright. On iPhone
         // the files also can't be read while the phone is locked, except while open (a call in a pocket).
-        #if os(iOS)
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
-        #else
-        try data.write(to: url, options: [.atomic])
-        #endif
+        // Staged in this folder and renamed into place, never by way of the temporary folder (`StagedWrite`).
+        try StagedWrite.write(data, to: url, protection: .completeFileProtectionUnlessOpen)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
@@ -1530,6 +1735,7 @@ final class MediaPool {
 
     private func prepare() throws {
         finishWipes()
+        StagedWrite.clear(mediaDirectory)
         var url = mediaDirectory
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
@@ -1542,7 +1748,10 @@ final class MediaPool {
     private func allFiles() -> [URL] {
         let files = (try? FileManager.default.contentsOfDirectory(at: mediaDirectory,
                                                                   includingPropertiesForKeys: [.isRegularFileKey])) ?? []
-        return files.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true }
+        // Never a staging file a write was killed over (`StagedWrite`): it isn't one of the pool's.
+        return files.filter {
+            !StagedWrite.isStaging($0.lastPathComponent) && (try? $0.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+        }
     }
 
     private func freshName() throws -> String {
@@ -1609,11 +1818,9 @@ final class MediaPool {
 
     private func write(_ data: Data, to url: URL) throws {
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mediaDirectory.path)
-        #if os(iOS)
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
-        #else
-        try data.write(to: url, options: [.atomic])
-        #endif
+        // Staged in the pool's own folder (`StagedWrite`). Leftovers are cleared once, in `prepare`, not at every
+        // file of a growing pool.
+        try StagedWrite.write(data, to: url, protection: .completeFileProtectionUnlessOpen, tidy: false)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 

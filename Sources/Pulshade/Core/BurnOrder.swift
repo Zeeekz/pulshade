@@ -26,8 +26,10 @@ enum Recall {
     }
 }
 
-/// What a finished Burn still has to do on the relay. It can erase things but not read anything: signatures that only allow
-/// deleting, secrets that only allow erasing, and "forget me" envelopes that are already sealed.
+/// What a finished Burn still has to do on the relay. It can erase things but not open anything: signatures that only allow
+/// deleting, secrets that only allow erasing, and "forget me" envelopes that are already sealed. It does hold the
+/// mailboxes' receive keys (`mailboxes`), so whoever has it could fetch sealed mail still waiting there, though not
+/// decrypt it: the keys that open mail went with the vault.
 struct BurnOrder: Codable, Equatable {
     struct Signed: Codable, Equatable {
         var key: Data
@@ -109,7 +111,7 @@ struct BurnOrder: Codable, Equatable {
 }
 
 /// Keeps a burn order on the phone, sealed, until the relay has confirmed everything. It is the one thing that outlives a
-/// wipe, so it holds nothing that can read: its file is sealed with a fresh random key kept in the Keychain (readable after
+/// wipe, so it holds nothing that can open a message: its file is sealed with a fresh random key kept in the Keychain (readable after
 /// the first unlock, this device only), and both go the moment the order is finished.
 struct BurnOrderStore {
     var file: URL
@@ -147,7 +149,8 @@ struct BurnOrderStore {
         guard let key = key(create: true), let plain = try? JSONEncoder().encode(order),
               let sealed = try? ChaChaPoly.seal(plain, using: key).combined else { return false }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard (try? sealed.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return false }
+        // Staged beside the file, never by way of the temporary folder (`StagedWrite`).
+        guard (try? StagedWrite.write(sealed, to: file, protection: .completeFileProtectionUntilFirstUserAuthentication)) != nil else { return false }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         // The wipe that makes this order is often followed by a restore from backup: this file holds signatures and
         // erase-only secrets, and has no business riding along into a backup of the device it was made to wipe.

@@ -202,7 +202,7 @@ extension CallRinger: CXProviderDelegate {
             }
             // Locked, Pulshade can't open the call's envelope: it asks to be opened.
             if ringer.model?.phase != .unlocked {
-                Notifier.shared.post(("PULSHADE", "Open PULSHADE to connect your call"), conversation: UUID(), sound: false)
+                Notifier.shared.post(("PULSHADE", "Open PULSHADE to connect your call"), conversation: UUID(), sound: false, hidden: true)
             }
             action.fulfill()
         }

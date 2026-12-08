@@ -107,7 +107,11 @@ private final class PhotoLibrarySheet: NSObject, PHPickerViewControllerDelegate 
     /// The picker's file is only there until its callback returns, so it's mapped into memory then.
     private nonisolated static func clip(from provider: NSItemProvider) async -> MemoryClip? {
         await withCheckedContinuation { continuation in
+            // The system puts the video in the temporary folder for the length of this callback: a lock's sweep of
+            // that folder waits until it has been read.
+            let hold = TempFiles.hold()
             provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+                defer { TempFiles.release(hold) }
                 guard let url, let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
                       size > 0, size <= ChatMediaPicker.largestVideo,
                       let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) else {

@@ -1278,7 +1278,7 @@ struct PrivacyChoice: View {
                        "Locks PULSHADE after this long, so a borrowed or stolen phone shows nothing.")
                 toggle("Block screenshots & recording", $s.blockCapture, "Keeps chats out of screenshots and screen recordings.")
                 toggle("Hide in app switcher", $s.blurWhenInactive,
-                       "Blurs your chats whenever PULSHADE isn't in front.")
+                       "Covers your chats whenever PULSHADE isn't in front.")
             }
         }
     }

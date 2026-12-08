@@ -201,7 +201,8 @@ word it for each region.]
   any sealed messages you sent that are still waiting for friends to collect, erase your files and empty and close your
   mailboxes. If the server can't be reached, your phone keeps that order, sealed, and tries again a minute later, then
   every hour while Pulshade is open, until the server confirms, and then deletes it; a message tells you when it is done.
-  The order can erase things but can't read anything. Until it is deleted (at most 30 days), someone who examines the
+  The order can erase things but can't open anything: it holds the codes of the mailboxes it still has to clear, which
+  could collect sealed messages still waiting there but not open them. Until it is deleted (at most 30 days), someone who examines the
   phone can tell that an account was burned on it, and see the mailbox codes it still has to clear (not names or
   messages); the Burn screen says so. Messages already collected by a friend's phone can't be taken
   back, though an up-to-date Pulshade on their side forgets you and everything you sent.

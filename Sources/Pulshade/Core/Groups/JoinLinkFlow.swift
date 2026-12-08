@@ -718,7 +718,7 @@ extension AppModel {
         joinNotified[id] = Date()
         // The group's name only when notifications may show names: the system keeps this text outside the vault.
         let title = data.security.notificationContent == .hidden ? "PULSHADE" : data.conversations[i].title
-        Notifier.shared.post((title, "Someone asked to join"), conversation: id, sound: data.security.notificationSound)
+        Notifier.shared.post((title, "Someone asked to join"), conversation: id, sound: data.security.notificationSound, hidden: data.security.notificationContent == .hidden)
     }
 
     /// Puts everyone who asked (and may come in) into the group in one change to the settings, and tells each of them. A

@@ -470,7 +470,11 @@ final class LibraryPicker: NSObject, PHPickerViewControllerDelegate {
             // At once, so the screen says something while the video is fetched (one kept in iCloud is downloaded first)
             // and read in: that can take a while, and it used to look like nothing was happening.
             Task { @MainActor in LoadingHUD.show("Getting your video…") }
+            // The system puts the video in the temporary folder for the length of this callback: a lock's sweep of
+            // that folder waits until it has been read.
+            let hold = TempFiles.hold()
             provider.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { url, _ in
+                defer { TempFiles.release(hold) }
                 // The file is only there until this returns, so it is read into memory now. Pulshade makes no copy of it
                 // on disk. Anything past the limit is too big to hold; the story only uses 15 seconds of it anyway.
                 guard let url, let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else {

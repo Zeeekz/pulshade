@@ -193,11 +193,8 @@ enum Bridges: String, CaseIterable, Codable {
         values.isExcludedFromBackup = true
         var folder = file.deletingLastPathComponent()
         try? folder.setResourceValues(values)
-        #if os(iOS)
-        try sealed.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        #else
-        try sealed.write(to: file, options: [.atomic])
-        #endif
+        // Staged beside the file, never by way of the temporary folder (`StagedWrite`).
+        try StagedWrite.write(sealed, to: file, protection: .completeFileProtectionUntilFirstUserAuthentication)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 

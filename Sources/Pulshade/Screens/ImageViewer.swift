@@ -154,6 +154,10 @@ struct ImageViewer: View {
                         if let cleaned {
                             ShareLink(item: PhotoFile(data: cleaned), preview: SharePreview("Photo")) { glassFace("square.and.arrow.up") }
                                 .buttonStyle(.plain)
+                                // The share sheet has the system write the photo to the temporary folder for whatever
+                                // it is shared to, and never says when that is done: a lock's sweep of the folder is
+                                // put off for two minutes from the tap.
+                                .simultaneousGesture(TapGesture().onEnded { _ = TempFiles.hold(atMost: 120) })
                                 .accessibilityLabel("Share")
                         }
                         glassButton("arrow.down.to.line", label: "Save") {

@@ -60,6 +60,8 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var active = true
+    /// Pulshade has left the screen altogether (not just dimmed behind the app switcher or a system sheet).
+    @State private var away = false
     /// iPhone: the screen is being recorded, mirrored or shared.
     @State private var captured = false
     #if os(iOS)
@@ -84,14 +86,10 @@ struct RootView: View {
             }
             .overlay {
                 // Privacy curtain: hides everything the moment Pulshade isn't the front app.
-                if (!active && model.blurWhenInactive) || (captured && model.blockCapture) {
-                    ZStack {
-                        Rectangle().fill(.ultraThinMaterial)
-                        Ink.void.opacity(0.55)
-                        PulseMark(size: 120)
-                    }
-                    .ignoresSafeArea()
-                    .transition(.opacity)
+                if curtainWanted {
+                    CurtainFace()
+                        .ignoresSafeArea()
+                        .transition(.opacity)
                 }
             }
             .animation(.smooth(duration: 0.25), value: active)
@@ -99,6 +97,7 @@ struct RootView: View {
             // In the app switcher iOS shows a snapshot; covering the app first keeps chats out of it.
             .onChange(of: scenePhase, initial: true) { _, phase in
                 active = phase == .active
+                away = phase == .background
                 captured = Self.screenCaptured
                 coverWindow()
                 if phase == .active {
@@ -114,6 +113,7 @@ struct RootView: View {
                 coverWindow()
             }
             .onChange(of: model.blurWhenInactive) { coverWindow() }
+            .onChange(of: model.isOpen) { coverWindow() }
             .onChange(of: model.blockCapture) { coverWindow() }
             .simultaneousGesture(TapGesture().onEnded { model.noteActivity() })
             // Drag down on any list or chat to slide the keyboard away; tap outside a text box to close it.
@@ -126,9 +126,18 @@ struct RootView: View {
     /// The curtain above only covers this view. Sheets and full-screen viewers (a photo, a note, a story) are drawn by
     /// iOS over it, so a window of its own goes over everything, them included.
     private func coverWindow() {
-        PrivacyCurtain.shared.set((!active && model.blurWhenInactive) || (captured && model.blockCapture), theme: model.theme)
+        PrivacyCurtain.shared.set(curtainWanted, theme: model.theme)
     }
     #endif
+
+    /// Whether the curtain is up. With "Hide in app switcher" on: whenever Pulshade isn't the front app. With it off,
+    /// that is the person's choice and iOS keeps a picture of the screen as it was left. Whatever the switch says, a
+    /// Pulshade that is locked and off the screen is covered, so that any picture iOS takes of it from then on (it may
+    /// take a new one after background work) shows nothing; a picture taken before it locked is iOS's to keep or
+    /// replace, and nothing here can take it back.
+    private var curtainWanted: Bool {
+        (!active && model.blurWhenInactive) || (away && !model.isOpen) || (captured && model.blockCapture)
+    }
 
     /// iPhone: screenshots can't be stopped, so the app is drawn where they come out blank.
     @ViewBuilder private var shielded: some View {
@@ -181,12 +190,32 @@ struct RootView: View {
     }
 }
 
+/// What the privacy curtain shows: Pulshade's mark on a solid ground. It was frosted glass over a dimmed screen, and
+/// the picture iOS keeps of an app that has left the screen (for the app switcher, on the disk) then still showed the
+/// shapes and colours of what was open. Nothing shows through this.
+struct CurtainFace: View {
+    var body: some View {
+        ZStack {
+            Ink.void
+            PulseMark(size: 120)
+        }
+    }
+}
+
 #if os(iOS)
 /// A window over the whole app, sheets and the keyboard included, shown while Pulshade isn't the front app (so the app
 /// switcher's snapshot shows nothing) or while the screen is being recorded or mirrored. It takes no touches.
 @MainActor final class PrivacyCurtain {
     static let shared = PrivacyCurtain()
     private var window: UIWindow?
+
+    /// Pulshade locked. If it is off the screen, the curtain goes up now, whatever the switch says, without waiting
+    /// for the views to catch up (they may not be redrawn in the background). It comes down the usual way when
+    /// Pulshade is back in front.
+    func lockedAway(theme: Theme) {
+        guard UIApplication.shared.applicationState == .background else { return }
+        set(true, theme: theme)
+    }
 
     func set(_ on: Bool, theme: Theme) {
         // A window whose scene has gone covers nothing: start again.
@@ -203,12 +232,10 @@ struct RootView: View {
         let cover = UIWindow(windowScene: scene)
         cover.windowLevel = UIWindow.Level(rawValue: .greatestFiniteMagnitude)
         cover.isUserInteractionEnabled = false
-        let host = UIHostingController(rootView: ZStack {
-            Rectangle().fill(.ultraThinMaterial)
-            Ink.void.opacity(0.55)
-            PulseMark(size: 120)
-        }.ignoresSafeArea().environment(\.theme, theme))
-        host.view.backgroundColor = .clear
+        let host = UIHostingController(rootView: CurtainFace().ignoresSafeArea().environment(\.theme, theme))
+        // Solid under the view as well, so nothing shows through before the view has drawn.
+        host.view.backgroundColor = UIColor(Ink.void)
+        cover.backgroundColor = UIColor(Ink.void)
         cover.rootViewController = host
         cover.isHidden = false
         window = cover

@@ -9,9 +9,10 @@ The design in full, for anyone checking Pulshade's claims. The short version is 
 try), then each slot's key also mixes in the answer this device's Secure Enclave gives for that passcode: the chip
 multiplies a point on the curve made from the stretched passcode by a key that never leaves it. An answer for one
 passcode says nothing about another, so every single guess needs this device's chip: a copied lock file can't be
-guessed at on another computer, and neither can answers someone once got out of the chip. What's left is guessing on
-the device itself (or with code running on it), at the chip's speed and the Argon2id cost per guess: a 6-digit PIN
-would likely fall to that within hours to days (an estimate, not measured), a long passcode doesn't. Where there is no Secure Enclave (the Simulator)
+guessed at on another computer, and neither can answers someone once got out of the chip. What's left is guessing with
+code running on the unlocked device. Each guess needs one answer from the chip; the Argon2id run for it needs only the
+salt, which is in the lock file, so that part can be done on other computers, many at once. How fast the chip answers
+has not been measured, so assume a 6-digit PIN falls to someone who can do this; a long passcode with letters doesn't. Where there is no Secure Enclave (the Simulator)
 only Argon2id stands in the way. The whole file is sealed again with a key kept in the Keychain and
 replaced every time Pulshade locks, so an old copy left in the SSD's spare blocks no longer opens, even on this
 device, once its key has been replaced (`identity.bio`, for Face ID or Touch ID, works the same way). Lock files from before
@@ -87,9 +88,15 @@ shows "Backup from <date>" and asks first; a device that still has the account's
 newest it made or restored. A freshly installed or detached device can't tell, so the date is what shows an old copy.
 
 **Decoy and panic passcodes.** `identity.lock` always holds three equal-sized slots and there are always four data
-files, real or random, padded to the same sizes and rewritten together whenever Pulshade locks, so these files don't
-show what's set up. (The media pool's file count and size still show roughly how much media the device keeps, which
-an empty decoy can't explain.) The decoy passcode opens a separate, empty identity wearing your name, theme and settings, and
+files, real or random, in the same few sizes, each with a Keychain key of the same length made in the same pass.
+Whenever Pulshade locks, all four files and their Keychain items are written again, whichever passcode was open, so
+their dates don't show what's set up or which passcode was used last. The real account gives the others new
+contents; a decoy holds no keys but its own and writes the others back as they were. That has limits: someone who
+copies the phone more than once can see whether the other files' contents changed in between, the random files
+change size only when a real file grows during the real account's session, the open account's file is newer than the
+rest while Pulshade is open, and a lock made while the iPhone itself is locked can only write the open account's
+file. (The media pool's file count and size still show roughly how much media the device
+keeps, which an empty decoy can't explain.) The decoy passcode opens a separate, empty identity wearing your name, theme and settings, and
 its Settings look exactly like the real ones (setting a decoy or panic passcode there only pretends). Touch ID and
 Face ID turn off while a decoy or panic passcode is set, since they'd open an account without asking which. The
 panic passcode shreds the real identity, the decoy and the Face ID or Touch ID copy under a fresh Secure Enclave key, then opens an
@@ -103,7 +110,10 @@ account with the stretch the check already did, so it takes no longer.
 fingerprint match; it unlocks a second sealed copy of your identity. Voice notes are recorded and played from memory, never a
 file. iOS has no way to block screenshots, so Pulshade draws itself in the layer iOS keeps out of them (the one
 behind password fields): they come out blank, and it covers itself while the screen is recorded, mirrored or shared.
-You can turn this off. Every text box
+You can turn this off. When Pulshade leaves the screen it covers itself with a solid screen, so the picture iOS keeps
+of it for the app switcher shows nothing. With "Hide in app switcher" off, that picture is of whatever was on the
+screen when you left, and iOS keeps it (in the app switcher and on the phone's disk) until it takes another, even
+after Pulshade has locked: Pulshade then covers itself, but can't make iOS take a new picture. Every text box
 has autocorrect off (names, notes and searches as well as messages), so the keyboard doesn't learn what you type. Copies stay on the device they were made on (no
 Universal Clipboard), and the recovery code is never offered for copying. Saving a picture from a chat adds it to Photos, which the app can only add to, never read. Notifications say only "New message"
 unless you choose otherwise, because the system stores notification text in its own database, outside Pulshade's
@@ -112,10 +122,15 @@ encryption, and may keep it after Pulshade clears them, which it does whenever i
 **What's on the disk outside the vault.** A few things have to be readable before the passcode, and nothing in them
 is about your account: the theme and the screen-protection switches (so the lock screen looks
 right), in the system's preferences file; the Tor switch and the bridge choice, in `bridges.sealed`, sealed with a
-Keychain key of its own because private bridge lines are worth hiding; and Tor's own state and cache of relay lists,
+Keychain key of its own because private bridge lines are worth hiding; what the check for announcements needs while
+Pulshade is locked (how the last opened account wants notifications shown, and which announcements it has already
+shown), in `announcements.sealed`, sealed the same way and readable once the iPhone has been unlocked since it
+started; and Tor's own state and cache of relay lists,
 in `Application Support/Pulshade/tor` and `Caches/Pulshade/tor`, so later launches connect faster and keep the same
-guard. Detach keeps the network ones, since the device still has to reach the server. Burn removes all of them, the
-Keychain items included. When Pulshade deletes a file it overwrites it first, but on an SSD that only helps a
+guard. Detach and Burn remove all of them, the Keychain items included; a panic passcode removes the announcements
+file. Only a device signed out because its account moved to another one keeps the network ones, since it still has
+to reach the server. The system's temporary folder, where iOS puts a photo you share, a file you save or a video you
+pick, is emptied when Pulshade starts and when it locks (after a share, save or pick still under way has finished; anything put there in the last minute goes a minute later, or at the next lock or start). What is there is removed without being overwritten, since the system moves files through that folder on their way elsewhere; Pulshade's own files never pass through it. When Pulshade deletes a file of its own it overwrites it first, but on an SSD that only helps a
 little: the drive writes the new bytes somewhere else and erases the old blocks when it chooses. What makes a deleted
 file unreadable is that its key is gone.
 

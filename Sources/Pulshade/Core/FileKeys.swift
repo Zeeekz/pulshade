@@ -31,14 +31,15 @@ struct FileKeys {
         dataProtection = true
     }
 
-    private init(account: String) {
+    private init(account: String, dataProtection: Bool = false) {
         self.account = account
+        self.dataProtection = dataProtection
     }
 
     /// Every other file's keys in the Keychain. Builds before the name above used the full path, so after
     /// an iOS update a file's key sits under an old name; the sealed file finds it among these.
     func others() -> [FileKeys] {
-        Self.accounts().filter { $0 != account }.map(FileKeys.init(account:))
+        Self.accounts().filter { $0 != account }.map { FileKeys(account: $0) }
     }
 
     /// Tests keep keys in memory, so they don't leave hundreds of items in the login Keychain. Read from parallel
@@ -50,6 +51,9 @@ struct FileKeys {
         set { flagLock.withLock { _inMemory = newValue } }
     }
     nonisolated(unsafe) private static var memory: [String: Data] = [:]
+    /// When each in-memory item was made and last written, kept the way the Keychain keeps them (adding an item sets
+    /// both, writing over one moves only the second), so tests can check what the Keychain's dates would give away.
+    nonisolated(unsafe) private static var memoryDates: [String: (created: Date, modified: Date)] = [:]
     private static let lock = NSLock()
 
     /// The keys that may open the file, newest last. Empty if this file has never been sealed here.
@@ -91,14 +95,208 @@ struct FileKeys {
     /// Deletes the item outright, for Burn: nothing in the Keychain says Pulshade held an account here.
     /// Sealed copies stay closed, since their keys go with it.
     func forget() {
-        if Self.inMemory { _ = Self.lock.withLock { Self.memory.removeValue(forKey: account) }; return }
-        SecItemDelete(Self.query(account) as CFDictionary)
-        if dataProtection { SecItemDelete(Self.query(account, dataProtection: true) as CFDictionary) }
+        // A copy left by a re-creation that was cut short (`recreate`) holds the same keys: it goes too, or they would
+        // outlive the item. The copy first: cut short between the two, a copy left without its item would be taken
+        // for a pass to finish, and the item made again from it.
+        Self.delete(account + Self.spareMark, dataProtection: dataProtection)
+        #if DEBUG
+        if Self.cutShort(account, after: 4) { return }
+        #endif
+        Self.delete(account, dataProtection: dataProtection)
     }
+
+    private static func delete(_ account: String, dataProtection: Bool) {
+        if inMemory {
+            lock.withLock {
+                memory.removeValue(forKey: account)
+                memoryDates.removeValue(forKey: account)
+            }
+            return
+        }
+        SecItemDelete(query(account) as CFDictionary)
+        if dataProtection { SecItemDelete(query(account, dataProtection: true) as CFDictionary) }
+    }
+
+    // MARK: Data files' keys
+
+    /// How many keys' worth of bytes a data file's item always holds. A save keeps at most two older keys beside the new
+    /// one (`Vault.save`), so three is the most a real file's item ever needs, and every item is filled out to it.
+    static let paddedSlots = 3
+
+    /// `store` for a data file's item, real or filler: the list is filled out at the front with random bytes to
+    /// `paddedSlots` keys, so every data file's item is the same length whatever it holds (a real file's item held one,
+    /// two or three keys, a filler's always one, and the length told them apart). The real keys stay last, where a
+    /// reader looks first and where builds from before this keep the two newest; the filling reads as keys that open
+    /// nothing, which every build already steps over.
+    func storePadded(_ keys: [SymmetricKey]) throws {
+        try Self.write(account, Self.padded(keys.reduce(Data()) { $0 + $1.bytes }), dataProtection: dataProtection)
+    }
+
+    /// A value filled out at the front to `paddedSlots` keys. One that is already that long or longer, or isn't a
+    /// whole number of keys, is handed back as it is: nothing is ever cut from it.
+    static func padded(_ raw: Data) -> Data {
+        let full = paddedSlots * 32
+        guard raw.count % 32 == 0, raw.count < full else { return raw }
+        return Data.random(full - raw.count) + raw
+    }
+
+    /// When the Keychain says this item was made and last written, or nil if there's none. Both dates are readable
+    /// by anyone who can read the Keychain's own records, without any key.
+    var dates: (created: Date, modified: Date)? {
+        if Self.inMemory { return Self.lock.withLock { Self.memoryDates[account] } }
+        var queries = [Self.query(account)]
+        if dataProtection, Self.twoKeychains { queries.insert(Self.query(account, dataProtection: true), at: 0) }
+        for var query in queries {
+            query[kSecReturnAttributes as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let found = result as? [String: Any],
+                  let created = found[kSecAttrCreationDate as String] as? Date,
+                  let modified = found[kSecAttrModificationDate as String] as? Date else { continue }
+            return (created, modified)
+        }
+        return nil
+    }
+
+    /// How many bytes the item holds, or nil if there's none.
+    var valueLength: Int? { Self.read(account, dataProtection: dataProtection)?.count }
+
+    /// Writes the item's own value back unchanged, so the date it was last written moves and nothing else does. For a
+    /// session that can't give another account's file a new key (a decoy's) but must leave the same dates behind as one
+    /// that can. Never makes an item that isn't there: a file whose key was taken away (a panic) must not get it back.
+    /// False if there was nothing to write or the Keychain refused.
+    @discardableResult
+    func touch() -> Bool {
+        guard let value = Self.read(account, dataProtection: dataProtection) else { return false }
+        if Self.inMemory {
+            return Self.lock.withLock {
+                guard Self.memory[account] != nil else { return false }
+                Self.memoryDates[account]?.modified = Date()
+                return true
+            }
+        }
+        let change = [kSecValueData as String: value] as CFDictionary
+        if dataProtection, Self.twoKeychains,
+           SecItemUpdate(Self.query(account, dataProtection: true) as CFDictionary, change) == errSecSuccess { return true }
+        return SecItemUpdate(Self.query(account) as CFDictionary, change) == errSecSuccess
+    }
+
+    /// Added to an item's name for the copy `recreate` keeps while the item itself is out of the Keychain. Not a
+    /// character a file's own name (hex) can hold.
+    private static let spareMark = "+"
+    private var spare: FileKeys { FileKeys(account: account + Self.spareMark, dataProtection: dataProtection) }
+
+    /// Whether a spare copy of this item is in the Keychain: a `recreate` was cut short, or its tidying-up failed.
+    var hasSpare: Bool { Self.read(spare.account, dataProtection: dataProtection) != nil }
+
+    /// The keys the spare copy holds, if there is one.
+    var spareKeys: [SymmetricKey] { spare.load() }
+
+    /// Removes the spare copy once the item itself is there and reads as whole keys. Nothing is read from the spare
+    /// and the item is never written: for after a save, whose new key must not be replaced by what a spare held.
+    func clearSpare() {
+        guard hasSpare, let value = Self.read(account, dataProtection: dataProtection), !value.isEmpty, value.count % 32 == 0 else { return }
+        Self.delete(spare.account, dataProtection: dataProtection)
+    }
+
+    /// Makes the item anew holding what it holds now (filled out to the fixed length), so the Keychain's creation date
+    /// for it becomes now. The Keychain has no way to set that date, only to delete an item and add it again, and for
+    /// a moment in between the item isn't there. A key lost then would lock an account out for good, so the value is
+    /// first copied to a spare item and read back, and the spare goes only once the new item has been read back too. If
+    /// the app dies part-way, `finishRecreation` puts the value back from the spare the next time the file is opened.
+    /// If anything fails, the item is left (or put back) exactly as it was. False if it wasn't made anew.
+    @discardableResult
+    func recreate() -> Bool {
+        finishRecreation()
+        guard let value = Self.read(account, dataProtection: dataProtection), !value.isEmpty, value.count % 32 == 0 else { return false }
+        let spare = self.spare
+        guard (try? Self.write(spare.account, value, dataProtection: dataProtection)) != nil,
+              Self.read(spare.account, dataProtection: dataProtection) == value else {
+            Self.delete(spare.account, dataProtection: dataProtection)
+            return false
+        }
+        #if DEBUG
+        if Self.cutShort(account, after: 1) { return false }
+        #endif
+        Self.delete(account, dataProtection: dataProtection)
+        #if DEBUG
+        if Self.cutShort(account, after: 2) { return false }
+        #endif
+        let next = Self.padded(value)
+        if (try? Self.write(account, next, dataProtection: dataProtection)) != nil,
+           Self.read(account, dataProtection: dataProtection) == next {
+            #if DEBUG
+            if Self.cutShort(account, after: 3) { return false }
+            #endif
+            Self.delete(spare.account, dataProtection: dataProtection)
+            return true
+        }
+        // It couldn't be made as wanted: back as it was. If even that can't be read back, the spare stays, and
+        // `finishRecreation` tries again later.
+        if (try? Self.write(account, value, dataProtection: dataProtection)) != nil,
+           Self.read(account, dataProtection: dataProtection) == value {
+            Self.delete(spare.account, dataProtection: dataProtection)
+        }
+        return false
+    }
+
+    /// Finishes a `recreate` that was cut short: if the item is gone and its spare is there, the item is made from the
+    /// spare, and the spare is removed once the item reads back. An item that is there is never written over (it is
+    /// the newer of the two), so then the spare just goes.
+    func finishRecreation() {
+        let spare = self.spare
+        guard let kept = Self.read(spare.account, dataProtection: dataProtection) else { return }
+        if Self.read(account, dataProtection: dataProtection) == nil {
+            // Added, never written over: if the item is there after all and only couldn't be read just now, the add
+            // is refused and both are left as they are.
+            guard Self.addOnly(account, kept, dataProtection: dataProtection),
+                  Self.read(account, dataProtection: dataProtection) == kept else { return }
+        }
+        Self.delete(spare.account, dataProtection: dataProtection)
+    }
+
+    /// Adds an item only if there is none by that name. False if there is one, or the Keychain refused.
+    private static func addOnly(_ account: String, _ value: Data, dataProtection: Bool) -> Bool {
+        if inMemory {
+            return lock.withLock {
+                guard memory[account] == nil else { return false }
+                let now = Date()
+                memory[account] = value
+                memoryDates[account] = (now, now)
+                return true
+            }
+        }
+        guard dataProtection, twoKeychains else { return (try? add(account, value, query: query(account))) != nil }
+        do {
+            try add(account, value, query: query(account, dataProtection: true))
+            return true
+        } catch VaultError.keychain(errSecMissingEntitlement) {
+            return (try? add(account, value, query: query(account))) != nil
+        } catch {
+            return false
+        }
+    }
+
+    #if DEBUG
+    /// Tests only: `recreate` of this one item stops dead after this step (1: the spare is written, 2: the item is
+    /// deleted, 3: the item is added again), as if the app had been killed there. 4: `forget` stops between its two
+    /// deletions.
+    nonisolated(unsafe) private static var cutShortAt: [String: Int] = [:]
+    static func cutShortForTests(_ keys: FileKeys, after step: Int?) { lock.withLock { cutShortAt[keys.account] = step } }
+    private static func cutShort(_ account: String, after step: Int) -> Bool { lock.withLock { cutShortAt[account] == step } }
+    /// Tests only (keys in memory): moves the item's creation date back, as if it had been made that long ago.
+    func backdateForTests(by seconds: TimeInterval) {
+        Self.lock.withLock { Self.memoryDates[account]?.created.addTimeInterval(-seconds) }
+    }
+    /// Tests only: whether a spare copy of this item is in the Keychain.
+    var hasSpareForTests: Bool { hasSpare }
+    /// Tests only: the item's bytes as they are kept.
+    var rawForTests: Data? { Self.read(account, dataProtection: dataProtection) }
+    #endif
 
     /// Every file key and the wrong-passcode count, for a fresh install that finds keys an earlier, deleted install left.
     static func forgetAll() {
-        if inMemory { lock.withLock { memory.removeAll() }; return }
+        if inMemory { lock.withLock { memory.removeAll(); memoryDates.removeAll() }; return }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                     kSecAttrSynchronizable as String: false]
         SecItemDelete(query as CFDictionary)
@@ -129,7 +327,7 @@ struct FileKeys {
     }
 
     static func forgetAttempts() {
-        if inMemory { _ = lock.withLock { memory.removeValue(forKey: attemptsAccount) }; return }
+        if inMemory { lock.withLock { memory.removeValue(forKey: attemptsAccount); memoryDates.removeValue(forKey: attemptsAccount) }; return }
         SecItemDelete(query(attemptsAccount) as CFDictionary)
         #if os(macOS)
         SecItemDelete(query(attemptsAccount, dataProtection: true) as CFDictionary)
@@ -198,7 +396,14 @@ struct FileKeys {
     /// `dataProtection`: into the data protection Keychain, and out of the login one. A macOS build without the entitlement
     /// it takes (errSecMissingEntitlement) keeps using the login Keychain, as before, rather than lose the key.
     private static func write(_ account: String, _ value: Data, dataProtection: Bool = false) throws {
-        if inMemory { lock.withLock { memory[account] = value }; return }
+        if inMemory {
+            lock.withLock {
+                let now = Date()
+                memoryDates[account] = (memory[account] == nil ? now : memoryDates[account]?.created ?? now, now)
+                memory[account] = value
+            }
+            return
+        }
         guard dataProtection, twoKeychains else { return try write(account, value, query: query(account)) }
         do {
             try write(account, value, query: query(account, dataProtection: true))

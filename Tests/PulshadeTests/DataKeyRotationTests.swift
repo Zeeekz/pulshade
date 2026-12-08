@@ -33,8 +33,16 @@ struct DataKeyRotationTests {
         #expect(throws: (any Error).self) { _ = try vault.load(with: identity) }
         try current.write(to: url)
         #expect(try vault.load(with: identity)?.profile.name == "After")
-        // Only the newest key is kept.
-        #expect(FileKeys(directory: dir, file: url.lastPathComponent).load().count == 1)
+        // Only the newest key is kept: the item is always three keys long, and the rest of it is random filling that
+        // opens nothing, so its length says nothing about the file.
+        let kept = FileKeys(directory: dir, file: url.lastPathComponent).load()
+        #expect(kept.count == FileKeys.paddedSlots)
+        let old = try AES.GCM.SealedBox(combined: oldCopy)
+        for key in kept {
+            let unwrapped = HKDF<SHA256>.deriveKey(inputKeyMaterial: identity.storageKey, salt: key.withUnsafeBytes { Data($0) },
+                                                   info: Data("pulshade.data.wrap.v1".utf8), outputByteCount: 32)
+            #expect((try? AES.GCM.open(old, using: unwrapped)) == nil, "nothing kept opens the old copy")
+        }
     }
 
     /// A file written before data files had Keychain keys still opens, once, and is wrapped by the next save; a copy of
@@ -84,11 +92,16 @@ struct DataKeyRotationTests {
         let dir = testDirectory("pulshade-datakey-short")
         let vault = Vault(directory: dir)
         let identity = Identity.generate()
+        var before: Set<Data> = []
         for n in 0..<12 {
             var data = AppData()
             data.profile.name = "Save \(n)"
             try vault.save(data, with: identity)
-            #expect(FileKeys(directory: dir, file: dataURL(dir, identity).lastPathComponent).load().count == 1)
+            // Always three keys long (one real, the rest random filling), and nothing in it was there before the save.
+            let kept = FileKeys(directory: dir, file: dataURL(dir, identity).lastPathComponent).load().map { $0.withUnsafeBytes { Data($0) } }
+            #expect(kept.count == FileKeys.paddedSlots)
+            #expect(before.isDisjoint(with: kept), "no key from before save \(n) is kept")
+            before = Set(kept)
         }
         #expect(try vault.load(with: identity)?.profile.name == "Save 11")
     }

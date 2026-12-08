@@ -73,7 +73,7 @@ extension AppModel {
             // Names only when notifications may show them: the system keeps this text outside the vault.
             let words = data.security.notificationContent == .hidden || persona != activePersona ? "New friend request"
                 : "\(sender?.displayName ?? "Someone") from \(title) wants to be friends"
-            Notifier.shared.post(("PULSHADE", words), conversation: group ?? UUID(), sound: data.security.notificationSound)
+            Notifier.shared.post(("PULSHADE", words), conversation: group ?? UUID(), sound: data.security.notificationSound, hidden: data.security.notificationContent == .hidden)
         }
     }
 
@@ -177,7 +177,7 @@ extension AppModel {
             // would tell whoever sees the screen who that persona knows.
             let words = data.security.notificationContent == .hidden || sender.persona != activePersona ? "New invite"
                 : "\(sender.displayName) invites you to \(s.kind == .channel ? "follow" : "join") \(s.title)"
-            Notifier.shared.post(("PULSHADE", String(words.prefix(160))), conversation: s.group, sound: data.security.notificationSound)
+            Notifier.shared.post(("PULSHADE", String(words.prefix(160))), conversation: s.group, sound: data.security.notificationSound, hidden: data.security.notificationContent == .hidden)
         }
     }
 

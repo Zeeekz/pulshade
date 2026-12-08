@@ -115,6 +115,8 @@ private struct FileSheet: View {
     @Environment(\.dismiss) private var dismiss
     var file: OpenedFile
     @State private var saving = false
+    /// What keeps a lock's sweep of the temporary folder away while the system writes the file there to save it.
+    @State private var saveHold: UUID?
 
     private var image: PlatformImage? { (file.type ?? "").hasPrefix("image/") ? PlatformImage.checked(file.data) : nil }
     private var text: String? {
@@ -159,6 +161,12 @@ private struct FileSheet: View {
         .frame(minWidth: 360, minHeight: 360)
         .background(Ink.base)
         .fileExporter(isPresented: $saving, document: RawFileDocument(data: file.data), contentType: .data, defaultFilename: file.name) { _ in }
+        // The system writes the file to the temporary folder while it is being saved: a lock's sweep of that folder
+        // waits until the save is over.
+        .onChange(of: saving) { _, on in
+            if let saveHold { TempFiles.release(saveHold) }
+            saveHold = on ? TempFiles.hold() : nil
+        }
     }
 }
 

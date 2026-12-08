@@ -1,4 +1,5 @@
 import Foundation
+import os
 import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
@@ -707,24 +708,192 @@ enum ZoomMath {
     static func label(_ zoom: CGFloat) -> String { String(format: "%.1f×", Double(zoom)) }
 }
 
-/// Clips used to be written to the temporary folder. They stay in memory now (see `MemoryClip`); this overwrites and
-/// deletes whatever an older version, a crash or a system file hand-over left there. Runs when Pulshade starts.
+/// Clips used to be written to the temporary folder. They stay in memory now (see `MemoryClip`); this removes
+/// whatever an older version, a crash or a system file hand-over left there. Runs when Pulshade starts and
+/// whenever it locks.
+///
+/// Pulshade writes nothing there itself, but the system does on its behalf, unsealed: a photo handed to the share
+/// sheet, a file being saved to Files, a video on its way in from the photo picker. On iPhone the temporary folder
+/// is Pulshade's alone, so everything in it goes. While one of those hand-overs is under way (`hold`) nothing is
+/// touched, since the file may still be being read; the sweep is done when the last of them ends.
+///
+/// The system also stages files there on their way to somewhere else (an atomic write's, under `TemporaryItems`), and
+/// moves them out when they are whole. So a sweep only ever removes by name, never opens or writes over a file (that
+/// would reach it wherever it had been moved to), and leaves alone anything made or changed in the last minute.
 enum TempFiles {
+    /// How long something in the temporary folder is left alone after it was made or last changed.
+    static let sparing: TimeInterval = 60
+
     /// Whether a file in the temporary folder is one Pulshade made: only these exact names, since on macOS (the
     /// test build) the temporary folder is shared with other apps.
     static func isOurs(_ name: String) -> Bool {
         name.range(of: "^story-((rec|pick|play)-)?[0-9A-Fa-f-]{36}\\.(mov|mp4)$", options: .regularExpression) != nil
     }
 
-    static func sweep() {
-        let files = FileManager.default
-        let stale = ((try? files.contentsOfDirectory(at: files.temporaryDirectory, includingPropertiesForKeys: nil)) ?? [])
-            .filter { isOurs($0.lastPathComponent) }
-        guard !stale.isEmpty else { return }
-        Task.detached(priority: .utility) {
-            for url in stale { Vault.scrub(item: url) }
-        }
+    /// Whether the whole temporary folder is Pulshade's to empty.
+    static var ownsFolder: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
+        #endif
     }
+
+    /// The sweeping of one folder, with the hand-overs under way in it. The app has one, for the temporary folder;
+    /// tests make their own for a folder of theirs.
+    final class Sweeper: Sendable {
+        let folder: URL
+        /// Everything in the folder, or only the names Pulshade made.
+        let everything: Bool
+        /// Anything made or changed within this many seconds is left for a later sweep, each file and folder judged
+        /// by its own dates. What was left goes once that time has passed, if Pulshade is still running then, and
+        /// otherwise at the next lock or launch.
+        let sparing: TimeInterval
+        /// Tests only: the removing is done before the call returns instead of in the background.
+        let waits: Bool
+
+        private struct State {
+            var holds: Set<UUID> = []
+            /// A sweep that was asked for while something was held: the moment it was asked for.
+            var owed: Date?
+        }
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        init(folder: URL, everything: Bool, sparing: TimeInterval = 0, waits: Bool = false) {
+            self.folder = folder
+            self.everything = everything
+            self.sparing = sparing
+            self.waits = waits
+        }
+
+        /// At launch: no hand-over can be under way yet, so everything that isn't new goes.
+        func sweep() {
+            state.withLock { $0.owed = nil }
+            clear()
+        }
+
+        /// When Pulshade locks. If a hand-over to the system is under way, what is there now goes when it ends.
+        func sweepForLock() {
+            let now = Date()
+            let held = state.withLock { state in
+                if !state.holds.isEmpty { state.owed = now }
+                return !state.holds.isEmpty
+            }
+            if !held { clear() }
+        }
+
+        /// A file in the folder is about to be made or read by the system for Pulshade: sweeps wait until the hold
+        /// is released. It also ends by itself after `seconds`, so one that is never released (the screen that took it
+        /// was closed by a lock) can't put the sweeping off for good.
+        func hold(atMost seconds: TimeInterval = 600) -> UUID {
+            let token = UUID()
+            state.withLock { _ = $0.holds.insert(token) }
+            Task.detached { [weak self] in
+                try? await Task.sleep(for: .seconds(seconds))
+                self?.release(token)
+            }
+            return token
+        }
+
+        /// The hand-over is over. If Pulshade locked meanwhile, whatever was in the folder when it locked goes now;
+        /// anything newer belongs to what has been opened since and waits for the next lock. Releasing twice does
+        /// nothing the second time.
+        func release(_ token: UUID) {
+            let owed = state.withLock { state -> Date? in
+                guard state.holds.remove(token) != nil, state.holds.isEmpty, let owed = state.owed else { return nil }
+                state.owed = nil
+                return owed
+            }
+            if let owed { clear(madeBy: owed) }
+        }
+
+        /// What a sweep would remove: files, then the folders it would leave empty, a folder after what is in it.
+        /// With `madeBy`, only what was already there at that moment.
+        func stale(madeBy: Date? = nil) -> [URL] { survey(madeBy: madeBy, now: Date()).going }
+
+        /// `spared`: something would have gone but for being new (`sparing`).
+        private func survey(madeBy: Date?, now: Date) -> (going: [URL], spared: Bool) {
+            let keys: [URLResourceKey] = [.contentModificationDateKey, .creationDateKey, .isDirectoryKey, .isSymbolicLinkKey]
+            let files = FileManager.default
+            let settled = sparing > 0 ? now.addingTimeInterval(-sparing) : nil
+            var going: [URL] = [], spared = false
+            // Whether it goes, with everything in it.
+            func look(_ url: URL) -> Bool {
+                let values = try? url.resourceValues(forKeys: Set(keys))
+                var goes = true
+                if values?.isDirectory == true, values?.isSymbolicLink != true {
+                    for child in (try? files.contentsOfDirectory(at: url, includingPropertiesForKeys: keys)) ?? [] where !look(child) {
+                        goes = false
+                    }
+                }
+                // One whose dates can't be read is taken for old.
+                let newest = [values?.contentModificationDate, values?.creationDate].compactMap { $0 }.max() ?? .distantPast
+                if let madeBy, newest > madeBy { return false }
+                if let settled, newest > settled {
+                    spared = true
+                    return false
+                }
+                if goes { going.append(url) }
+                return goes
+            }
+            for url in (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
+            where everything || TempFiles.isOurs(url.lastPathComponent) {
+                _ = look(url)
+            }
+            return (going, spared)
+        }
+
+        private func clear(madeBy: Date? = nil) {
+            let now = Date()
+            let (going, spared) = survey(madeBy: madeBy, now: now)
+            if waits {
+                Self.remove(going)
+            } else if !going.isEmpty {
+                Task.detached(priority: .utility) { Self.remove(going) }
+            }
+            guard spared else { return }
+            // What was too new goes when it no longer is.
+            let moment = madeBy ?? now
+            Task.detached(priority: .utility) { [weak self, sparing] in
+                try? await Task.sleep(for: .seconds(sparing + 1))
+                self?.comeBack(for: moment)
+            }
+        }
+
+        /// Removes what was spared at `moment` and was already there then, unless a hand-over is under way: then it
+        /// goes when that ends.
+        private func comeBack(for moment: Date) {
+            let held = state.withLock { state in
+                if !state.holds.isEmpty, state.owed == nil { state.owed = moment }
+                return !state.holds.isEmpty
+            }
+            if !held { clear(madeBy: moment) }
+        }
+
+        /// Removes each by name. Nothing is opened or written, so a file that has been moved elsewhere since it was
+        /// listed is not touched, and a folder goes only if it is empty.
+        private static func remove(_ urls: [URL]) {
+            for url in urls {
+                var info = stat()
+                guard lstat(url.path, &info) == 0 else { continue }
+                if info.st_mode & S_IFMT == S_IFDIR { _ = rmdir(url.path) } else { _ = unlink(url.path) }
+            }
+        }
+
+        /// Tests only: how many hand-overs are held, and whether a sweep is owed.
+        var stateForTests: (holds: Int, owed: Bool) { state.withLock { ($0.holds.count, $0.owed != nil) } }
+    }
+
+    static let main = Sweeper(folder: FileManager.default.temporaryDirectory, everything: ownsFolder, sparing: sparing)
+
+    static func sweep() { main.sweep() }
+    static func sweepForLock() { main.sweepForLock() }
+
+    /// A file in the temporary folder is about to be made or read by the system for Pulshade (`Sweeper.hold`). For a
+    /// hand-over that never says when it is over (the share sheet), `atMost` is all that ends it.
+    @discardableResult
+    static func hold(atMost seconds: TimeInterval = 600) -> UUID { main.hold(atMost: seconds) }
+    static func release(_ token: UUID) { main.release(token) }
 }
 
 /// How the shutter tells a tap (photo) from a hold (video).

@@ -234,6 +234,8 @@ final class AppModel {
         finishCutShortWipe()
         // Whatever a panic set aside and the app was closed before it had overwritten.
         vault.finishSetAside()
+        // A staging file of the burn order's, left by a write the app died in.
+        StagedWrite.clear(burnStore.file.deletingLastPathComponent())
         moveLockSettingsIntoVault()
         guard watchSystem else { return }
         #if os(iOS)
@@ -1407,6 +1409,7 @@ final class AppModel {
         // Written straight away: a new account must have its file before anything else happens.
         save()
         settleSaves()
+        evenOutDataKeys()
         mirrorSecurity()
         lastActivity = Date()
         Notifier.shared.onOpen = { [weak self] id in self?.open(id) }
@@ -1572,7 +1575,13 @@ final class AppModel {
         Notifier.shared.clearAll()
         openConversation = nil
         save()
+        // Whatever the system wrote to the temporary folder for a share, a save or a pick while this was open.
+        TempFiles.sweepForLock()
         withAnimation(.smooth(duration: 0.5)) { covered = true }
+        #if os(iOS)
+        // Locked while off the screen: covered whatever the app-switcher switch says (`PrivacyCurtain.lockedAway`).
+        PrivacyCurtain.shared.lockedAway(theme: theme)
+        #endif
     }
 
     private func uncover() {
@@ -1626,13 +1635,20 @@ final class AppModel {
         link = .offline
         openConversation = nil
         Platform.setBadge(0)
+        // Whatever the system wrote to the temporary folder for a share, a save or a pick while this was open.
+        TempFiles.sweepForLock()
         withAnimation(.smooth(duration: 0.5)) { phase = .locked }
+        #if os(iOS)
+        // Locked while off the screen: covered whatever the app-switcher switch says (`PrivacyCurtain.lockedAway`).
+        PrivacyCurtain.shared.lockedAway(theme: theme)
+        #endif
         tendStoryUpload()
     }
 
-    /// Wipes this device. `leavingNoTrace` (Burn) also deletes the Keychain items, the folder, Tor's saved state
-    /// and every setting Pulshade keeps outside the vault, bridges and the Tor switch included. Detach keeps
-    /// those, since the device still needs them to reach the relay.
+    /// Wipes this device. `leavingNoTrace` (Burn and Detach) also deletes the Keychain items, the folder, Tor's saved
+    /// state and every setting Pulshade keeps outside the vault, bridges and the Tor switch included. Without it (a
+    /// device signed out because its account moved to another) those stay, since the device still needs them to reach
+    /// the relay.
     func destroyEverything(leavingNoTrace: Bool = false, keepingBurnOrder: Bool = false) {
         // A wipe the app is killed in the middle of is finished at the next launch (`finishCutShortWipe`).
         Self.markWipeDue(burnStore, keepingSettings: !leavingNoTrace)
@@ -1675,6 +1691,12 @@ final class AppModel {
         }
         if leavingNoTrace {
             Tor.forget()
+            // `vault.destroy` removed the Keychain keys of the files it found. One whose file had already gone (a key
+            // left under a file's older name, or by a pass cut short) would still say an account was here: every file
+            // key goes. The burn order's key and the notification helper's are kept elsewhere and aren't touched.
+            // Only for the app's own vault, as at launch: the file keys of every vault share one place in the Keychain,
+            // and a throwaway vault's Burn must not take the real account's.
+            if Self.holdsEveryFileKey(vault) { FileKeys.forgetAll() }
             for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix("pulshade.") {
                 UserDefaults.standard.removeObject(forKey: key)
             }
@@ -1685,9 +1707,18 @@ final class AppModel {
         data = AppData()
         forgetSession()
         diskWiped = false
+        // Whatever the account left in temporary files and caches. Waited for, before the mark goes: started in the
+        // background after it, an app killed in between never finished it, and nothing at the next launch knew to.
+        Vault.scrubLeftovers(waiting: true)
         // Last of all: until here, a wipe cut short is finished at the next launch.
         try? FileManager.default.removeItem(at: Self.wipeDueFile(burnStore))
         withAnimation(.smooth(duration: 0.6)) { phase = .welcome }
+    }
+
+    /// Whether a vault is the app's own, so that every file key in the Keychain is its to remove. A vault anywhere else
+    /// (the sample account, a test's) shares the Keychain with it and must leave the rest alone.
+    static func holdsEveryFileKey(_ vault: Vault) -> Bool {
+        vault.directory.standardizedFileURL == Vault.standardDirectory.standardizedFileURL
     }
 
     /// Set while a device that is leaving (Detach, Burn) has already wiped its files and finishes its relay work from
@@ -1803,7 +1834,6 @@ final class AppModel {
     /// is not told.
     func wipeNow() {
         destroyEverything(leavingNoTrace: true)
-        Vault.scrubLeftovers()
     }
 
     /// True while Detach is telling contacts to clear their chats, just before the wipe: the screen is covered.
@@ -2047,7 +2077,7 @@ final class AppModel {
         if appActive && openConversation == convo.id { return }
         // From someone not in your contacts: said plainly, without their words.
         if convo.isRequest == true {
-            Notifier.shared.post(("PULSHADE", "New message request"), conversation: convo.id, sound: data.security.notificationSound)
+            Notifier.shared.post(("PULSHADE", "New message request"), conversation: convo.id, sound: data.security.notificationSound, hidden: data.security.notificationContent == .hidden)
             return
         }
         #if os(iOS)
@@ -2077,7 +2107,7 @@ final class AppModel {
             return
         }
         #endif
-        Notifier.shared.post(content, conversation: convo.id, sound: data.security.notificationSound, tone: data.security.messageTone)
+        Notifier.shared.post(content, conversation: convo.id, sound: data.security.notificationSound, tone: data.security.messageTone, hidden: data.security.notificationContent == .hidden)
     }
 
     /// How long Apple's banner is given to show before Pulshade puts up its own: the relay holds a wake-up for up to
@@ -6523,7 +6553,7 @@ final class AppModel {
         }
         save()
         if data.security.notifications {
-            Notifier.shared.post(("PULSHADE", "New message request"), conversation: convo.id, sound: data.security.notificationSound)
+            Notifier.shared.post(("PULSHADE", "New message request"), conversation: convo.id, sound: data.security.notificationSound, hidden: data.security.notificationContent == .hidden)
         }
     }
 
@@ -7199,12 +7229,21 @@ final class AppModel {
     /// Keeps the decoy and panic identities wearing the real one's name, theme and settings (so the lock screen
     /// looks the same whichever opened last), and rewrites them and the filler files together, so every data
     /// file changes at the same moment and none stands out.
+    ///
+    /// A decoy holds no other account's keys and can't tell the real files from filler, so its session writes every
+    /// other data file and Keychain item back as it is (`Vault.rewriteOthers`): the dates on the files and the items
+    /// then move together as they do after the real account's session. What is in them doesn't change, which someone
+    /// who copies the phone before and after can still see.
     private func refreshDisguises() {
         settleSaves()
-        guard !diskWiped, isPrimary, let identity, phase == .unlocked else { return }
+        guard !diskWiped, let identity, phase == .unlocked else { return }
+        guard isPrimary else { vault.rewriteOthers(than: identity); return }
         var real = [identity]
+        // A decoy or panic account whose keys can't be worked out right now still has its file in the folder, and
+        // nothing here could tell that file from filler.
+        var unknown = false
         for seed in [data.decoySeed, data.panicSeed].compactMap({ $0 }) {
-            guard let other = try? Identity(seed: seed) else { continue }
+            guard let other = try? Identity(seed: seed) else { unknown = true; continue }
             // One that won't open is left as it is rather than replaced with an empty one.
             guard var copy = try? vault.load(with: other) ?? AppData() else { real.append(other); continue }
             copy.profile.name = data.profile.name
@@ -7213,6 +7252,8 @@ final class AppModel {
             try? vault.save(copy, with: other)
             real.append(other)
         }
+        // Then no file is given new bytes: every other one is written back as it is, as from a decoy's session.
+        guard !unknown else { vault.rewriteOthers(than: identity); return }
         vault.refreshFillers(real: real)
     }
 
@@ -7225,10 +7266,28 @@ final class AppModel {
         refreshDisguises()
     }
 
+    /// After updating from a build that made a filler's Keychain item anew at every lock and never a real file's: the
+    /// items' creation dates (and, now and then, their lengths) said which data files were real. The main account makes
+    /// every one anew together, once, keeping the keys they hold (`Vault.evenOutDataKeys`); after that they are only
+    /// ever written over, or made anew all together. Checked at each unlock of the main account, so a pass that was
+    /// cut short is done again. Never from a decoy.
+    private func evenOutDataKeys() {
+        guard isPrimary, let identity else { return }
+        // Where the real files' sizes stand as the session starts, so the lock's pass can tell if one grew.
+        let extras = [data.decoySeed, data.panicSeed].compactMap { $0 }.compactMap { try? Identity(seed: $0) }
+        vault.noteLargest(real: [identity] + extras)
+        guard vault.dataKeysStandOut else { return }
+        settleSaves()
+        vault.evenOutDataKeys()
+    }
+
     private func rebalanceFiles() {
         settleSaves()
         guard let identity else { return }
-        let extras = [data.decoySeed, data.panicSeed].compactMap { $0 }.compactMap { try? Identity(seed: $0) }
+        let seeds = [data.decoySeed, data.panicSeed].compactMap { $0 }
+        let extras = seeds.compactMap { try? Identity(seed: $0) }
+        // An account whose keys can't be worked out would be counted as filler, and filler can be trimmed.
+        guard extras.count == seeds.count else { return }
         vault.rebalance(real: [identity] + extras)
     }
 
@@ -10262,7 +10321,7 @@ final class AppModel {
                 if data.requests.count > Self.maxRequests { data.requests.removeLast(data.requests.count - Self.maxRequests) }
             }
             if data.security.notifications {
-                Notifier.shared.post(("PULSHADE", "New friend request"), conversation: incoming.id, sound: data.security.notificationSound)
+                Notifier.shared.post(("PULSHADE", "New friend request"), conversation: incoming.id, sound: data.security.notificationSound, hidden: data.security.notificationContent == .hidden)
             }
             return .handled
         }
@@ -11824,7 +11883,6 @@ extension AppModel {
             // stop it: the files are gone already, and the rest has to follow.
             guard !burning, !burnPending else { return }
             destroyEverything()
-            Vault.scrubLeftovers()
             burnNotice = "Pulshade now works on one iPhone per account. Your account stays on your other device, so this iPhone was signed out."
         }
     }
@@ -11839,7 +11897,6 @@ extension AppModel {
             leavingForAnotherDevice = true
             destroyEverything(leavingNoTrace: true)
             leavingForAnotherDevice = false
-            Vault.scrubLeftovers()
         case .accountDetached:
             leaveForAnotherDevice()
         default:
@@ -11908,7 +11965,6 @@ extension AppModel {
             throw error
         }
         destroyEverything(leavingNoTrace: true)
-        Vault.scrubLeftovers()
     }
 
     /// Burns the account: as if it never existed. Every chat goes for both sides, every contact forgets it,
@@ -11927,7 +11983,6 @@ extension AppModel {
             backupTask?.cancel()
             backupTask = nil
             destroyEverything(leavingNoTrace: true)
-            Vault.scrubLeftovers()
             burnNotice = "This device is wiped. Your account is still on the server."
             return .deviceOnly
         }
@@ -11981,7 +12036,6 @@ extension AppModel {
         timer.cancel()
         // Whatever the relay said, memory and the rest are cleared now. The order outlives the wipe so the rest can finish.
         destroyEverything(leavingNoTrace: true, keepingBurnOrder: true)
-        Vault.scrubLeftovers()
         if finished { return .complete }
         burnNotice = "This phone is wiped. Pulshade is finishing the erase on the server and will keep trying until it is done, for up to 30 days. Until then this device keeps a sealed note of what's left, which shows an account was burned here."
         startBurnLoop()
@@ -12183,7 +12237,6 @@ extension AppModel {
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         let keeping = (try? Data(contentsOf: file)) == Self.keepingSettingsMark
         destroyEverything(leavingNoTrace: !keeping, keepingBurnOrder: true)
-        Vault.scrubLeftovers()
     }
 
     /// At launch: a burn that wasn't finished carries on.
@@ -12845,7 +12898,7 @@ extension AppModel {
         onCallScreen = CallRinger.shared.inviteArrived(id: invite.id, name: name)
         #endif
         if data.security.notifications && !onCallScreen {
-            Notifier.shared.post((name, "Incoming call"), conversation: UUID(), sound: data.security.notificationSound)
+            Notifier.shared.post((name, "Incoming call"), conversation: UUID(), sound: data.security.notificationSound, hidden: data.security.notificationContent == .hidden)
         }
         // The caller's own timer decides first; this only covers a caller who never says they've gone.
         ringFor(seconds: 120, else: "Missed call")
