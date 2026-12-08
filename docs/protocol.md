@@ -113,7 +113,8 @@ What this gives:
   contacts only): the sender becomes a hidden contact and the chat waits under Message requests, with no read receipts
   or typing, until the receiver replies or adds them; at most 100 such chats per persona, the oldest unanswered going. When a session opens
   from an answer, that ask and every earlier one are deleted at once; only an ask made after it (whose answer may still
-  come) stays. A spare key's secret half is kept while the spare is up (**5 to 10 days**, longer only while the app
+  come) stays. A session opened by a friend answering a spare key leaves this device's asks as they are, within the
+  same limits: one of them may have crossed that answer, and the friend may answer it too. A spare key's secret half is kept while the spare is up (**5 to 10 days**, longer only while the app
   doesn't run to replace it) and for **10 days** after it is replaced (`spareGrace`, [section 5](#5-spare-keys)). These
   limits are applied when the app unlocks and every few seconds while it runs (`pruneHandshakeSecrets`). An answer that
   comes after its ask's secret is gone can't be opened: the other side's messages on that session can't be read, and
@@ -270,8 +271,9 @@ then raw bytes: an ML-DSA-65 signature (3309 bytes) when there is one, then the 
   introduction is answered with the other side's, so both pin. Accounts, contact records, sessions and chats are not
   touched; the new keys come from the same seed, so recovery and the sealed backup need nothing new (the backup
   carries each contact's pin).
-- **Not covered.** Group-member keys (per-group, per-member X25519 keys used for join links and friend invites sent through a
-  group) still use the version 2 seal: they are not identity keys, but they are classical. Directory profiles and the
+- **Not covered.** Friend invites sent through a group still use the version 2 seal between group-member keys
+  (per-group, per-member X25519 keys): they are not identity keys, but they are classical, inside the epoch's own
+  layer. (Join links use the version 3 envelope both ways since build 28, see section 7b.) Directory profiles and the
   request layer's signatures are Ed25519 only.
 
 The rest of this section describes the layers; in version 3 each mixes in the ML-KEM secret as above.
@@ -686,8 +688,37 @@ An admin of a group that shares one mailbox can make links that let people join 
   signer is the owner the 16 bytes in the link name. Only the owner's phone writes previews, so an admin who is removed
   cannot put out one of their own.
 - **Asking** sends one sealed envelope to an ordinary mailbox named in the preview. It is sealed from the newcomer's key
-  for this group alone (the same key they will be known by inside it) to a key only the group's admins hold, and holds
+  for this group alone (the same key they will be known by inside it) to keys only the group's admins hold, and holds
   their card, an optional note, and a fresh mailbox for the answer. Their account key is never used.
+- **Two request keys (build 28).** Each link has an X25519 request key and an ML-KEM-768 one, and a request is sealed to
+  both in the version 3 envelope (section 4), as the answer already was: one recorded today doesn't open for someone
+  who later breaks elliptic curves alone. The ML-KEM key comes from a second secret of the link's, 32 bytes held
+  by the admins with the other keys. It is deliberately not made from them: the X25519 key's public half is in every
+  preview, and the mailbox key is shown to the relay at every fetch, so a key made from either would fall with it.
+  The owner's phone makes it, with HKDF from the root of the owner's keys in the group (never sent anywhere: it is
+  made on the phone from the account's seed and the group's secret, and no public key leads back to it) and the
+  link's two public parts (`GroupMemberKeys.linkSecond`). So it is the same secret for as long as the link keeps its
+  keys, even if the owner sets the app up again: a second secret that changed would leave requests waiting in a
+  mailbox nobody reads. The price is that it can be made again: someone who later gets the owner's recovery code and
+  the group's secret can work out the second secret of every link the group had, including ones since reset, where a
+  random one that was thrown away could not be. An admin who isn't the owner makes or resets a link without one, and
+  the owner's phone adds it before it writes the link's preview.
+  The preview names the ML-KEM key and a second mailbox (its key also comes from the second secret) under a third
+  signature of the owner's; the two older signatures leave both out, so apps from before still take the preview.
+  Requests sealed to both keys go to the second mailbox, because an admin's app from before build 28 takes off the
+  first mailbox whatever it cannot open, and never reads the second.
+- **Older apps.** A newcomer on an app up to 1.1 seals to the X25519 key alone and sends to the first mailbox, and is
+  let in as before. An owner on such an app writes previews without the ML-KEM key; a newcomer on build 28 seals to the
+  X25519 key alone through those, until 1 March 2027. A link made before build 28 gets its second secret from the
+  owner's phone the first time that phone runs build 28, sealed to the admins, and its preview is written again; so
+  does a link another admin makes or resets later, and an owner on build 28 signs no preview for a link whose
+  keys it holds without the second secret. Nor for one whose keys it doesn't hold at all (an admin's version came
+  with no copy the owner's account could open): the owner's phone gives that link new keys, so the link as it was
+  shared stops working and has to be shared again. If an admin's older app seals the links' keys again (it drops the second
+  secret, not knowing it), phones that hold it keep it and the owner's phone seals it to everyone once more. Requests
+  sealed to both keys are read only by admins on build 28 or later (the owner at least, whose phone published the
+  key): an admin on an older app neither lets those in nor sees them waiting for a yes, so through a link such an
+  admin made, a newcomer waits until a newer admin's phone steps in.
 - **Letting in.** Through an open link, one phone adds the newcomer at once: the leading device of the admin who made
   the link. That admin's other devices step in after a minute, another admin's after two. Everyone let in at one look
   goes into one change to the settings, and a link lets in at most 30 people an hour on its own; past that, requests wait
@@ -717,8 +748,16 @@ secrets). A preview is taken for 14 days after it was made and names the link se
 a second signature that older apps ignore), so an old copy put back by someone who once held the link stops working,
 and one can't be moved into another link's slot. A preview without the tag (from an owner on an older app) is taken
 only for four days after it was made, and not at all from 1 January 2027, so taking the tag off doesn't get round it.
+The same goes for the ML-KEM key: someone holding the link can take it off a preview (the older signatures don't cover
+it), and a request through that preview is then sealed to the X25519 key alone; the relay, which can't change a
+preview, can go on handing out the last one an owner's older app wrote, for the 14 days it is taken. A phone that has
+once seen a link's preview with the key takes none without it for that link afterwards (`AppData.hybridLinks`, the
+500 links it opened most lately), so this only works on someone opening the link for the first time. From 1 March 2027
+a preview without the key isn't taken at all. A preview that carries the key, its mailbox or their signature only in part, or changed, is
+never taken. An owner still on 1.1 or older after that date has links that don't open, for people on build 28 or later,
+until they update.
 Openers read at most 256 KB from the slot. Only admins can see who asked through a link that needs approval. The relay sees a small backup-sized slot
-read now and then, and envelopes going into and out of two ordinary mailboxes. If the owner's phone is away when an
+read now and then, and envelopes going into and out of three ordinary mailboxes (the link's two and the answer's). If the owner's phone is away when an
 admin is removed, that admin can still read requests until it's back; previews aren't refreshed while it's away. Two admins changing the links at the same moment
 can let a use limit be passed by one or two; a ban or use count lost that way is put back by the phone that holds it.
 

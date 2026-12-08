@@ -98,4 +98,129 @@ struct KeyRepairTests {
         #expect(alice.conversation(a.id)?.messages.first { $0.isMine }?.status == .delivered)
         #expect(received(bob) == ["tick please"])
     }
+
+    private func link(_ m: AppModel, to other: AppModel) -> DeviceLink? { m.contact(other.fingerprint)?.devices.first }
+
+    /// Leaves `m` with no keys for `other`, as a phone whose keys went out of step finds itself: its next sync repairs.
+    private func loseKeys(_ m: AppModel, for other: AppModel) throws {
+        let i = try #require(m.data.contacts.firstIndex { $0.fingerprint == other.fingerprint })
+        m.data.contacts[i].devices[0].session = nil
+        m.data.contacts[i].devices[0].needsKeys = true
+    }
+
+    /// Both phones repair their keys at the same moment, one on the spare the other left and the other by asking (it
+    /// found no spare): the answer to the spare and the ask cross on the way. Both must end on the same keys, with no
+    /// second repair, whichever of the two answers is read first.
+    @Test(arguments: [false, true])
+    func aRepairOnASpareThatCrossesTheFriendsOwnAskEndsOnTheSameKeys(spareAnswerLast: Bool) async throws {
+        let alice = try await makeUser("Alice")
+        let bob = try await makeUser("Bob")
+        defer { for m in [alice, bob] { m.lock() } }
+        _ = try #require(bob.addContact(code: alice.makeInviteCode(), nickname: ""))
+        await until([alice, bob]) { link(alice, to: bob)?.session != nil && link(bob, to: alice)?.session?.canSend == true }
+        let a = alice.startConversation(kind: .direct, title: "", members: [bob.fingerprint])
+        let b = bob.startConversation(kind: .direct, title: "", members: [alice.fingerprint])
+        alice.send("hello", in: a.id)
+        await until([alice, bob]) { received(bob).contains("hello") }
+        bob.send("hi", in: b.id)
+        await until([alice, bob]) { received(alice).contains("hi") }
+        // Bob leaves Alice a spare. Alice leaves him none.
+        bob.tendSparesNow()
+        await until([bob], seconds: 10) { bob.contact(alice.fingerprint)?.spare?.publishedAt != nil }
+        #expect(bob.contact(alice.fingerprint)?.spare?.publishedAt != nil, "Bob left a spare for Alice")
+        // Receipts for the two messages go a few seconds after they arrive: nothing else of Alice's is on its way.
+        await until([alice, bob], seconds: 7) { false }
+
+        // From here nothing of Alice's reaches Bob: it is still on its way. What comes first is her answer to his spare.
+        let fromAlice = try #require(bob.contact(alice.fingerprint)?.receiveKey)
+        var onTheWay: [Data] = []
+        bob.holdMail = { envelope in
+            if envelope.receiveKey == fromAlice, !onTheWay.contains(envelope.blob) { onTheWay.append(envelope.blob) }
+            return true
+        }
+        // Alice repairs on Bob's spare.
+        try loseKeys(alice, for: bob)
+        await until([alice], seconds: 15) { link(alice, to: bob)?.spareTakenAt != nil }
+        #expect(link(alice, to: bob)?.session?.canSend == true, "Alice is on the keys his spare opens")
+        try #require(link(alice, to: bob)?.spareTakenAt != nil)
+        await until([alice, bob], seconds: 2) { false }
+        let spareAnswer = try #require(onTheWay.first, "her answer is waiting for Bob")
+        // A moment later Bob repairs too, before her answer has reached him. He finds no spare, so he asks.
+        try loseKeys(bob, for: alice)
+        await until([bob], seconds: 15) { link(bob, to: alice)?.handshake != nil }
+        let ask = try #require(link(bob, to: alice)?.handshake?.publicEphemeral)
+        // His ask was sent after she answered his spare, so she takes it and moves to the keys it opens.
+        await until([alice, bob], seconds: 15) { link(alice, to: bob)?.acceptedHello == ask }
+        try #require(link(alice, to: bob)?.acceptedHello == ask, "Alice took Bob's ask")
+
+        // Now both of her answers reach Bob, in one order or the other.
+        if spareAnswerLast {
+            bob.holdMail = { $0.blob == spareAnswer }
+            await until([alice, bob], seconds: 3) { false }
+        }
+        bob.holdMail = nil
+        alice.send("from alice", in: a.id)
+        bob.send("from bob", in: b.id)
+        await until([alice, bob]) { received(bob).contains("from alice") && received(alice).contains("from bob") }
+        #expect(received(bob).contains("from alice"))
+        #expect(received(alice).contains("from bob"))
+        // Once everything on its way has arrived, they still read each other.
+        await until([alice, bob], seconds: 3) { false }
+        alice.send("alice again", in: a.id)
+        bob.send("bob again", in: b.id)
+        await until([alice, bob]) { received(bob).contains("alice again") && received(alice).contains("bob again") }
+        #expect(received(bob).contains("alice again"))
+        #expect(received(alice).contains("bob again"))
+        await until([alice, bob], seconds: 3) { false }
+        // And on the keys Bob's ask opened, without either of them having had to repair again.
+        #expect(link(alice, to: bob)?.acceptedHello == ask, "Alice is still on the keys Bob's ask opened")
+        #expect(link(bob, to: alice)?.acceptedHello == nil, "Alice never had to ask Bob")
+        #expect(link(bob, to: alice)?.handshake == nil && link(alice, to: bob)?.handshake == nil, "nothing is still being asked")
+        #expect(alice.unreadable.isEmpty && bob.unreadable.isEmpty)
+    }
+
+    /// Both phones repair at the same moment, each on the spare the other left: the two answers cross. Both end on
+    /// the same keys and can read each other.
+    @Test func repairsOnEachOthersSparesAtTheSameMomentEndOnTheSameKeys() async throws {
+        let alice = try await makeUser("Alice")
+        let bob = try await makeUser("Bob")
+        defer { for m in [alice, bob] { m.lock() } }
+        _ = try #require(bob.addContact(code: alice.makeInviteCode(), nickname: ""))
+        await until([alice, bob]) { link(alice, to: bob)?.session != nil && link(bob, to: alice)?.session?.canSend == true }
+        let a = alice.startConversation(kind: .direct, title: "", members: [bob.fingerprint])
+        let b = bob.startConversation(kind: .direct, title: "", members: [alice.fingerprint])
+        alice.send("hello", in: a.id)
+        await until([alice, bob]) { received(bob).contains("hello") }
+        bob.send("hi", in: b.id)
+        await until([alice, bob]) { received(alice).contains("hi") }
+        alice.tendSparesNow()
+        bob.tendSparesNow()
+        await until([alice, bob], seconds: 10) {
+            bob.contact(alice.fingerprint)?.spare?.publishedAt != nil && alice.contact(bob.fingerprint)?.spare?.publishedAt != nil
+        }
+        try #require(bob.contact(alice.fingerprint)?.spare?.publishedAt != nil && alice.contact(bob.fingerprint)?.spare?.publishedAt != nil)
+        await until([alice, bob], seconds: 3) { false }
+
+        // Neither hears from the other while both repair.
+        alice.holdMail = { _ in true }
+        bob.holdMail = { _ in true }
+        try loseKeys(alice, for: bob)
+        try loseKeys(bob, for: alice)
+        await until([alice, bob], seconds: 15) { link(alice, to: bob)?.spareTakenAt != nil && link(bob, to: alice)?.spareTakenAt != nil }
+        try #require(link(alice, to: bob)?.spareTakenAt != nil && link(bob, to: alice)?.spareTakenAt != nil, "each took the other's spare")
+        await until([alice, bob], seconds: 2) { false }
+        alice.holdMail = nil
+        bob.holdMail = nil
+        alice.send("from alice", in: a.id)
+        bob.send("from bob", in: b.id)
+        var outOfStep = false
+        await until([alice, bob]) {
+            outOfStep = outOfStep || !alice.unreadable.isEmpty || !bob.unreadable.isEmpty
+            return received(bob).contains("from alice") && received(alice).contains("from bob")
+        }
+        #expect(received(bob).contains("from alice"))
+        #expect(received(alice).contains("from bob"))
+        #expect(!outOfStep, "nothing either wrote was unreadable to the other")
+        #expect(link(bob, to: alice)?.handshake == nil && link(alice, to: bob)?.handshake == nil, "nothing had to be asked")
+    }
 }

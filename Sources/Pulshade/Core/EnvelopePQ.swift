@@ -176,6 +176,13 @@ extension EnvelopeCore {
     /// `known` gives the keys a signer is pinned to, if any.
     static func openPQ(_ blob: Data, agreement: Curve25519.KeyAgreement.PrivateKey, pq: PQKeys,
                        known: (Data) -> PQPin?) throws -> HeaderPQ {
+        try openPQ(blob, agreement: agreement, kem: pq.kem, known: known)
+    }
+
+    /// The same, for a recipient that is a pair of keys and no account (a join link's request keys): opening takes the
+    /// ML-KEM key alone.
+    static func openPQ(_ blob: Data, agreement: Curve25519.KeyAgreement.PrivateKey, kem: MLKEM768.PrivateKey,
+                       known: (Data) -> PQPin?) throws -> HeaderPQ {
         let prefix = 1 + 32 + kemCiphertextSize
         guard blob.count > prefix + 28, blob.first == versionPQ else { throw EnvelopeError.malformed }
         let bytes = Data(blob)
@@ -183,7 +190,7 @@ extension EnvelopeCore {
         let kemCiphertext = Data(bytes[33..<prefix])
         let mine = agreement.publicKey.rawRepresentation
         let ephemeral = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: ephemeralRaw)
-        let kemSecret = try pq.kem.decapsulate(kemCiphertext).withUnsafeBytes { Data($0) }
+        let kemSecret = try kem.decapsulate(kemCiphertext).withUnsafeBytes { Data($0) }
         let outerSecret = try agreement.sharedSecretFromKeyAgreement(with: ephemeral)
         let salt = Data(ephemeralRaw) + mine + kemCiphertext
         let outerKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: raw(outerSecret) + kemSecret),

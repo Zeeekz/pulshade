@@ -2701,6 +2701,9 @@ final class AppModel {
     @ObservationIgnored var joinFirstSeen: [String: Date] = [:]
     /// Held boxes (`JoinHeldBox`) this device has posted to since it started (a first post to one carries a proof of work).
     @ObservationIgnored var joinBoxesStarted: Set<Data> = []
+    /// As the owner: links without a second secret (`LinkSecrets.pq`) that this device tried to give one since it
+    /// started and couldn't post (a hash of the links and their keys).
+    @ObservationIgnored var secondSecretsFailed: Set<Data> = []
     /// When each requester was last answered, and when admins were last told of a waiting request, by group.
     @ObservationIgnored var joinAnswered: [String: Date] = [:]
     @ObservationIgnored var joinNotified: [UUID: Date] = [:]
@@ -6370,6 +6373,7 @@ final class AppModel {
             nextAnnouncementCheck = min(nextAnnouncementCheck, Date().addingTimeInterval(15))
             return
         }
+        await noteReportsMailbox(with: client)
         // Locked, or another account opened, while it was asked.
         guard phase == .unlocked, let (listed, version) = answer else { return }
         applyAnnouncements(listed)
@@ -10418,6 +10422,28 @@ final class AppModel {
                 heard(contact: i, device: d)
                 return .handled
             }
+            // Older than the answer behind the keys in use: they answered the spare first, then an ask of this device's
+            // (it was sent after, see `hello(_:crossedSpareOf:)`) and moved to the keys that opens, and the two answers
+            // got here the other way round. Going back to the spare's keys would leave the two sides apart. Their
+            // clock stamps both, in whole seconds, so only strictly older counts (as for an answer to an ask): two in
+            // the same second are taken in the order they come, which is the order they were sent in unless the relay
+            // turned them round.
+            if !keysBroken(contact: i, device: d), link.session != nil,
+               let answered = believable(link.answeredAt), opened.sentAt < answered {
+                // What they wrote on the spare's keys in between stays readable.
+                keepRecovered(session, sessionKey(contact: i, device: d))
+                heard(contact: i, device: d)
+                return .handled
+            }
+            // An ask of this device's that has gone out crossed their answer. Sent before they answered the spare,
+            // they turn it away; sent after, they take it and move to the keys it opens, and their answer to it is on
+            // its way. So it is kept, with any before it, for that answer to be finished (see `.sessionAccept`): dropped
+            // here, the answer couldn't be, and the two sides would be on different keys. One still waiting to go
+            // is taken back, and kept all the same: the relay may have it from a send that seemed to fail.
+            if let ask = link.handshake {
+                withdrawHello(contact: i, device: d)
+                keepEarlierAsk(ask, contact: i, device: d)
+            }
             // Mail already sent on the keys this replaces stays readable for now.
             if let old = data.contacts[i].devices[d].session { keepRecovered(old, sessionKey(contact: i, device: d)) }
             data.contacts[i].devices[d].spareTakenAt = nil
@@ -10425,7 +10451,6 @@ final class AppModel {
             data.contacts[i].devices[d].sessionAskAt = nil
             data.contacts[i].devices[d].acceptedHelloAt = nil
             data.contacts[i].devices[d].handshake = nil
-            data.contacts[i].devices[d].earlierAsks = nil
             data.contacts[i].devices[d].needsKeys = nil
             data.contacts[i].devices[d].awaitingHello = nil
             data.contacts[i].devices[d].acceptedHello = nil
@@ -12584,31 +12609,53 @@ extension AppModel {
 // MARK: - Reports
 
 extension AppModel {
-    enum ReportError: Error { case notSetUp, unreachable }
+    enum ReportError: Error { case notSetUp, unreachable, outOfDate }
 
-    /// Sends a report to the Pulshade team, sealed to the admin app's key so the relay can't read it. The relay
+    /// Sends a report to the Pulshade team, sealed to the admin app's keys so the relay can't read it. The relay
     /// says where the admin app's mailbox is, but only an address signed by the admin key built into the app is used.
     /// It's sent from a throwaway identity, so the report says nothing about who you are unless you add your
     /// @handle.
+    ///
+    /// It is sealed to an X25519 key and an ML-KEM-768 key together (`ReportSeal`), and only to both: a mailbox
+    /// without an ML-KEM key the admin key signed (one from an admin app from before, or with the key taken off on
+    /// the way) gets nothing, and the report fails as "not set up" instead of going out under the X25519 key alone.
+    ///
+    /// The mailbox carries the date the admin app published it, under the same signature. This device remembers the
+    /// newest it has seen (`AppData.reportsIssued`, kept up to date once a day by `noteReportsMailbox`) and sends
+    /// nothing to an older one, nor to one older than `ReportInbox.life` (`outOfDate`). A relay that goes back to a
+    /// mailbox the admin app has replaced is refused once this device has seen the new one, and in any case once the
+    /// old one is that old.
+    /// Once a day, with the announcements: reads the reports mailbox the relay hands out and remembers when the newest
+    /// genuine one was published, so this device knows of a replaced mailbox before it ever sends a report.
+    func noteReportsMailbox(with client: RelayClient) async {
+        guard phase == .unlocked, Date().timeIntervalSince(data.reportsCheckedAt ?? .distantPast) >= 86_400 else { return }
+        let inbox: ReportInbox?
+        do { inbox = try await client.reportInbox() } catch { return }
+        guard phase == .unlocked else { return }
+        data.reportsCheckedAt = Date()
+        if let issued = inbox?.sealingKeys(adminKey: Self.adminKey)?.issued, ReportInbox.isCurrent(issued, newest: data.reportsIssued),
+           issued > (data.reportsIssued ?? 0) {
+            data.reportsIssued = issued
+        }
+        save()
+    }
+
     func report(subjectKey: Data, handle: String?, name: String, reason: String, details: String,
                 includeHandle: Bool = false) async throws {
         guard identity != nil, let client = client(nil, lane: "report") else { throw ReportError.unreachable }
         let inbox: ReportInbox?
         do { inbox = try await client.reportInbox() } catch { throw ReportError.unreachable }
-        guard let inbox, Self.genuine(inbox), let sendID = Data(base64Encoded: inbox.sendID),
-              let agreement = Data(base64Encoded: inbox.agreementKey) else { throw ReportError.notSetUp }
+        guard let inbox, let keys = inbox.sealingKeys(adminKey: Self.adminKey), let sendID = Data(base64Encoded: inbox.sendID)
+        else { throw ReportError.notSetUp }
+        guard ReportInbox.isCurrent(keys.issued, newest: data.reportsIssued) else { throw ReportError.outOfDate }
+        if keys.issued > (data.reportsIssued ?? 0) { data.reportsIssued = keys.issued }
         let card = ReportCard(subjectKey: subjectKey, subjectHandle: handle, subjectName: String(name.prefix(64)),
                               reason: reason, details: String(details.prefix(1000)),
                               reporterHandle: includeHandle ? activeProfile.handle : nil)
-        let blob = try ReportSeal.seal(card, to: agreement)
+        let blob = try ReportSeal.seal(card, to: keys.agreement, kem: keys.kem)
         data.outbox.append(Outgoing(sendID: sendID, blob: blob, relay: nil))
         save()
         await flush()
-    }
-
-    /// Whether a reports mailbox really is the admin app's: signed by the admin key built into the app.
-    private static func genuine(_ inbox: ReportInbox) -> Bool {
-        inbox.isGenuine(adminKey: adminKey)
     }
 
 }

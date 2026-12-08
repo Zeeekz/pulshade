@@ -388,8 +388,13 @@ key that was never on that disk; someone who controls the running server could s
 backup that hasn't been saved again for 180 days (a detached account's, once its device is gone) is erased. The server turns off core dumps, so a crash never writes its memory to disk. Rate
 limits never keep an IP address, only a hash with a salt that's replaced every hour. Admin actions need the operator's token, which only root
 on the server can read (the relay keeps just a hash of it); the Pulshade app has no admin in it at all. Abuse reports are sealed to
-Pulshade Admin's reports key and go only to a mailbox signed by the admin key built into the app, from a throwaway key,
-without your handle unless you add it, so the server can't read them. Nothing in the admin tools can read anyone's
+Pulshade Admin's two reports keys (X25519 and ML-KEM-768 together, so one recorded today doesn't open for someone who
+later breaks elliptic curves alone) and go only to a mailbox signed by the admin key built into the app, from a
+throwaway key, without your handle unless you add it, so the server can't read them. A mailbox without an ML-KEM key
+the admin key signed gets no report at all: the app says reports aren't set up rather than seal one to the X25519 key
+alone. The mailbox also carries the date it was published, under the same signature, and your phone sends nothing to
+one older than the newest it has seen (it looks for the newest once a day), or to one published more than 90 days
+ago. Nothing in the admin tools can read anyone's
 messages.
 
 **Onion service.** The server is reached as a Tor onion service, hosted by Arti inside the server itself, so with Tor

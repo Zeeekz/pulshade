@@ -2001,6 +2001,16 @@ struct AppData: Codable {
     var inviteFetches: [InviteFetch] = []
     /// Your requests to join groups through their links, until each is answered.
     var joinAsks: [JoinAsk] = []
+    /// Join links whose preview this device has seen carry the ML-KEM key requests are sealed to (each by
+    /// `JoinSlot.tag` of the link's secret; the `maxHybridLinks` seen most lately). From then on a preview for the same link
+    /// without that key isn't taken, so an older preview put back in its place can't have a request sealed to the
+    /// X25519 key alone.
+    var hybridLinks: [Data] = []
+    static let maxHybridLinks = 500
+    /// When the newest reports mailbox this device has seen was published (`ReportInbox.issued`): one published before
+    /// it isn't used. And when this device last looked (`AppModel.noteReportsMailbox`, once a day).
+    var reportsIssued: Int?
+    var reportsCheckedAt: Date?
     /// Invites to be friends from people you share a group with, until you answer.
     var friendInvites: [GroupFriendInvite] = []
     /// Invites to groups and channels you aren't in, until you answer (`GroupOffer`).
@@ -2145,6 +2155,9 @@ struct AppData: Codable {
         blobSpends = (try? c.decodeIfPresent([BlobSpend].self, forKey: .blobSpends)) ?? []
         inviteFetches = (try? c.decodeIfPresent([InviteFetch].self, forKey: .inviteFetches)) ?? []
         joinAsks = (try? c.decodeIfPresent([JoinAsk].self, forKey: .joinAsks)) ?? []
+        hybridLinks = (try? c.decodeIfPresent([Data].self, forKey: .hybridLinks)) ?? []
+        reportsIssued = try? c.decodeIfPresent(Int.self, forKey: .reportsIssued)
+        reportsCheckedAt = try? c.decodeIfPresent(Date.self, forKey: .reportsCheckedAt)
         friendInvites = (try? c.decodeIfPresent([GroupFriendInvite].self, forKey: .friendInvites)) ?? []
         groupOffers = (try? c.decodeIfPresent([GroupOffer].self, forKey: .groupOffers)) ?? []
         followsAsked = (try? c.decodeIfPresent([String: [FollowedCode]].self, forKey: .followsAsked)) ?? [:]

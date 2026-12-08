@@ -63,6 +63,14 @@ struct GroupMemberKeys {
         return try! PQKeys(kemSeed: kemSeed.withUnsafeBytes { Data($0) }, sigSeed: derive(root, "pq.signing"))
     }
 
+    /// As the group's owner: the second secret (`LinkSecrets.pq`) of a join link with these public parts. Made from this
+    /// account's root in the group, which is never sent anywhere and is not a key anyone could work back from a public
+    /// one (it comes from the account's seed and the group's secret), so the owner's phone makes the same secret again
+    /// after a reinstall: requests waiting in the mailbox that comes from it are not left behind.
+    func linkSecond(requestPublic: Data, mailboxSendID: Data) -> Data {
+        derive(root, "pulshade.group.link.second.v1", salt: requestPublic + mailboxSendID)
+    }
+
     /// Just the ML-KEM private key (cheaper than `pq`, which also makes the signing key).
     var kem: MLKEM768.PrivateKey {
         let kemSeed = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: root), info: Data("kem".utf8), outputByteCount: 64)

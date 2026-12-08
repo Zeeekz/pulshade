@@ -146,6 +146,8 @@ struct ReportSheet: View {
                 problem = "That's a group's or channel's name, not a person's."
             } catch AppModel.ReportError.notSetUp {
                 problem = "Reports aren't set up on this relay yet."
+            } catch AppModel.ReportError.outOfDate {
+                problem = "The address for reports is out of date, so nothing was sent. Check this phone's date and time, or try again later."
             } catch {
                 problem = "Can't reach the relay. Try again in a moment."
             }

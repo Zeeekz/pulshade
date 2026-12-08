@@ -53,6 +53,16 @@ extension AppModel {
         return s.members.filter { s.isAdmin($0.signingKey) }
     }
 
+    /// How a link made or reset on this phone gets its second secret (`LinkSecrets.pq`): from the owner's keys on the
+    /// owner's phone. An admin who isn't the owner leaves it out, and the owner's phone adds it (`tendJoinLinks`) before
+    /// it writes the link's preview. So this build gives a link the second secret the owner's keys give for the link's
+    /// keys, the same until those change. (Nothing checks one that comes sealed in another admin's version against
+    /// that: an admin holds every link's keys anyway, and could as well give the link new ones.)
+    private func linkSecond(at i: Int, keys: GroupMemberKeys) -> LinkSecrets.Second {
+        guard data.conversations[i].shared?.settings.owner == keys.publicKey else { return { _, _ in nil } }
+        return { keys.linkSecond(requestPublic: $0, mailboxSendID: $1) }
+    }
+
     private func heldSecrets(at i: Int) -> [UUID: LinkSecrets] {
         var out: [UUID: LinkSecrets] = [:]
         for (id, secrets) in data.conversations[i].shared?.linkSecrets ?? [:] { if let uuid = UUID(uuidString: id) { out[uuid] = secrets } }
@@ -66,7 +76,8 @@ extension AppModel {
     func makeJoinLink(in id: Conversation.ID, label: String, approval: Bool, expires: Date? = nil, limit: Int? = nil) -> JoinLink? {
         guard let i = index(of: id), let keys = amGroupAdmin(at: i),
               (data.conversations[i].shared?.links?.links.count ?? 0) < GroupLinks.maxLinks,
-              let (link, secrets) = JoinLink.make(label: label, approval: approval, expires: expires, limit: limit, creator: keys.publicKey),
+              let (link, secrets) = JoinLink.make(label: label, approval: approval, expires: expires, limit: limit, creator: keys.publicKey,
+                                                  second: linkSecond(at: i, keys: keys)),
               publishLinks(at: i, adding: [link.id: secrets], { $0.links.append(link) }) else { return nil }
         writePreviews(at: i)
         return link
@@ -76,7 +87,7 @@ extension AppModel {
     /// the one whose phone lets people in through it first.
     func resetJoinLink(_ link: UUID, in id: Conversation.ID) {
         guard let i = index(of: id), let keys = amGroupAdmin(at: i), let old = data.conversations[i].shared?.links?.link(link),
-              var (fresh, secrets) = old.reset() else { return }
+              var (fresh, secrets) = old.reset(second: linkSecond(at: i, keys: keys)) else { return }
         fresh.creator = keys.publicKey
         guard publishLinks(at: i, adding: [link: secrets], { links in
             if let n = links.links.firstIndex(where: { $0.id == link }) { links.links[n] = fresh }
@@ -157,7 +168,7 @@ extension AppModel {
         let missing = next.links.indices.filter { secrets[next.links[$0].id].map(next.links[$0].matches) != true }
         if !missing.isEmpty && !owner { return false }
         for n in missing {
-            guard var (fresh, made) = next.links[n].reset() else { continue }
+            guard var (fresh, made) = next.links[n].reset(second: linkSecond(at: i, keys: keys)) else { continue }
             fresh.creator = keys.publicKey
             erasePreview(next.links[n])
             next.links[n] = fresh
@@ -209,10 +220,20 @@ extension AppModel {
             }
         }
         let held = shared.links
+        var keptSecond = false
         data.conversations[i].shared?.links = next
         if let keys, shared.settings.isAdmin(keys.publicKey) {
             // This copy, or (if the owner's phone hasn't sealed one to this account yet) whatever held still fits.
-            let opened = next.open(with: keys) ?? heldSecrets(at: i).filter { id, secrets in next.link(id)?.matches(secrets) == true }
+            let before = heldSecrets(at: i)
+            var opened = next.open(with: keys) ?? before.filter { id, secrets in next.link(id)?.matches(secrets) == true }
+            // An admin whose app is from before build 28 seals the links' keys without the second secret (`LinkSecrets.pq`:
+            // its app drops what it doesn't know). The one held here for the very same keys is kept, since requests sealed
+            // to its ML-KEM key may be waiting; the owner's phone then seals it to everyone again (below).
+            for (id, secrets) in opened where secrets.pq == nil {
+                guard let mine = before[id], mine.pq != nil, mine.requestKey == secrets.requestKey, mine.mailbox == secrets.mailbox else { continue }
+                opened[id]?.pq = mine.pq
+                keptSecond = true
+            }
             data.conversations[i].shared?.linkSecrets = Dictionary(uniqueKeysWithValues: opened.map { ($0.key.uuidString, $0.value) })
         } else {
             data.conversations[i].shared?.linkSecrets = nil
@@ -231,14 +252,20 @@ extension AppModel {
             // Never past the cap (that would push out someone else's ban, and two phones could go back and forth).
             let room = GroupLinks.maxBans - next.bans.count
             if (!lostBans.isEmpty && room >= lostBans.count) || lostUses {
-                _ = publishLinks(at: i) { links in
+                let posted = publishLinks(at: i) { links in
                     if room >= lostBans.count { links.bans += lostBans.filter { !links.bans.contains($0) } }
                     for n in links.links.indices {
                         if let old = held.link(links.links[n].id), old.secret == links.links[n].secret { links.links[n].used = max(links.links[n].used, old.used) }
                     }
                 }
+                // That version carries the second secrets kept above too.
+                if posted { keptSecond = false }
             }
         }
+        // As the owner: the version taken left a link's second secret out, and this phone still holds it. It goes out
+        // again, sealed to every admin, so one who became an admin since has it too. (Once per version that drops it, so
+        // an admin on an app from before can't make two phones go back and forth.)
+        if keptSecond, let keys, owner == keys.publicKey { _ = publishLinks(at: i) { _ in } }
         writePreviews(at: i)
         save()
     }
@@ -255,6 +282,15 @@ extension AppModel {
                                    owner: s.owner, admins: Array(s.admins.prefix(200)), made: wholeSecond(Date()))
         if (preview.avatar?.count ?? 0) > 32 * 1024 { preview.avatar = nil }
         preview.slot = JoinSlot.tag(link.secret)
+        // The link's ML-KEM key and the mailbox for requests sealed to it as well. This build never signs a preview that
+        // would have requests sealed to the X25519 key alone: a link whose keys this phone holds without the second
+        // secret (`LinkSecrets.pq`: one from before build 28, or one another admin just made or reset), or whose keys it
+        // doesn't hold at all (no copy this account can open came with the version that made it), gets no preview from
+        // this phone until `tendJoinLinks` has put that right, a moment later.
+        guard let secrets = heldSecrets(at: i)[link.id], link.matches(secrets),
+              let kem = secrets.kemPublicKey, let box = secrets.pqMailboxSendID else { return nil }
+        preview.requestKem = kem
+        preview.pqMailbox = box
         preview.sign(with: keys)
         return preview
     }
@@ -320,13 +356,13 @@ extension AppModel {
                     var fresh: [UUID: LinkSecrets] = [:]
                     var renewed: [JoinLink] = []
                     for link in links.links {
-                        guard var (next, secrets) = link.reset() else { continue }
+                        guard var (next, secrets) = link.reset(second: linkSecond(at: i, keys: keys)) else { continue }
                         next.creator = keys.publicKey
                         erasePreview(link)
                         renewed.append(next)
                         fresh[next.id] = secrets
                     }
-                    data.conversations[i].shared?.linkSecrets = [:]
+                    // (The new keys replace the old ones in what this phone holds only once the version is made.)
                     _ = publishLinks(at: i, adding: fresh) { $0.links = renewed }
                     writePreviews(at: i)
                     continue
@@ -336,6 +372,38 @@ extension AppModel {
                 if !staff.subtracting(shared.linksSealedTo ?? Array(links.sealedTo)).isEmpty {
                     _ = publishLinks(at: i) { _ in }
                     continue
+                }
+                // A link whose keys were last sealed by an app from before build 28 has no second secret (`LinkSecrets.pq`),
+                // so a request through it could only be sealed to its X25519 key; nor has one another admin just made or
+                // reset. It gets one here, sealed to the admins with the rest, and its preview is written with the ML-KEM
+                // key and the mailbox that come from it. The secret is the one this account's keys give for the link's
+                // keys (`linkSecond`), the same every time: if this phone lost what it held and the newest version came
+                // from an app that left the secret out, the same mailbox is read again. Only a version that couldn't be
+                // posted is remembered (by the links and keys it was for), so it isn't made again at every sync.
+                //
+                // A link whose keys this phone doesn't hold at all (an admin's version came with no copy this account
+                // could open) can't get a preview from it either. The same version gives it new keys, as any version
+                // from the owner's phone does for such a link (`publishLinks`): nothing else would let this phone,
+                // which signs its preview, name the keys requests are sealed to.
+                let held = heldSecrets(at: i)
+                var second: [UUID: LinkSecrets] = [:]
+                var unheld = Data()
+                for link in links.links {
+                    guard var secrets = held[link.id], link.matches(secrets) else {
+                        unheld += Data(link.id.uuidString.utf8) + link.requestPublic
+                        continue
+                    }
+                    guard secrets.pq == nil else { continue }
+                    secrets.pq = keys.linkSecond(requestPublic: link.requestPublic, mailboxSendID: link.mailboxSendID)
+                    second[link.id] = secrets
+                }
+                if !second.isEmpty || !unheld.isEmpty {
+                    let which = Data(SHA256.hash(data: second.sorted { $0.key.uuidString < $1.key.uuidString }
+                        .reduce(into: unheld) { $0 += Data($1.key.uuidString.utf8) + $1.value.requestKey }))
+                    if !secondSecretsFailed.contains(which) {
+                        if publishLinks(at: i, adding: second, { _ in }) { writePreviews(at: i) } else { secondSecretsFailed.insert(which) }
+                        continue
+                    }
                 }
             }
             // A new epoch: the links go into its mailbox too, signed afresh (by the owner's phone, or whoever signed last).
@@ -370,8 +438,13 @@ extension AppModel {
         let lane = "joins|\(group.uuidString)"
         guard !joinPolling.contains(lane), let client = client(nil, lane: lane) else { return }
         joinPolling.insert(lane)
-        let byMailbox = Dictionary(served.map { ($0.1.mailbox, $0) }, uniquingKeysWith: { a, _ in a })
-        let byBox = Dictionary(served.map { (JoinHeldBox.receiveKey($0.1), $0) }, uniquingKeysWith: { a, _ in a })
+        // Each link's own mailbox, and the one requests sealed to both its keys go to (`LinkSecrets.pqMailbox`).
+        let byMailbox = Dictionary(served.flatMap { item in [item.1.mailbox, item.1.pqMailbox].compactMap { $0 }.map { ($0, item) } },
+                                   uniquingKeysWith: { a, _ in a })
+        // Each link's two held boxes (`JoinHeldBox`): the first, and the one for requests sealed to both keys.
+        let byBox = Dictionary(served.flatMap { item in
+            [false, true].compactMap { second in JoinHeldBox.receiveKey(item.1, second: second).map { ($0, (item.0, item.1, second)) } }
+        }, uniquingKeysWith: { a, _ in a })
         Task { [weak self] in
             // Every held box is read from the start each time (what is in it is kept a week), a few answers' worth at most.
             var envelopes: [RelayEnvelope] = []
@@ -400,23 +473,41 @@ extension AppModel {
             var seen: [UUID: Set<Data>] = [:]
             var admitting: [(JoinRequest, UUID, RelayEnvelope)] = []
             var perMailbox: [Data: Int] = [:]
-            var toBox: [(RelayEnvelope, LinkSecrets)] = []
-            // What the held boxes hold, by link: notes of requests another admin decided first, then the requests.
-            var boxed: [UUID: Set<Data>] = [:]
+            var toBox: [(RelayEnvelope, LinkSecrets, Bool)] = []
+            // What each held box holds (by the box's receive key): notes of requests another admin decided first, then
+            // the requests. Each box is taken on its own. A note counts only for requests that are in the box it is in,
+            // and a box only holds the kind of request that goes with it. The first box's keys come from a value the
+            // relay sees (`JoinHeldBox`), so the relay could put notes and copies of its own there: kept apart like
+            // this, those can do nothing to a request sealed to both keys, nor fill the list of requests dealt with.
+            var boxed: [Data: Set<Data>] = [:]
+            var decided: [Data: Set<Data>] = [:]
             for mail in boxMail {
-                guard let (link, secrets) = byBox[mail.receiveKey], let decided = JoinHeldBox.openDecided(mail.blob, secrets),
-                      let i = self.index(of: group) else { continue }
-                for digest in decided { self.markHandled(digest, at: i) }
-                self.data.conversations[i].shared?.held?.removeAll { $0.request.link == link.id && $0.digest.map(decided.contains) == true }
+                guard let (_, secrets, second) = byBox[mail.receiveKey],
+                      let named = JoinHeldBox.openDecided(mail.blob, secrets, second: second) else { continue }
+                decided[mail.receiveKey, default: []].formUnion(named)
             }
             for mail in boxMail {
                 // Each request is sealed again for the held box (`JoinHeldBox.sealRequest`); it is judged, and known, by
-                // the request inside, the same bytes as came to the link's mailbox.
-                guard let (link, secrets) = byBox[mail.receiveKey], let request = JoinHeldBox.openRequest(mail.blob, secrets) else { continue }
+                // the request inside, the same bytes as came to the link's mailbox. One sealed to both keys counts only
+                // in the second box, one sealed the old way only in the first.
+                guard let (link, secrets, second) = byBox[mail.receiveKey],
+                      let request = JoinHeldBox.openRequest(mail.blob, secrets, second: second),
+                      (request.first == EnvelopeCore.versionPQ) == second else { continue }
                 let digest = Data(SHA256.hash(data: request).prefix(16))
-                boxed[link.id, default: []].insert(digest)
+                boxed[mail.receiveKey, default: []].insert(digest)
+                if decided[mail.receiveKey]?.contains(digest) == true {
+                    // Decided by another admin. Remembered as dealt with: in full if this phone had read it (and so
+                    // checked it), otherwise as one of those that go first when the list is full, since nothing here
+                    // has checked that it is a request at all.
+                    if let i = self.index(of: group) {
+                        let known = self.data.conversations[i].shared?.held?.contains { $0.request.link == link.id && $0.digest == digest } == true
+                        self.markHandled(digest, at: i, turnedAway: !known)
+                        self.data.conversations[i].shared?.held?.removeAll { $0.request.link == link.id && $0.digest == digest }
+                    }
+                    continue
+                }
                 let envelope = RelayEnvelope(receiveKey: mail.receiveKey, id: mail.seq, blob: request, deposited: mail.deposited)
-                switch self.readRequest(envelope, link: link, secrets: secrets, group: group, boxed: true) {
+                switch self.readRequest(envelope, link: link, secrets: secrets, group: group, boxed: true, second: second) {
                 case .done, .wait: break
                 case let .held(id): seen[link.id, default: []].insert(id)
                 case let .admit(request): admitting.append((request, link.id, envelope))
@@ -425,16 +516,24 @@ extension AppModel {
             for envelope in envelopes {
                 guard let (link, secrets) = byMailbox[envelope.receiveKey] else { continue }
                 perMailbox[envelope.receiveKey, default: 0] += 1
-                // Already moved to the held box (and not yet let go of here): only taken off.
-                if boxed[link.id]?.contains(Data(SHA256.hash(data: envelope.blob).prefix(16))) == true {
+                // Already moved to the held box that goes with this mailbox (and not yet let go of here): only taken off.
+                let itsBox = JoinHeldBox.receiveKey(secrets, second: secrets.pqMailbox == envelope.receiveKey)
+                if itsBox.flatMap({ boxed[$0] })?.contains(Data(SHA256.hash(data: envelope.blob).prefix(16))) == true {
                     done.append(envelope)
                     continue
                 }
-                switch self.readRequest(envelope, link: link, secrets: secrets, group: group) {
+                // Which of the link's two mailboxes it came through. Each takes one kind of request: one sealed the old
+                // way in the mailbox for requests sealed to both keys (or the other way round) is only taken off.
+                let second = secrets.pqMailbox == envelope.receiveKey
+                guard (envelope.blob.first == EnvelopeCore.versionPQ) == second else {
+                    done.append(envelope)
+                    continue
+                }
+                switch self.readRequest(envelope, link: link, secrets: secrets, group: group, second: second) {
                 case .done: done.append(envelope)
                 case let .held(id):
                     seen[link.id, default: []].insert(id)
-                    toBox.append((envelope, secrets))
+                    toBox.append((envelope, secrets, second))
                 case .wait: break
                 case let .admit(request): admitting.append((request, link.id, envelope))
                 }
@@ -445,16 +544,17 @@ extension AppModel {
                 done += admitting.map(\.2)
             }
             // A link's mailbox that gave a full answer may hold more than it showed: the requests waiting for a yes move to
-            // its held box (sealed again, so the relay can't match the two), and come off the mailbox once they're there, so
-            // the next look shows the ones after them. (Apps from before build 25 read only the link's mailbox, so an admin
-            // on one sees only the requests that never had to move.)
+            // the held box that goes with it (sealed again; see `JoinHeldBox` for what that keeps from the relay), and come
+            // off the mailbox once they're there, so the next look shows the ones after them. (Apps from before build 25
+            // read only the link's mailbox, so an admin on one sees only the requests that never had to move.)
             let full = Set(perMailbox.filter { $0.value >= RelayClient.itemsPerMailbox }.map(\.key))
-            for (envelope, secrets) in toBox where full.contains(envelope.receiveKey) {
-                guard let copy = JoinHeldBox.sealRequest(envelope.blob, secrets) else { continue }
+            for (envelope, secrets, second) in toBox where full.contains(envelope.receiveKey) {
+                guard let copy = JoinHeldBox.sealRequest(envelope.blob, secrets, second: second),
+                      let box = JoinHeldBox.sendID(secrets, second: second) else { continue }
                 do {
-                    try await client.depositGroup(copy, to: JoinHeldBox.sendID(secrets), days: JoinHeldBox.days, wake: false,
-                                                  prove: !self.joinBoxesStarted.contains(JoinHeldBox.sendID(secrets)))
-                    self.joinBoxesStarted.insert(JoinHeldBox.sendID(secrets))
+                    try await client.depositGroup(copy, to: box, days: JoinHeldBox.days, wake: false,
+                                                  prove: !self.joinBoxesStarted.contains(box))
+                    self.joinBoxesStarted.insert(box)
                     done.append(envelope)
                     if let i = self.index(of: group), let n = self.data.conversations[i].shared?.held?.firstIndex(where: {
                         $0.digest == Data(SHA256.hash(data: envelope.blob).prefix(16)) }) {
@@ -469,7 +569,8 @@ extension AppModel {
             // phone holds requests too once it has let in its hourly share. Only for a mailbox the relay returned in full,
             // and only once the held boxes were read to the end.
             if let i = self.index(of: group), boxesRead {
-                for (link, secrets) in served where (perMailbox[secrets.mailbox] ?? 0) < RelayClient.itemsPerMailbox {
+                for (link, secrets) in served where (perMailbox[secrets.mailbox] ?? 0) < RelayClient.itemsPerMailbox
+                    && (secrets.pqMailbox.flatMap { perMailbox[$0] } ?? 0) < RelayClient.itemsPerMailbox {
                     self.data.conversations[i].shared?.held?.removeAll { $0.request.link == link.id && !(seen[link.id] ?? []).contains($0.id) }
                 }
             }
@@ -505,7 +606,8 @@ extension AppModel {
     /// A request through one of the group's links. Through an open link the phone of the admin who made it lets them in at
     /// once (another admin's after a couple of minutes); through one that needs approval it's kept for a yes; a banned key,
     /// or a link that's used up or past its date, gets "no"; anything not genuine is dropped.
-    private func readRequest(_ envelope: RelayEnvelope, link: JoinLink, secrets: LinkSecrets, group: UUID, boxed: Bool = false) -> RequestOutcome {
+    private func readRequest(_ envelope: RelayEnvelope, link: JoinLink, secrets: LinkSecrets, group: UUID, boxed: Bool = false,
+                             second: Bool = false) -> RequestOutcome {
         guard let i = index(of: group), let keys = amGroupAdmin(at: i), let shared = data.conversations[i].shared,
               let current = shared.links?.link(link.id), current.mailboxSendID == link.mailboxSendID else { return .done }
         let gid = data.conversations[i].wireID
@@ -526,8 +628,7 @@ extension AppModel {
             // from an asker's phone that was offline, still reaches the admins. One a day old or more is never let in on
             // its own (`HeldJoin.freshFor`). One dated more than a few minutes ahead (clocks differ a little) is dropped: dated
             // later, it would stay "fresh" for longer than the requests dealt with are remembered.
-            guard let requestKey = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secrets.requestKey),
-                  let opened = JoinSeal.open(envelope.blob, with: requestKey), case let .request(found) = opened.mail,
+            guard let opened = JoinSeal.open(envelope.blob, with: secrets), case let .request(found) = opened.mail,
                   found.group == gid, found.link == link.id, found.wellFormed,
                   opened.signer == found.card.signingKey, opened.agreement == found.card.agreementKey,
                   found.card.verified(group: gid), opened.at.timeIntervalSince(max(Date(), RelayClock.now)) < HeldJoin.clockSkew,
@@ -561,10 +662,12 @@ extension AppModel {
         if current.approval || recent.count >= Self.admitsPerHour || late {
             var held = shared.held ?? []
             let id = HeldJoin(request: request, envelope: envelope.id, seen: Date()).id
+            // `second`: which of the link's two mailboxes it came through (to take it off the right one, or name it in the
+            // right held box, once someone decides).
             if let n = held.firstIndex(where: { $0.id == id }) {
                 if held[n].digest == digest {
                     // The same request, moved to the held box since.
-                    if boxed, held[n].boxed != true { held[n].boxed = true; held[n].envelope = envelope.id }
+                    if boxed, held[n].boxed != true { held[n].boxed = true; held[n].envelope = envelope.id; held[n].second = second ? true : nil }
                 } else if held[n].digest == nil || !boxed || held[n].boxed == true {
                     // Another request from the same person through this link (or one held before build 25): this one is
                     // the one decided on, unless it is in the held box and the other in the link's own mailbox.
@@ -572,10 +675,11 @@ extension AppModel {
                     held[n].digest = digest
                     held[n].sent = sealedAt
                     held[n].boxed = boxed ? true : nil
+                    held[n].second = second ? true : nil
                 }
             } else {
                 held.append(HeldJoin(request: request, envelope: envelope.id, seen: Date(), digest: digest, sent: sealedAt,
-                                     boxed: boxed ? true : nil))
+                                     boxed: boxed ? true : nil, second: second ? true : nil))
                 noteJoinRequest(at: i)
             }
             // At most so many per link: the oldest go first.
@@ -700,19 +804,26 @@ extension AppModel {
         let secrets = heldSecrets(at: i)
         guard let client = client(nil, lane: "joins|\(id.uuidString)") else { return }
         var acks: [RelayEnvelope] = []
-        var notes: [(Data, LinkSecrets)] = []
+        var notes: [(Data, Data)] = []
         for (link, group) in Dictionary(grouping: decided, by: \.request.link) {
             guard let secrets = secrets[link] else { continue }
-            acks += group.filter { $0.boxed != true }.map { RelayEnvelope(receiveKey: secrets.mailbox, id: $0.envelope, blob: Data(), deposited: nil) }
-            let boxed = group.filter { $0.boxed == true }.compactMap(\.digest)
-            for chunk in stride(from: 0, to: boxed.count, by: JoinHeldBox.maxPerNote).map({ Array(boxed[$0..<min($0 + JoinHeldBox.maxPerNote, boxed.count)]) }) {
-                if let note = JoinHeldBox.decided(chunk, secrets) { notes.append((note, secrets)) }
+            acks += group.filter { $0.boxed != true }.map {
+                RelayEnvelope(receiveKey: $0.second == true ? secrets.pqMailbox ?? secrets.mailbox : secrets.mailbox, id: $0.envelope,
+                              blob: Data(), deposited: nil)
+            }
+            // Each note goes to the held box its requests wait in.
+            for second in [false, true] {
+                let boxed = group.filter { $0.boxed == true && ($0.second == true) == second }.compactMap(\.digest)
+                guard let box = JoinHeldBox.sendID(secrets, second: second) else { continue }
+                for chunk in stride(from: 0, to: boxed.count, by: JoinHeldBox.maxPerNote).map({ Array(boxed[$0..<min($0 + JoinHeldBox.maxPerNote, boxed.count)]) }) {
+                    if let note = JoinHeldBox.decided(chunk, secrets, second: second) { notes.append((note, box)) }
+                }
             }
         }
         Task {
             if !acks.isEmpty { try? await client.ack(acks) }
-            for (note, secrets) in notes {
-                _ = try? await client.depositGroup(note, to: JoinHeldBox.sendID(secrets), days: JoinHeldBox.days, wake: false)
+            for (note, box) in notes {
+                _ = try? await client.depositGroup(note, to: box, days: JoinHeldBox.days, wake: false)
             }
         }
     }
@@ -775,6 +886,17 @@ extension AppModel {
         let (key, sig, ts) = SpareSlot.proof("pulshade.backup.get.v1", slot)
         guard let blob = try? await client.backup(key: key, sig: sig, ts: ts, limit: JoinSlot.maxBlob), let preview = JoinSlot.open(blob, with: slot),
               preview.verified(by: code) else { return nil }
+        // A link this device has seen with its ML-KEM key keeps it here: a preview without it (the owner's last one from
+        // before build 28, put back by the relay or by someone holding the link, which is still taken from a link seen
+        // for the first time until `GroupPreview.classicalUntil`) isn't taken for this link again.
+        let tag = JoinSlot.tag(code.secret)
+        if preview.hybrid == nil {
+            guard !data.hybridLinks.contains(tag) else { return nil }
+        } else if data.hybridLinks.last != tag {
+            // Seen again counts as seen lately, so a link still in use isn't the one that goes when the list is full.
+            data.hybridLinks = Array((data.hybridLinks.filter { $0 != tag } + [tag]).suffix(AppData.maxHybridLinks))
+            save()
+        }
         return preview
     }
 
@@ -799,10 +921,19 @@ extension AppModel {
         let words = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let request = JoinRequest(group: preview.group, link: preview.link, card: card, reply: Mailbox.sendID(for: reply),
                                   note: words.isEmpty ? nil : String(words.prefix(200)), at: RelayClock.now)
-        guard let blob = JoinSeal.seal(.request(request), from: keys, to: preview.requestKey) else { return }
+        // Sealed to both of the link's request keys, and sent to the mailbox for such requests. Only a preview from an
+        // owner whose app is from before build 28 has no ML-KEM key (and is taken at all only until
+        // `GroupPreview.classicalUntil`): a request through it is sealed the way that app's admins can read.
+        let sealed: Data?, mailbox: Data
+        if let hybrid = preview.hybrid {
+            (sealed, mailbox) = (JoinSeal.seal(.request(request), from: keys, to: preview.requestKey, kem: hybrid.kem), hybrid.mailbox)
+        } else {
+            (sealed, mailbox) = (JoinSeal.sealClassical(.request(request), from: keys, to: preview.requestKey), preview.mailbox)
+        }
+        guard let blob = sealed else { return }
         data.joinAsks.removeAll { $0.group == preview.group && $0.persona == persona }
         let ask = JoinAsk(group: preview.group, persona: persona, title: preview.title, avatar: preview.avatar, approval: preview.approval,
-                          reply: reply, request: blob, mailbox: preview.mailbox, owner: preview.owner, staff: Array(preview.staff))
+                          reply: reply, request: blob, mailbox: mailbox, owner: preview.owner, staff: Array(preview.staff))
         data.joinAsks.append(ask)
         save()
         sendAsk(ask.id)
