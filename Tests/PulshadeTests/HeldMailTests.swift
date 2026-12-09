@@ -30,7 +30,7 @@ import Foundation
         #expect(held.contains { $0.blob.first == 20 })
 
         let notes = model.data.conversations.flatMap(\.messages).filter {
-            $0.isSystem && $0.text == "Some messages from Them's new device were discarded to free space."
+            $0.isSystem && $0.text == "Some messages from Them's new phone were dropped to free space."
         }
         #expect(notes.count == 1, "one note, not one per envelope")
     }

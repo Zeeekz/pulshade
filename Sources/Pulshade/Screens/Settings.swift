@@ -1206,7 +1206,7 @@ private struct MessagePrivacySettings: View {
                 SecurityToggle(title: "Let people forward my messages", key: \.allowForwarding)
             }
             SettingsGroup("New devices", footer: "When a friend's account turns up on a new phone (a new iPhone, a reinstall, or logging back in after Detach).\n\nOff (the default): you see a note in your chat with them, and messages carry on to the new phone at once.\n\nOn: the new phone gets nothing you send, and nothing it sends is shown, until you tap Allow in your chat with them. If someone stole your friend's recovery code and logged in as them, this gives you the chance to check with your friend first.") {
-                SecurityToggle(title: "Approve friends' new devices", key: \.holdNewDevices)
+                SecurityToggle(title: "Approve friends' new phones", key: \.holdNewDevices)
             }
             LearnMore(title: "Link previews",
                       text: "Fetched when you paste or type a link, before you send it. The site sees your IP address, so previews are never made with Tor on.")

@@ -450,7 +450,7 @@ struct ConversationView: View {
             // A device their account added while "ask before new devices" is on: your messages wait for it until you say.
             HStack(spacing: 10) {
                 Image(systemName: "iphone.gen3").foregroundStyle(Color.orange)
-                Text("\(model.displayName(fp))'s account added a new device. Nothing goes to it or is shown from it until you allow it. Not sure? Ask them another way first.")
+                Text("\(model.displayName(fp)) set up PULSHADE again, on a new phone or after reinstalling. Nothing goes to it or is shown from it until you allow it. Not sure? Ask them another way first.")
                     .font(.system(size: 13))
                     .foregroundStyle(Ink.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -464,7 +464,7 @@ struct ConversationView: View {
             .background(Ink.raised)
             .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
             .transition(.move(edge: .top).combined(with: .opacity))
-            .confirmationDialog("Let \(model.displayName(fp))'s new device have your messages?", isPresented: $confirmingAllow, titleVisibility: .visible) {
+            .confirmationDialog("Let \(model.displayName(fp))'s new phone have your messages?", isPresented: $confirmingAllow, titleVisibility: .visible) {
                 Button("Allow") { withAnimation(.snappy) { model.allowHeldDevices(of: fp, persona: c.persona) } }
                 Button("Not yet", role: .cancel) {}
             } message: {

@@ -160,6 +160,15 @@ struct AnonymityReport: View {
 
     private struct Check { var ok: Bool; var title: String; var detail: String }
 
+    /// Whether outside checkers have lately confirmed that everyone is shown the same usernames. Nothing while none are set.
+    private var nameChecks: [Check] {
+        guard let standing = model.nameWitnessStanding() else { return [] }
+        let ago = standing.since.formatted(.relative(presentation: .named))
+        return [Check(ok: !standing.overdue, title: "Usernames double-checked",
+                      detail: standing.signed ? "Outside checkers last confirmed everyone is shown the same usernames \(ago)."
+                          : "Outside checkers haven't confirmed the usernames yet. First asked \(ago).")]
+    }
+
     private var checks: [Check] {
         let security = model.data.security
         return [
@@ -183,6 +192,7 @@ struct AnonymityReport: View {
                   detail: security.notificationContent == .hidden || !security.notifications
                       ? "Notifications only say \"New message\"."
                       : "Names or text appear in notifications, which the system stores outside PULSHADE's encryption."),
+        ] + nameChecks + [
             Check(ok: security.blockCapture, title: "Screen protection",
                   detail: security.blockCapture ? "Screenshots and recordings of PULSHADE come out blank or covered."
                       : "PULSHADE can be captured in screenshots and recordings."),

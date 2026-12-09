@@ -345,7 +345,7 @@ extension AppModel {
         data.conversations[i].shared?.heldMail = held.filter { !gone($0) }
         if expired.contains(where: { $0.chain == true }) {
             withAnimation(.snappy) {
-                data.conversations[i].messages.append(Message(sender: "system", text: "Some posts couldn't be opened: the phone that sent them never handed over their keys",
+                data.conversations[i].messages.append(Message(sender: "system", text: "Some posts couldn't be shown. Ask whoever sent them to send them again.",
                                                               date: Date()))
             }
         }

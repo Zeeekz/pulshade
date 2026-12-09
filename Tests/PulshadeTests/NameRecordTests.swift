@@ -298,13 +298,15 @@ import Foundation
         await model.adoptHead(worked[8].head, heads: source(worked))
         model.noteWitnessed(signed, now: then)
         #expect(model.data.nameWitnessed?.seq == 9 && model.data.nameTrouble == nil)
-        // Nothing from the relay, or nothing signed: no alarm at first, one after days of it.
+        // Nothing from the relay, or nothing signed: never an alarm, and after days of it the report page says so.
         model.noteWitnessed(nil, now: then)
         model.noteWitnessed(NameWitnessed(size: 9, root: Self.top, cosignatures: ["\u{2014} witness.example/one AAAA"], path: path(9)), now: then)
         #expect(model.data.nameTrouble == nil)
         // The same signature days later is as good as none.
+        #expect(model.nameWitnessStanding(now: then.addingTimeInterval(86_400))?.overdue == false)
         model.noteWitnessed(signed, now: then.addingTimeInterval(5 * 86_400))
-        #expect(model.data.nameTrouble?.kind == .unwitnessed)
+        #expect(model.data.nameTrouble == nil)
+        #expect(model.nameWitnessStanding(now: then.addingTimeInterval(5 * 86_400))?.overdue == true)
         model.dismissNameTrouble()
         #expect(model.data.nameWitnessed == nil && model.data.nameWitnessAsked == nil && model.data.nameChain != nil)
         model.data.nameChain = nil
@@ -324,7 +326,8 @@ import Foundation
         await model.adoptHead(worked[8].head, heads: source(worked))
         model.data.nameWitnessAsked = SeenHead(seq: 12, hash: Data(repeating: 1, count: 32), at: then.addingTimeInterval(-5 * 86_400))
         model.noteWitnessed(signed, now: then)
-        #expect(model.data.nameWitnessed == nil && model.data.nameTrouble?.kind == .unwitnessed)
+        #expect(model.data.nameWitnessed == nil && model.data.nameTrouble == nil)
+        #expect(model.nameWitnessStanding(now: then)?.overdue == true)
     }
 
     /// A lookup's answer passes only when its proof holds, its head follows, and the record says that key has the
@@ -427,7 +430,8 @@ import Foundation
         model.crossCheckHead(twin, from: behind.fingerprint, persona: nil)
         #expect(model.data.nameTrouble?.kind == .differs && model.data.nameTrouble?.with == "Behind")
 
-        // A friend has been ahead for days while this device kept asking for the newest head and was given the same one.
+        // A friend has been ahead for days while this device kept asking for the newest head and was given the same one:
+        // kept to compare, with no warning, and let go of after a month.
         model.data.nameTrouble = nil
         var beyond = seen(real[7])
         beyond.seq = 12
@@ -439,10 +443,12 @@ import Foundation
         let newest = try #require(model.data.nameChain?.indices.last)
         model.data.nameChain?[newest].at = Date().addingTimeInterval(-4 * 86_400)
         model.settleWaitingHeads()
-        #expect(model.data.nameTrouble == nil, "this device hasn't asked since, so it may simply be behind")
         await model.adoptHead(real[7].head, heads: source(real))
         model.settleWaitingHeads()
-        #expect(model.data.nameTrouble?.kind == .differs && model.data.nameTrouble?.with == "Stuck")
+        #expect(model.data.nameTrouble == nil && model.data.nameWaiting?.count == 1, "still waiting to compare, nothing shown")
+        model.data.nameWaiting?[who]?.since = Date().addingTimeInterval(-31 * 86_400)
+        model.settleWaitingHeads()
+        #expect(model.data.nameTrouble == nil && model.data.nameWaiting == nil)
         #expect(AppModel.backupContents(of: model.data).nameChain == nil)
     }
 

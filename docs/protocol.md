@@ -455,8 +455,8 @@ phone in use; at worst two devices both keep the account.
 
 **Pinned device keys.** Contacts pin each device's keys (a hash of both public keys) the first time a handshake proves
 them. A device whose keys later differ from the pinned ones, under the same id
-or a new one, is a **new device**: the chat says "<name>'s account added a new device", and with "Ask before a friend's
-new device gets my messages" on, nothing is sent to it and nothing it sends is read until you allow it. So someone who has a copy of a friend's account keys (their recovery
+or a new one, is a **new device**: the chat says "<name> set up PULSHADE again, on a new phone or after reinstalling", and with
+"Approve friends' new phones" on, nothing is sent to it and nothing it sends is read until you allow it. So someone who has a copy of a friend's account keys (their recovery
 code) still can't stand in for one of that friend's devices unannounced. Restoring an account from its recovery code
 makes new device keys, so friends see the restored device as new. A data file copied to another device can't open its
 device keys there and makes new ones too. Handshakes without device keys (builds before 17) are not taken.

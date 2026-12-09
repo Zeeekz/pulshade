@@ -853,7 +853,7 @@ struct FoundProfileView: View {
                     withAnimation(.snappy) { moreHandles = confirmed }
                 }
             if model.nameUnbacked(profile) {
-                Label("PULSHADE couldn't confirm who owns @\(profile.handle) just now. If it matters, compare safety numbers with them before you trust it.",
+                Label("The server's answer about who owns @\(profile.handle) didn't add up. Compare safety numbers with them before you trust it.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.orange)

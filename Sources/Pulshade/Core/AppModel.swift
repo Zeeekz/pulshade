@@ -5843,7 +5843,9 @@ final class AppModel {
         let proof: NameProof?
         do { (found, proof) = try await client.lookupProved(handle) } catch { throw DirectoryError.unreachable }
         let backed = await nameBacked(handle, key: found.flatMap { Data(base64Encoded: $0.key) }, proof: proof, heads: recordHeads)
-        if backed.ok == true { unbackedNames.remove(handle) } else { unbackedNames.insert(handle) }
+        // Only an answer the record contradicts is pointed out. One that couldn't be checked this time (no signal, a
+        // relay that was restarting) changes nothing here and is checked again at the next lookup.
+        if backed.ok == true { unbackedNames.remove(handle) } else if backed.ok == false { unbackedNames.insert(handle) }
         guard let entry = found else { return nil }
         if let profile = verified(entry, handle: handle), own != nil { noteSeen(profile) }
         guard let profile = verified(entry, handle: handle) else {
@@ -6055,8 +6057,10 @@ final class AppModel {
         case let (.owned(owner, version, since), key?) where owner == NameRecord.owner(key, of: handle):
             // A name that has had an owner before and changed hands in the last few days is pointed out to whoever looks it up.
             let changed = Date(timeIntervalSince1970: TimeInterval(since))
-            // The count alone doesn't say it: a name taken out of the record and put back starts at one again.
-            if Date().timeIntervalSince(changed) < NameRecord.recent { recentNames[handle] = changed } else { recentNames[handle] = nil }
+            // Only a name the record shows a past owner for (a count above one). A name claimed for the first time
+            // says nothing, or every new person would carry a caution for their first week. The count starts at one
+            // again for a name taken out of the record and put back, so a change after that long a gap isn't told.
+            if version > 1, Date().timeIntervalSince(changed) < NameRecord.recent { recentNames[handle] = changed } else { recentNames[handle] = nil }
             return (true, version)
         case (.unknown, nil), (.nobody, nil): return (true, nil)
         // Let go of, and the record not saying so yet: it puts each name off by its own random time, up to two days,
@@ -6080,7 +6084,7 @@ final class AppModel {
     /// When this name got the owner it has, if that was in the last few days (as of the last lookup).
     func nameChangedHands(_ profile: DirectoryProfile) -> Date? { recentNames[profile.handle] }
 
-    /// Whether this name's answer went unproved by the relay's record (since Pulshade was opened).
+    /// Whether the relay's record contradicted this name's answer (since Pulshade was opened).
     func nameUnbacked(_ profile: DirectoryProfile) -> Bool { unbackedNames.contains(profile.handle) }
 
     func noteNameTrouble(_ kind: NameTrouble.Kind, with name: String? = nil, mine: SeenHead? = nil, theirs: SeenHead? = nil) {
@@ -6175,9 +6179,6 @@ final class AppModel {
         // The witnesses' clock runs whether or not the relay answers: silence is what it is there to notice.
         if NameRecord.witnesses != nil || NameRecord.witnessesUnreadable, let last = data.nameChain?.last {
             if data.nameWitnessAsked == nil { data.nameWitnessAsked = SeenHead(seq: last.seq, hash: last.hash, at: now); save() }
-            if let since = data.nameWitnessed?.at ?? data.nameWitnessAsked?.at, now.timeIntervalSince(since) > Self.witnessWaitLimit {
-                noteNameTrouble(.unwitnessed)
-            }
         }
         let personas: [UUID?] = [nil] + data.personas.filter { !$0.isBurner }.map(\.id)
         var due: [UUID?] = []
@@ -6241,10 +6242,17 @@ final class AppModel {
         }
         // Nothing that counts this time. The head the witnesses are waited on stays the one first asked about.
         if data.nameWitnessAsked == nil { data.nameWitnessAsked = SeenHead(seq: last.seq, hash: last.hash, at: now) }
-        if let since = data.nameWitnessed?.at ?? data.nameWitnessAsked?.at, now.timeIntervalSince(since) > Self.witnessWaitLimit {
-            noteNameTrouble(.unwitnessed)
-        }
         save()
+    }
+
+    /// How the witnesses stand, for the anonymity report: nil when none are set (nothing to show). `since` is when they
+    /// last signed what this device was shown, or when it first asked; `overdue` once that is longer ago than
+    /// `witnessWaitLimit`. Silence is nearly always an outage on their side, so it is a line on that page and never a
+    /// warning: witnesses that sign something else are what `noteWitnessed` warns of.
+    func nameWitnessStanding(now: Date = Date()) -> (since: Date, signed: Bool, overdue: Bool)? {
+        guard NameRecord.witnesses != nil || NameRecord.witnessesUnreadable,
+              let since = data.nameWitnessed?.at ?? data.nameWitnessAsked?.at else { return nil }
+        return (since, data.nameWitnessed != nil, now.timeIntervalSince(since) > Self.witnessWaitLimit)
     }
 
     /// The head to send this friend along with a receipt, if this identity has a fresh one they haven't been told.
@@ -6285,12 +6293,12 @@ final class AppModel {
         }
     }
 
-    /// How long a friend's head may stay ahead of this device's, while this device keeps asking the relay for its
-    /// newest, before that itself is taken as the relay holding this device back.
-    static let headWaitLimit: TimeInterval = 3 * 86_400
+    /// How long a friend's head that is ahead of this device's is kept to compare once this device catches up. Past
+    /// it the wait is let go of without a word: a relay that was down, or a phone that was hardly online, looks the
+    /// same as one being held back, and only a head that really differs is worth a warning.
+    static let headWaitLimit: TimeInterval = 30 * 86_400
 
-    /// Compares the friends' heads this device's record has now reached, and gives up waiting on any the relay has
-    /// kept this device behind for days.
+    /// Compares the friends' heads this device's record has now reached, and lets go of any waited on too long.
     func settleWaitingHeads(against run: [SeenHead]? = nil) {
         guard let waiting = data.nameWaiting, !waiting.isEmpty, let chain = run ?? data.nameChain, let first = chain.first, let last = chain.last else { return }
         var left = waiting
@@ -6301,11 +6309,8 @@ final class AppModel {
                 if let mine = chain.first(where: { $0.seq == wait.head.seq }), mine.hash != wait.head.hash, wait.head.signed, let name {
                     noteNameTrouble(.differs, with: name, mine: mine, theirs: wait.head)
                 }
-            } else if let checked = last.at, Date().timeIntervalSince(wait.since) > Self.headWaitLimit,
-                      checked.timeIntervalSince(wait.since) > Self.headWaitLimit - 86_400 {
-                // This device has asked for the newest head since, more than once, and is still short of theirs.
+            } else if Date().timeIntervalSince(wait.since) > Self.headWaitLimit {
                 left[who] = nil
-                if let name { noteNameTrouble(.differs, with: name) }
             }
         }
         guard left != waiting else { return }
@@ -8664,8 +8669,8 @@ final class AppModel {
             if let c = index(of: convo.id) {
                 data.conversations[c].messages.append(Message(
                     sender: "system",
-                    text: "Two of \(contact.displayName)'s devices removed each other, so neither gets your messages now. "
-                        + "Check their safety code with them; a new device of theirs waits until you allow it.",
+                    text: "Two phones both claimed to be \(contact.displayName), so neither gets your messages now. "
+                        + "Check with them another way; their next phone waits until you allow it.",
                     date: Date()))
             }
         }
@@ -8677,7 +8682,7 @@ final class AppModel {
         guard !contact.hidden, !contact.awaitingAcceptance else { return }
         let convo = startConversation(kind: .direct, title: "", members: [contact.fingerprint], persona: .some(contact.persona))
         guard let c = index(of: convo.id) else { return }
-        data.conversations[c].messages.append(Message(sender: "system", text: "\(contact.displayName) removed a device from their account. "
+        data.conversations[c].messages.append(Message(sender: "system", text: "\(contact.displayName) signed an old phone out of their account. "
                                                       + "It no longer gets your messages.", date: Date()))
     }
 
@@ -8689,8 +8694,8 @@ final class AppModel {
         guard !contact.hidden, !contact.awaitingAcceptance else { return }
         let convo = startConversation(kind: .direct, title: "", members: [contact.fingerprint], persona: .some(contact.persona))
         guard let c = index(of: convo.id) else { return }
-        data.conversations[c].messages.append(Message(sender: "system", text: "\(contact.displayName)'s account added a new device"
-                                                      + (held ? ". Your messages wait until you allow it." : ""), date: Date()))
+        data.conversations[c].messages.append(Message(sender: "system", text: "\(contact.displayName) set up PULSHADE again, on a new phone or after reinstalling. "
+                                                      + (held ? "Your messages wait until you allow it." : "If that seems odd, check with them."), date: Date()))
     }
 
     /// The most kept waiting for a friend's device you haven't allowed, and the most kept from it.
@@ -8752,7 +8757,7 @@ final class AppModel {
         withAnimation(.snappy) {
             data.conversations[j].messages.append(Message(
                 sender: "system",
-                text: "Some messages from \(c.displayName)'s new device were discarded to free space.",
+                text: "Some messages from \(c.displayName)'s new phone were dropped to free space.",
                 date: Date()))
         }
     }
