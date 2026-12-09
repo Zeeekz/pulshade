@@ -28,7 +28,7 @@ with a key that is kept in its memory, not on its disk (a new server's key is on
 | **Messages** (text, receipts, calls' set-up) | The server's disk, sealed in segments that each have a key of their own (the server keeps no second copy of messages in its memory; typing and presence signals are the only things it holds in memory alone) | Until the other person's phone collects it, or 30 days (if the server runs short of room, messages that have waited more than a week go first). When it is collected, the key of any segment with nothing else waiting in it is forgotten and its file is overwritten and deleted at once; a segment that still holds someone else's waiting mail is rewritten without the collected mail once at least half of it is collected mail. Messages in a group are different: they stay, sealed, for up to 7 days whoever has read them | No. Sealed on your phone with keys only you and they have. |
 | **Files and chat videos you send** (files up to 100 MB; videos a few MB) | The server's disk, in pieces | Erased when you delete the message, or after 30 days at most (7 days in groups); in a one-to-one chat also the moment the other person's phone has downloaded it | No. Sealed on your phone with a key that travels only inside the encrypted message, and sealed a second time by the server with a key of its own. Its name and type are inside the encrypted message, so we don't even know those. |
 | **Video stories** (a few MB) | The server's disk, one copy for everyone | Until the story's timer runs out (then overwritten and erased), or sooner if you delete the story | No. The same two layers of encryption. |
-| **Sealed backup** (profile, contacts, groups and settings; never chats themselves or the keys for any chat, so mail sent while you were logged out can't be opened afterwards) | The server's disk | Until you switch it off, Burn, or 180 days without an update | No. Sealed with a key only your recovery code makes. |
+| **Backup** (profile, contacts, groups and settings; never chats themselves or the keys for any chat, so mail sent while you were logged out can't be opened afterwards) | The server's disk | Until you switch it off, Burn, or 180 days without an update | No. Sealed with a key only your recovery code makes. |
 | **Spare keys** (up to three per friend, so a friend who logs back in or whose keys need mending can write to you straight away) | The server's disk, in the sealed-backup store | One-time ones erased by your friend when they use one, all of them by you when you remove that friend; otherwise replaced every 5 to 10 days, and 180 days without an update at most | No. Only you and that friend can work out where it is or open it, and it holds no message. |
 | **Group link previews** (one per join link an admin makes) | The server's disk, in the sealed-backup store | Rewritten while the link is in use; erased when the link is reset or deleted; 180 days without an update at most | No. Only people who have the link can find or open it. It holds the group's name, picture, description and size, which anyone with the link can see. |
 | **Public @handle and profile** (only if you choose one) | The server's disk | Until you let it go. The server also keeps a public record of every change to a handle (claimed, moved to another key, let go), as hashes and not as the name or key, and that record is kept for good | Yes, it is public by your choice. |
@@ -80,7 +80,7 @@ banner and the key it belongs to are stored on our server so anyone can look it 
 A handle you let go of is held for a while so nobody else can take it straight away; a burned account's handles are
 retired and no longer tied to anyone.
 
-**Sealed backup (on by default, switch in Settings).** So that Detaching a device can be instant, the app keeps an
+**Backup (on by default, switch in Settings).** So that Detaching a device can be instant, the app keeps an
 encrypted copy of your profile, contacts, groups, personas and settings on the server, saved again a few minutes
 after they change, so your recovery code can restore it. We can't open it, and it isn't tied to your account on the
 server. It is deleted when you switch the backup off or Burn, and 180 days after it was last saved if the app never
@@ -150,7 +150,7 @@ word it for each region.]
 - **Other Pulshade users** see what you send them and what you make public (your handle, picture and banner).
 - **The people who run the server and the network it sits on** can see the same traffic facts as any server: that a
   sealed envelope arrived, when, and how large, plus your IP address if you connect without Tor.
-- **Hosting.** The relay runs on a rented server. The company that rents it can see the machine's network traffic and
+- **Hosting.** The server runs on a rented server. The company that rents it can see the machine's network traffic and
   could take it offline. Its disk holds nothing readable, because the key that opens the server's files is kept in memory, not
   stored there (a new server's key is on its disk until we move it, as the table says). Like anyone who controls a running computer, the host could in principle read its memory, which is why
   everything personal is sealed on your phone first.
@@ -197,7 +197,7 @@ word it for each region.]
 
 - **Lock, Detach and Burn** on the Burn tab control what stays on your device and the server. Burn deletes your account
   everywhere, and it can't be undone. It wipes your phone at once, whether or not you are connected. At the same
-  time it sends the server an order, signed on your phone, to erase your sealed backup, retire your @handles, take back
+  time it sends the server an order, signed on your phone, to erase your encrypted backup, retire your @handles, take back
   any sealed messages you sent that are still waiting for friends to collect, erase your files and empty and close your
   mailboxes. If the server can't be reached, your phone keeps that order, sealed, and tries again a minute later, then
   every hour while Pulshade is open, until the server confirms, and then deletes it; a message tells you when it is done.
@@ -214,7 +214,7 @@ word it for each region.]
   the app: you can see and edit your own profile, turn the backup off, and Burn erases what we hold for you (except the public record of handle changes, and group posts still waiting, which run out within 7 days). For a
   public handle, ask us as above. [Lawyer: confirm controller details and any representative needed
   in the EU or UK.]
-- **How long things are kept**, in one place: messages up to 30 days, sealed on the server's disk; files up to 30 days (7 in groups); the sealed backup
+- **How long things are kept**, in one place: messages up to 30 days, sealed on the server's disk; files up to 30 days (7 in groups); the backup
   until you switch it off or Burn, or 180 days after its last update; handles until you let them go;
   the wake-up token while notifications are on; and request counts for an hour (a day for daily limits). Nothing is kept "just in case".
 
@@ -231,7 +231,7 @@ announcements. The code and documentation show what the app does at any time.
 - **Build 25 (1.0.8):** someone newly added to a group gets its recent messages from the admin who added them, always
   (the switch to turn that off is gone); disappearing messages and ones marked not to be passed on are never included.
   No link preview is made with Tor on or for an onion link. On Fast, confirming delivery while locked is on for
-  everyone again, whatever an older build saved. The sealed backup keeps no group chat sessions or key chains. A request
+  everyone again, whatever an older build saved. The backup keeps no group chat sessions or key chains. A request
   to join a group waits, sealed, for up to a week.
 - **Build 24 (1.0.7):** confirming delivery while locked no longer gives the notification helper any keys: it only hands
   the server back a one-time code from the wake-up, and only on Fast (keys an older build left for it are overwritten).
@@ -256,7 +256,7 @@ announcements. The code and documentation show what the app does at any time.
   sent as files lose their hidden details and their name; the wake-up token's link to your mailboxes, and that it outlives
   a Burn on an iPhone, are said plainly.
 - **Build 22:** a one-time spare key is erased by the server as it is handed out, so it can't be used twice; the server
-  can seal everything it keeps again with a new storage key; the side files kept beside a sealed backup are sealed by
+  can seal everything it keeps again with a new storage key; the side files kept beside a encrypted backup are sealed by
   the server too. Corrected: the server's storage key is kept off its disk once we move it into memory, not from the
   start (a new server's key is on its disk until then).
   The passcode is stretched with Argon2id and checked with the device's Secure Enclave on every try; the
@@ -281,7 +281,7 @@ announcements. The code and documentation show what the app does at any time.
 - **Build 8:** added what Pulshade never asks for (address book), what the camera, microphone and photo permissions
   are used for, disappearing messages, why we handle information, who may see it (hosting, legal requests), and a single
   list of how long everything is kept.
-- **Earlier builds:** files and videos on the server's disk, the sealed backup, and Burn and Detach wiping.
+- **Earlier builds:** files and videos on the server's disk, the backup, and Burn and Detach wiping.
 
 ## Contact
 

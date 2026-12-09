@@ -151,7 +151,7 @@ are encrypted like messages) and delete it. A story you delete or that expires i
 **Do I keep my friends' stories if I Detach and log back in?**
 Yes, for the ones still up, as long as your friend's app is on a recent version. Stories live only on your device, like
 chats: a friend's story reaches you once, as an encrypted message, and Detach wipes it with the rest of the device. The
-sealed backup never holds stories, so nothing is kept on the relay for you. Instead, when you log back in your app asks
+encrypted backup never holds stories, so nothing is kept on the server for you. Instead, when you log back in your app asks
 each friend to send you the stories they still have up, to the people each one is shared with, and they arrive again as
 soon as the new chat keys are ready. A friend on an older version ignores the request, so you see only what they post
 next. Your own stories are cleared by Detach, and ones that have run out are gone for good.
@@ -199,9 +199,9 @@ tells you.
 
 **I lost my phone. What now?**
 Install Pulshade on a new device and use your recovery code. Your profile, handles, contacts, groups, personas and
-settings come back from the sealed backup. Chats don't: they never leave your phone.
+settings come back from the backup. Chats don't: they never leave your phone.
 
-**What is the sealed backup?**
+**What is the backup?**
 A copy of your profile, contacts, groups, personas and settings (never the messages or any chat keys), encrypted
 with a key only your recovery code makes. After you log back in the app opens new chat keys with each contact, so mail
 sent while you were logged out can't be opened. We can't open it or link it to you. It is on by default and erased when you switch it off in Settings, Burn,

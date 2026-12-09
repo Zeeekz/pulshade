@@ -109,9 +109,9 @@ struct AnonymityReport: View {
     }
 
     private var summary: String {
-        if onion { return "Your server is an onion service: everything goes over Tor, and no Tor exit sees your traffic either." }
-        if tor { return "Everything goes over Tor. The server sees a Tor exit's address instead of yours." }
-        if stuck { return "Tor is on, but your server is on your own network, which Tor can't reach. Use the server's onion address, or turn Tor off." }
+        if onion { return "Everything goes over Tor, all the way to the server. Nobody along the way sees both you and the server." }
+        if tor { return "Everything goes over Tor. The server sees Tor's address, not yours." }
+        if stuck { return "Tor is on, but this server is on your own network, which Tor can't reach. Use the server's Tor address, or turn Tor off." }
         if local { return "Your server is on your own network, which Tor can't reach, so the connection is direct." }
         return "Turn on Tor in Settings → Network to hide it."
     }
@@ -119,24 +119,24 @@ struct AnonymityReport: View {
     private var seenFooter: String {
         guard let seen else { return "Asked on a connection of its own, so it isn't tied to your messages." }
         if seen.hasPrefix("fd") && seen.contains(":") {
-            return "Onion connections have no IP address. The server makes one up for each circuit, only to count requests."
+            return "Over Tor the server never gets an IP address. It makes up a number for each connection, only to count requests."
         }
-        if tor { return "This is a Tor exit's address, shared with many other Tor users. Yours isn't sent." }
+        if tor { return "This is Tor's address, shared with many other Tor users. Yours isn't sent." }
         if local { return "This is your device's address on your own network." }
         return "This is your public IP address, or your VPN's if you use one."
     }
 
     private var circuitsFooter: String {
         let ends = onion
-            ? "the last one is a meeting point that sees neither you nor the server, which joins it through Tor relays of "
+            ? "the last one is a meeting point that sees neither you nor the server, which reaches it through Tor relays of "
                 + "its own, not shown here."
             : "the last one only sees where you're going."
-        return "Each persona, inbox and call has its own circuit. The first relay on each (the guard) sees your IP "
+        return "Each persona, inbox and call takes its own route through Tor. The first stop on each sees your IP "
             + "address but not where you're going; " + ends + " Only kept in memory."
     }
 
     private func path(_ hops: [String]) -> String {
-        (["You"] + hops.map { $0 == "onion" ? "server (onion)" : $0.isEmpty ? "?" : $0 }).joined(separator: " → ")
+        (["You"] + hops.map { $0 == "onion" ? "server" : $0.isEmpty ? "?" : $0 }).joined(separator: " → ")
     }
 
     /// A lane's name for people: whose it is and what it's for.
@@ -166,14 +166,14 @@ struct AnonymityReport: View {
             Check(ok: tor, title: tor ? "Tor is on" : "Tor is off",
                   detail: tor ? "The server never learns your IP address." : "The server sees your IP address on every request."),
             Check(ok: onion || relay?.scheme == "https" || local,
-                  title: onion ? "Onion server" : relay?.scheme == "https" ? "Server over HTTPS" : "Server on your own network",
+                  title: onion ? "Server reached inside Tor" : relay?.scheme == "https" ? "Server over HTTPS" : "Server on your own network",
                   detail: onion ? "Encrypted end to end by Tor, and nobody learns where the server is."
                       : "Messages are end-to-end encrypted either way; this only protects the connection."),
             Check(ok: tor, title: "Separate connections per persona",
-                  detail: tor ? "Each persona, public inbox and call has its own Tor circuit, so they can't be linked by address."
+                  detail: tor ? "Each persona, public inbox and call takes its own route through Tor, so they can't be linked by address."
                       : "Personas use separate connections, but all from the same IP address."),
             Check(ok: true, title: "Random timing",
-                  detail: "Fetches, receipts and call joins wait random moments, so the server can't line them up."),
+                  detail: "Checking for messages, sending receipts and joining calls each wait a random moment, so the server can't line them up."),
             Check(ok: !security.linkPreviews || tor, title: security.linkPreviews && !tor ? "Link previews are on" : "Link previews are off",
                   detail: tor ? "With Tor on, links you send never make your device visit the website."
                       : !security.linkPreviews ? "Links you send don't make your device visit the website."

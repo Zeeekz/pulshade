@@ -1317,7 +1317,7 @@ struct Conversation: Codable, Identifiable, Equatable {
         case .group: ("Leave this group?", "It's removed from your iPhone and the others are told you left.")
         case .channel where amOwner: ("Delete this channel for everyone?", "Every follower loses it. This can't be undone.")
         case .channel where isAnnouncements: ("Delete Announcements?", "It comes back with the next announcement.")
-        case .channel where !amAdmin: ("Leave this channel?", "It's removed from this device and its staff are told you left, so you stop getting its key. The channel stays for everyone else.")
+        case .channel where !amAdmin: ("Leave this channel?", "It's removed from this device and its staff are told you left, so you stop getting its posts. The channel stays for everyone else.")
         case .channel: ("Leave this channel?", "The channel stays for everyone else.")
         case .broadcast: ("Delete this broadcast list?", "Messages already sent stay in each person's chat with you.")
         }

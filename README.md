@@ -23,7 +23,7 @@ Built by Zeekz.
 - **One-time chats.** A chat for a single conversation, shared by QR code, link or a 20-digit code you read out.
 - **Decoy and panic passcodes.** One opens a harmless empty account; the other quietly destroys the real one.
 - **Lock, Detach and Burn.** Lock the app; detach this device with one tap, which wipes it at once and keeps your
-  profile, contacts and groups in a sealed backup that only your recovery code opens (never your chats); or burn it:
+  profile, contacts and groups in a encrypted backup that only your recovery code opens (never your chats); or burn it:
   the phone is wiped at once and the server is ordered to erase what it holds for the account (what a Burn can't
   take back is listed in [How Pulshade works](docs/how-it-works.md)).
 - **The rest of a messenger.** Groups, channels, broadcasts, voice notes, calls, reactions, replies, disappearing
@@ -49,7 +49,7 @@ the app" in the [Privacy Policy](docs/privacy-policy.md). They're built to know 
   phone with a key that only travels inside the end-to-end encrypted message, sealed again by the server, erased the
   moment the message is deleted (the server's key for it is destroyed) or after 30 days (7 in groups). A phone only ever holds a
   received file in memory.
-  The relay and the web server in front of it keep no request log. Your sealed backup (profile, contacts, groups and settings; never messages or chat keys) is saved again as things change and erased 180
+  The server and the web server in front of it keep no request log. Your encrypted backup (profile, contacts, groups and settings; never messages or chat keys) is saved again as things change and erased 180
   days after its last save, so a detached account's waits at most that long for its recovery code. Turn it off in
   Settings and it's erased at once.
 

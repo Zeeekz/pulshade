@@ -1344,15 +1344,15 @@ private struct NotificationSettings: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if on, AppModel.lockedDeliveryAvailable, security.tor {
-                Text("Off while Tor is on: the helper can't use Tor, so the server would see this phone's address.")
+                Text("Off while Tor is on, because it would show the server this iPhone's IP address.")
                     .font(.system(size: 12)).foregroundStyle(Ink.faint)
                     .padding(.horizontal, 14)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if on {
                 LearnMore(title: "Waking a locked iPhone",
-                          text: "Apple wakes your locked iPhone with a note that only says \"New message\". Apple learns when, and the server keeps the address Apple gives this iPhone for notifications."
-                              + (AppModel.lockedDeliveryAvailable ? " With Confirm delivery when locked, the note carries a random one-time code that this iPhone hands back to the server, so friends see the message as delivered. The code means nothing to Apple, and no keys are kept for it." : ""))
+                          text: "Apple delivers a notification that only says \"New message\". Apple learns when, and the server keeps the address Apple gives this iPhone for notifications."
+                              + (AppModel.lockedDeliveryAvailable ? " With Confirm delivery when locked, this iPhone also tells the server the notification arrived, so friends see the message as delivered. Apple learns nothing more from it." : ""))
             }
             #endif
         }
@@ -1689,7 +1689,7 @@ private struct NetworkSettings: View {
         }
         let snowflake = bridges == .snowflake || (bridges == .auto && Bridges.autoUsesSnowflake)
         let stun = snowflake
-            ? " Snowflake also contacts third-party STUN servers directly, outside Tor, so your network can tell it's in use."
+            ? " Snowflake also contacts other companies' servers directly, outside Tor, so your network can tell it's in use."
             : ""
         return (bridgesPending ? what + " PULSHADE will use them from the next time it opens." : what) + stun
     }
@@ -1754,7 +1754,7 @@ private struct NetworkSettings: View {
     private var torFooter: String {
         if torLocked { return "PULSHADE's server is only reachable over Tor, so Tor is always on. " + Self.torDelivery }
         if model.data.security.tor && localRelay {
-            return "Tor can't reach a server on your own network, so PULSHADE can't connect. Turn Tor off, or use the server's onion address."
+            return "Tor can't reach a server on your own network, so PULSHADE can't connect. Turn Tor off, or use the server's Tor address."
         }
         if !model.data.security.tor {
             return "Off: faster, but the server sees your IP address (or your VPN's) and can tie your personas together by it."

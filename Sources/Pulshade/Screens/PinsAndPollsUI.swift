@@ -320,7 +320,7 @@ struct PollComposer: View {
                     .tint(theme.accent)
                     .padding(.horizontal, 12).frame(minHeight: 50)
                     .background(Ink.surface, in: .rect(cornerRadius: 12, style: .continuous))
-                    Text("The chat shows only how many chose each answer. Votes travel like messages, so the app of everyone in the chat does receive who chose what.")
+                    Text("The chat shows only how many chose each answer. Everyone's app in the chat still receives who chose what, so it isn't a secret ballot.")
                         .font(.system(size: 12.5)).foregroundStyle(Ink.faint)
                         .fixedSize(horizontal: false, vertical: true)
                     if let problem {

@@ -12061,7 +12061,7 @@ extension AppModel {
         // Whatever the relay said, memory and the rest are cleared now. The order outlives the wipe so the rest can finish.
         destroyEverything(leavingNoTrace: true, keepingBurnOrder: true)
         if finished { return .complete }
-        burnNotice = "This phone is wiped. Pulshade is finishing the erase on the server and will keep trying until it is done, for up to 30 days. Until then this device keeps a sealed note of what's left, which shows an account was burned here."
+        burnNotice = "This phone is wiped. Pulshade is finishing the erase on the server and will keep trying until it is done, for up to 30 days. Until then this iPhone keeps an encrypted note of what's left, which shows an account was burned here."
         startBurnLoop()
         return .pending
     }

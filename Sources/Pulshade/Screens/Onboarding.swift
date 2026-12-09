@@ -1256,7 +1256,7 @@ struct PrivacyChoice: View {
             }
             group("Notifications") {
                 toggle("Notifications", $s.notifications,
-                       "Banners for new messages and friend requests. Apple wakes your iPhone, learning when, never what for.")
+                       "Banners for new messages and friend requests. Apple delivers them, so Apple knows when one arrives, never what it says.")
                 choice("On the lock screen", $s.notificationContent, NotificationContent.allCases.map { ($0, $0.label) },
                        "How much a notification shows: nothing, who it's from, or the message.")
             }

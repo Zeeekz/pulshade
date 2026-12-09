@@ -147,7 +147,7 @@ private struct FileSheet: View {
             }
             if file.canSave {
                 Text(file.erased
-                     ? "Opened from memory only and erased from the server. Saving a copy makes an unencrypted file on this device."
+                     ? "Not kept on this iPhone, and already erased from the server. Saving makes a copy outside PULSHADE that isn't encrypted."
                      : "Opened from memory only. Saving a copy puts an unencrypted file on this device.")
                     .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
                 Button("Save a copy…") { saving = true }

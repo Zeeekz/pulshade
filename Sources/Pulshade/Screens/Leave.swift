@@ -100,7 +100,7 @@ struct LeaveBody: View {
                 do {
                     try await model.burn(thisDeviceOnly: false)
                 } catch AppModel.LeaveError.burnNotSaved {
-                    problem = "Your chats are erased, but this phone couldn't keep the steps the server still has to take, so your account is still here. Hold to burn again."
+                    problem = "Your chats are erased, but the rest of the erase couldn't be set up, so your account is still here. Hold to burn again."
                 } catch {
                     problem = "Burn didn't go through, so nothing was erased. Try again."
                 }
@@ -546,7 +546,7 @@ struct BurnSheet: View {
     }
 
     /// What Burn can't take with it on an iPhone: Apple's wake-up token belongs to this copy of the app, not the account.
-    static let pushTokenNote = "A new account made in this copy of Pulshade gets the same Apple wake-up token, which the server could match to this one. To start completely fresh, delete Pulshade and install it again."
+    static let pushTokenNote = "A new account made in this copy of Pulshade gets the same notification address from Apple, which the server could match to this one. To start completely fresh, delete Pulshade and install it again."
 
     /// What a Burn leaves on this device until the server side is done, said plainly (see docs/burn-order.md).
     static let leftBehind = "Until the server confirms (up to 30 days if it can't be reached), this iPhone keeps an encrypted list of what's still to erase. Someone who examines the device in that time can tell an account was burned here, but sees no names or messages."
@@ -558,7 +558,7 @@ struct BurnSheet: View {
             do {
                 try await model.burn(thisDeviceOnly: deviceOnly)
             } catch AppModel.LeaveError.burnNotSaved {
-                problem = "Your chats are erased, but this device couldn't keep the steps the server still has to take, so your account is still here. Try Burn again."
+                problem = "Your chats are erased, but the rest of the erase couldn't be set up, so your account is still here. Try Burn again."
             } catch {
                 problem = "Burn didn't go through, so nothing was erased. Try again."
             }
@@ -664,7 +664,7 @@ struct LockedLeaveSheet: View {
             } catch AppModel.LeaveError.wrongRecoveryCode {
                 problem = "That isn't the recovery code for the account on this iPhone. Check each word and try again."
             } catch AppModel.LeaveError.burnNotSaved {
-                problem = "Your chats are erased, but this device couldn't keep the steps the server still has to take, so your account is still here. Try Burn again."
+                problem = "Your chats are erased, but the rest of the erase couldn't be set up, so your account is still here. Try Burn again."
             } catch AppModel.LeaveError.backupNotRemoved {
                 problem = "Your saved backup couldn't be removed, so nothing was burned. Check your internet and try again."
             } catch {
