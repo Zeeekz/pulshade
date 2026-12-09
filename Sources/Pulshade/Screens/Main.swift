@@ -478,6 +478,7 @@ private struct ChatList: View {
     @State private var scanningCode = false
     @State private var addingFriend = false
     @State private var choosingUsername = false
+    @State private var savingRecovery = false
     /// How tall the search bar and stories are together, so the list can snap past them.
     @State private var storiesHeight: CGFloat = 0
     /// Where the story strip is on screen, kept out of view state: it changes with every scroll frame.
@@ -711,6 +712,7 @@ private struct ChatList: View {
         .sheet(isPresented: $scanningCode) { ScanSheet() }
         .sheet(isPresented: $addingFriend) { PeopleView(openChat: { id in selection = id }, inSheet: true) }
         .sheet(isPresented: $choosingUsername) { UsernameSheet() }
+        .sheet(isPresented: $savingRecovery) { RecoverySheet() }
         // Each cover on an anchor of its own: two full-screen covers on one view cancel each other out.
         .background { Color.clear.storyCamera(isPresented: $composingStory) }
         .background {
@@ -770,6 +772,7 @@ private struct ChatList: View {
     @ViewBuilder private var rows: some View {
         let archived = model.archivedConversations.filter { $0.isRequest != true }
         let requests = model.messageRequests
+        if model.recoveryReminderDue, search.isEmpty { RecoveryReminder { savingRecovery = true } }
         if model.sortedConversations.isEmpty, filter == nil, search.isEmpty {
             // Nothing here yet: say how to start, with or without a username.
             GettingStartedCard(addFriend: { addingFriend = true }, chooseUsername: { choosingUsername = true })

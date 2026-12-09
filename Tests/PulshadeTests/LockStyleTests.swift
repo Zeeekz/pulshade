@@ -251,8 +251,11 @@ import Foundation
         #expect(model.saveWritesInFlight == 1, "the write is under way")
         // Something is waiting to be sent (a background pass may have taken the first one by now).
         if model.data.outbox.isEmpty { model.data.outbox.append(Outgoing(sendID: Data(count: 32), blob: Data(count: 8))) }
+        // Background work (a group's secret, the daily look at the reports mailbox) may save again while this waits, and
+        // that newer write may still be going afterwards: what matters is that every write handed over by now has landed.
+        let begun = model.saveWritesBegun
         let ok = await model.stateIsOnDiskBeforeSending()
         #expect(ok)
-        #expect(model.saveWritesInFlight == 0, "it did not return before the write ended")
+        #expect(model.saveWritesEnded >= begun, "it did not return before the write ended")
     }
 }

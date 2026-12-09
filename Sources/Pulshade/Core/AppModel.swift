@@ -575,6 +575,8 @@ final class AppModel {
         data = AppData()
         data.bornAt = Date()
         data.profile = profile
+        // Sign-up no longer stops to show the recovery code: the chats list asks for it to be saved.
+        data.recoveryUnsaved = true
         adoptConnectionChoice(fresh: true)
         if let chosen = PendingPrivacy.chosen { data.security.adopt(chosen) }
         didUnlock()
@@ -606,6 +608,8 @@ final class AppModel {
         }
         // Recovering is a choice made now, so an order from before it isn't for this account.
         if data.bornAt == nil { data.bornAt = Date() }
+        // Whoever got in with the recovery code has it.
+        data.recoveryUnsaved = nil
         adoptConnectionChoice()
         didUnlock()
         // The keys for each chat in a backup are as they were when it was saved, and chat went on after that: they are
@@ -1962,13 +1966,23 @@ final class AppModel {
         func record(failed value: Bool) { lock.withLock { failed = value } }
         /// Writes handed to the save queue and not finished yet.
         var writesInFlight: Int { lock.withLock { writing } }
-        func started() { lock.withLock { writing += 1 } }
-        func finished() { lock.withLock { writing -= 1 } }
+        /// How many writes have been handed over, and how many have finished, since the app started. They run one at a
+        /// time and in order, so "finished" reaching an earlier "handed over" means every one of those has landed.
+        private var begun = 0
+        private var ended = 0
+        var writesBegun: Int { lock.withLock { begun } }
+        var writesEnded: Int { lock.withLock { ended } }
+        func started() { lock.withLock { writing += 1; begun += 1 } }
+        func finished() { lock.withLock { writing -= 1; ended += 1 } }
     }
     @ObservationIgnored private let saveHealth = SaveHealth()
 
     /// Tests: writes handed to the save queue that haven't finished.
     var saveWritesInFlight: Int { saveHealth.writesInFlight }
+
+    /// Tests: writes handed to the save queue so far, and how many of them have finished.
+    var saveWritesBegun: Int { saveHealth.writesBegun }
+    var saveWritesEnded: Int { saveHealth.writesEnded }
 
     /// Tests: how long each write on the save queue is held before it starts, to catch a send that doesn't wait for it.
     @ObservationIgnored var saveDelayForTesting: TimeInterval = 0
@@ -7367,6 +7381,17 @@ final class AppModel {
     /// The active persona's public signing key, as the relay knows it (base64).
     var publicKey: String { me(activePersona)?.card.signing.base64EncodedString() ?? "" }
     var recoveryCode: String { identity?.recoveryCode ?? "" }
+
+    /// Whether the chats list should still ask for the recovery code to be saved. Never in a decoy or a persona's view
+    /// of things: only the account itself has one.
+    var recoveryReminderDue: Bool { isPrimary && data.recoveryUnsaved == true }
+
+    /// The person says they have written the recovery code down.
+    func markRecoverySaved() {
+        guard data.recoveryUnsaved != nil else { return }
+        data.recoveryUnsaved = nil
+        save()
+    }
 
     // MARK: - Relay sync
 

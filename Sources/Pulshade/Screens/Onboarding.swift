@@ -308,7 +308,7 @@ struct CreateFlow: View {
     @Environment(\.theme) private var theme
     var back: () -> Void
 
-    enum Step: Int { case profile, passcode, recovery }
+    enum Step: Int { case profile, passcode }
     @State private var step: Step = .profile
     @State private var identity = Identity.generate()
     @State private var profile = Profile()
@@ -324,14 +324,13 @@ struct CreateFlow: View {
             switch step {
             case .profile: profileStep.transition(.asymmetric(insertion: .push(from: .trailing), removal: .push(from: .leading)))
             case .passcode: passcodeStep.transition(.asymmetric(insertion: .push(from: .trailing), removal: .push(from: .leading)))
-            case .recovery: recoveryStep.transition(.asymmetric(insertion: .push(from: .trailing), removal: .push(from: .leading)))
             }
         }
     }
 
     private var profileStep: some View {
         OnboardingPage(title: "Set up your profile", subtitle: "Only people you chat with see this. Both are optional.",
-                       step: (0, 3), back: stepBack) {
+                       step: (0, 2), back: stepBack) {
             VStack(spacing: 22) {
                 AvatarPicker(image: $profile.avatar, seed: identity.fingerprint, size: 112)
                 TextField("", text: $profile.name, prompt: Text("Name").foregroundStyle(Ink.faint))
@@ -349,7 +348,7 @@ struct CreateFlow: View {
                        subtitle: style.isPIN
                            ? "It locks and encrypts PULSHADE on this device. A passcode is stronger than a PIN."
                            : "It locks and encrypts PULSHADE on this device. Use at least 6 characters.",
-                       step: (1, 3), back: stepBack) {
+                       step: (1, 2), back: stepBack) {
             VStack(spacing: 12) {
                 LockStylePicker(style: $style, options: LockStyle.forNewSecret).padding(.bottom, 4)
                 if let length = style.length {
@@ -370,27 +369,15 @@ struct CreateFlow: View {
             }
         } actions: {
             // A PIN moves on by itself once it has been entered twice.
-            if !style.isPIN { Button("Continue", action: next).buttonStyle(PrimaryButtonStyle()) }
+            if !style.isPIN {
+                Button(action: next) { WorkingLabel(title: "Continue", working: working) }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(working)
+            } else if working {
+                ProgressView()
+            }
         }
         .onChange(of: style) { _, _ in passcode = ""; confirm = ""; problem = nil }
-    }
-
-    private var recoveryStep: some View {
-        OnboardingPage(title: "Save your recovery code",
-                       subtitle: "It's the only way back into your account. Write it down and keep it somewhere offline.",
-                       step: (2, 3), back: stepBack) {
-            VStack(spacing: 16) {
-                RecoveryCodeGrid(code: identity.recoveryCode)
-                // No copy button: clipboards sync between devices and clipboard apps keep history.
-                Text("Write it on paper. Copying is off because clipboards sync and keep history.")
-                    .font(.system(size: 12)).foregroundStyle(Ink.faint).multilineTextAlignment(.center)
-                if let problem { ProblemText(problem).multilineTextAlignment(.center) }
-            }
-        } actions: {
-            Button(action: finish) { WorkingLabel(title: "I've saved it", working: working) }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(working)
-        }
     }
 
     private func next() {
@@ -403,8 +390,9 @@ struct CreateFlow: View {
                 return
             }
             problem = nil
-            advance(to: .recovery)
-        case .recovery: finish()
+            // The recovery code is shown afterwards, from the chats list (`RecoveryReminder`), not here.
+            guard !working else { return }
+            finish()
         }
     }
 
@@ -425,7 +413,6 @@ struct CreateFlow: View {
         switch step {
         case .profile: back()
         case .passcode: advance(to: .profile)
-        case .recovery: advance(to: .passcode)
         }
     }
 

@@ -95,3 +95,71 @@ struct UsernameSheet: View {
         }
     }
 }
+
+/// A new account hasn't saved its recovery code yet: sign-up no longer stops for it, so the chats list says so, at the
+/// top, until the person has written it down. It can't be dismissed any other way.
+struct RecoveryReminder: View {
+    var open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(alignment: .top, spacing: 14) {
+                Image(systemName: "key.horizontal.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Color.orange, in: .rect(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Save your recovery code").font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.text)
+                    Text("It's the only way back into your account if you lose this phone or forget your passcode.")
+                        .font(.system(size: 13)).foregroundStyle(Ink.dim)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.faint)
+                    .padding(.top, 9)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Ink.surface, in: .rect(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.orange.opacity(0.6)))
+            .contentShape(.rect(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .frame(maxWidth: 460)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// The recovery code, shown from the reminder: the same words sign-up used to show, and the reminder goes once the
+/// person says they have saved it.
+struct RecoverySheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        SheetBody(width: 460) {
+            VStack(spacing: 18) {
+                SheetHeader(symbol: "key.horizontal", title: "Save your recovery code")
+                Text("It's the only way back into your account. Write it down and keep it somewhere offline.")
+                    .font(.system(size: 13)).foregroundStyle(Ink.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                RecoveryCodeGrid(code: model.recoveryCode)
+                // No copy button: clipboards sync between devices and clipboard apps keep history.
+                Text("Write it on paper. Copying is off because clipboards sync and keep history.")
+                    .font(.system(size: 12)).foregroundStyle(Ink.faint).multilineTextAlignment(.center)
+                Button("I've saved it") {
+                    model.markRecoverySaved()
+                    dismiss()
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                Button("Not now") { dismiss() }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+    }
+}

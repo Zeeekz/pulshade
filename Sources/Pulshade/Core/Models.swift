@@ -1895,7 +1895,8 @@ struct AppData: Codable {
     /// 34: pinned messages and polls (`Conversation.pins`, `Message.poll`) and whether a device reads them and was sent
     /// the ones kept back (`DeviceLink.readsPinsAndPolls`, `toldPinsAndVotes`); the join links seen with a second key
     /// (`hybridLinks`); and the newest reports mailbox seen and when this device last looked (`reportsIssued`,
-    /// `reportsCheckedAt`). All optional.
+    /// `reportsCheckedAt`). All optional. Also in 34, before it shipped: whether a new account's recovery code is still
+    /// to be saved (`recoveryUnsaved`).
     static let currentFormat = 34
     var profile = Profile()
     var contacts: [Contact] = []
@@ -2091,6 +2092,10 @@ struct AppData: Codable {
     /// Messages written to go out later (`ScheduledMessage`). In the vault like everything else, wiped with it, and never
     /// in the relay backup: they are chat, and chat stays on the device.
     var scheduled: [ScheduledMessage]?
+    /// This account was made on this device and its recovery code hasn't been confirmed as saved yet: the chats list
+    /// says so until it is (`AppModel.markRecoverySaved`). Nil once saved, on a recovered account, and in data from
+    /// before sign-up stopped showing the code.
+    var recoveryUnsaved: Bool?
     /// Friends don't see your collection or showcase.
     var hideCollection: Bool?
     init() {}
@@ -2235,6 +2240,7 @@ struct AppData: Codable {
         gifts = try? c.decodeIfPresent([GiftRecord].self, forKey: .gifts)
         hideCollection = try? c.decodeIfPresent(Bool.self, forKey: .hideCollection)
         scheduled = try? c.decodeIfPresent([ScheduledMessage].self, forKey: .scheduled)
+        recoveryUnsaved = try? c.decodeIfPresent(Bool.self, forKey: .recoveryUnsaved)
     }
 }
 

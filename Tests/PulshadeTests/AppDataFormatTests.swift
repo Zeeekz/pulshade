@@ -99,7 +99,7 @@ struct AppDataFormatTests {
                           "inviteRelay", "invites", "joinAsks", "mediaFillers", "nameAlerts", "nameChain", "nameHeadMisses", "nameLetGo",
                           "nameReports", "nameSlips", "nameTrouble", "nameUnchecked", "nameUncheckedAt", "nameWaiting", "nameWitnessAsked",
                           "nameWitnessed", "namesToRelease", "outbox", "ownNameVersions", "panicSeed", "partingPosts", "pendingBackupForget",
-                          "personas", "profile", "profileShared", "publicNames", "pushConfirmed", "relay", "reportsCheckedAt", "reportsIssued", "requests", "scheduled", "security", "seenEnvelopes",
+                          "personas", "profile", "profileShared", "publicNames", "pushConfirmed", "recoveryUnsaved", "relay", "reportsCheckedAt", "reportsIssued", "requests", "scheduled", "security", "seenEnvelopes",
                           "seenNames", "sentDigests", "setAside", "setAsideUnseen", "shortLinks", "stories", "storyChoices", "theme"]
     /// `nameBadge` joined in 30 before that format shipped, so no bump.
     /// The collectible fields (`badge`, `collectibles`, `collectionCode`, `collectibleCodes`) were removed without a bump on
