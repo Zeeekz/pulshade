@@ -228,6 +228,21 @@ no accounts, can't tell who is a child. If you think a child is using Pulshade, 
 If we change this policy we'll update the date above, add a line to the list below and tell people in the app's
 announcements. The code and documentation show what the app does at any time.
 
+- **Build 28 (1.1.1):** at sign-up, Fast is the connection chosen already and Tor is one tap away. On Fast the server
+  sees your IP address; with Tor it doesn't. You can switch at any time in Settings. Abuse reports and requests to
+  join a group by link are sealed to two keys together (X25519 and ML-KEM-768). Pinned messages and polls travel like
+  any other message, end to end encrypted; a poll shows only how many chose each answer, but in a group every member's
+  app does receive who chose what, so a poll is not anonymous towards the other members. The recovery code is shown
+  after sign-up, on a card that stays until you save it.
+- **Build 26 (1.0.9):** the server keeps a signed, public record of which key each @handle belongs to and of every
+  change to it, as hashes, kept for good; the app checks every lookup against it and tells you if a name of yours
+  changes hands. A received message's timer starts when you open the chat and see it, not when it was sent. A wake-up
+  registration is kept for 30 days without a renewal instead of 7, and follows a chat's mailbox when it moves. The
+  server overwrites a message as soon as it has been collected, tells the sender that a message arrived a random 2 to
+  8 seconds after your phone collects it, and sends a wake-up a random few seconds after the message that caused it.
+  With Tor on, or with "Confirm delivery when locked" off, the server is not told that your phone has collected a
+  message. Every text box has autocorrect off, so the keyboard doesn't learn what you type, and text copied with the
+  system menu stays on this device and expires.
 - **Build 25 (1.0.8):** someone newly added to a group gets its recent messages from the admin who added them, always
   (the switch to turn that off is gone); disappearing messages and ones marked not to be passed on are never included.
   No link preview is made with Tor on or for an onion link. On Fast, confirming delivery while locked is on for

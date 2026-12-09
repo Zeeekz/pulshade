@@ -319,7 +319,7 @@ import CryptoKit
         let held = model.data.conversations[i].shared?.heldMail ?? []
         #expect(held.map(\.seq).sorted() == [2, 3], "the chain one past three days went, the one waiting for settings stays")
         #expect(HeldGroupMail.chainWait <= SharedGroup.ownChainKeptFor && HeldGroupMail.settingsWait == 8 * 86_400)
-        #expect(model.data.conversations[i].messages.contains { $0.text.hasPrefix("Some posts couldn't be opened") })
+        #expect(model.data.conversations[i].messages.contains { $0.text.hasPrefix("Some posts couldn't be shown") })
     }
 
     /// A sender on 1.0.6 or older (or one this device knows nothing of) keeps its chain starts about ten days, so a post
