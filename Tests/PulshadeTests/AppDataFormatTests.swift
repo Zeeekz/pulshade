@@ -79,7 +79,7 @@ struct AppDataFormatTests {
     /// Fails when a field is added to what's saved without raising `AppData.currentFormat`. Change the lists below
     /// together with it.
     @Test func changingWhatIsSavedMeansRaisingTheFormat() throws {
-        #expect(AppData.currentFormat == 33)
+        #expect(AppData.currentFormat == 34)
         let app = keys(AppData())
         let profile = keys(Profile())
         #expect(app == Self.appKeys, "AppData's saved fields changed: raise AppData.currentFormat, then update this list")
@@ -95,11 +95,11 @@ struct AppDataFormatTests {
                           "backupStamp", "blobSpends", "blobWipes", "blocked", "blockedNames", "bornAt", "chatBackground", "chatCodes", "clipParts",
                           "collectWatch", "collectibleList", "collectibleListTag", "collectiblePictures", "collectibles", "contacts",
                           "conversations", "decoySeed", "deviceID", "deviceKey", "deviceVouch", "facade", "followsAsked", "format", "friendInvites",
-                          "gifts", "groupOffers", "groupRenewAfter", "groupSecret", "handlesTidied", "hideCollection", "inviteFetches",
+                          "gifts", "groupOffers", "groupRenewAfter", "groupSecret", "handlesTidied", "hideCollection", "hybridLinks", "inviteFetches",
                           "inviteRelay", "invites", "joinAsks", "mediaFillers", "nameAlerts", "nameChain", "nameHeadMisses", "nameLetGo",
                           "nameReports", "nameSlips", "nameTrouble", "nameUnchecked", "nameUncheckedAt", "nameWaiting", "nameWitnessAsked",
                           "nameWitnessed", "namesToRelease", "outbox", "ownNameVersions", "panicSeed", "partingPosts", "pendingBackupForget",
-                          "personas", "profile", "profileShared", "publicNames", "pushConfirmed", "relay", "requests", "scheduled", "security", "seenEnvelopes",
+                          "personas", "profile", "profileShared", "publicNames", "pushConfirmed", "relay", "reportsCheckedAt", "reportsIssued", "requests", "scheduled", "security", "seenEnvelopes",
                           "seenNames", "sentDigests", "setAside", "setAsideUnseen", "shortLinks", "stories", "storyChoices", "theme"]
     /// `nameBadge` joined in 30 before that format shipped, so no bump.
     /// The collectible fields (`badge`, `collectibles`, `collectionCode`, `collectibleCodes`) were removed without a bump on

@@ -1892,7 +1892,11 @@ struct AppData: Codable {
     /// 33: join requests already dealt with, each kept for a request's whole life (`SharedGroup.handledJoinsTimed`, in
     /// place of `handledJoins`), and a group's settings may name the version they were made from
     /// (`GroupSettings.previous`, read and checked, not yet written). Both optional.
-    static let currentFormat = 33
+    /// 34: pinned messages and polls (`Conversation.pins`, `Message.poll`) and whether a device reads them and was sent
+    /// the ones kept back (`DeviceLink.readsPinsAndPolls`, `toldPinsAndVotes`); the join links seen with a second key
+    /// (`hybridLinks`); and the newest reports mailbox seen and when this device last looked (`reportsIssued`,
+    /// `reportsCheckedAt`). All optional.
+    static let currentFormat = 34
     var profile = Profile()
     var contacts: [Contact] = []
     var invites: [OpenInvite] = []
