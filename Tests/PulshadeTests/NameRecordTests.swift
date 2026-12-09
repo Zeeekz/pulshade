@@ -356,16 +356,15 @@ import Foundation
         #expect(await model.nameBacked("alice", key: nil, proof: aliceProof, heads: heads).ok == nil)
         #expect(model.data.nameTrouble == nil)
 
-        // The relay shows a newer head and won't hand over the heads that lead to it: not a pass, and after a few
-        // times running, a warning.
+        // The relay shows a newer head and the heads that lead to it can't be fetched (a relay that is down looks the
+        // same): never a pass, counted, and no warning however often.
         model.data.nameChain = [seen(worked[0])]
-        for round in 1...3 {
+        for round in 1...4 {
             #expect(await model.nameBacked("alice", key: Self.bobsKey, proof: aliceProof, heads: { _ in nil }).ok == nil)
-            #expect((model.data.nameTrouble != nil) == (round == 3))
+            #expect(model.data.nameTrouble == nil && model.data.nameUnchecked == round)
         }
-        #expect(model.data.nameTrouble?.kind == .unproved)
         // An old head with an old proof (a past owner) is not a pass either.
-        model.dismissNameTrouble()
+        model.data.nameUnchecked = nil
         model.data.nameChain = [seen(worked[8]), SeenHead(seq: 10, hash: Data(repeating: 4, count: 32), at: Date())]
         #expect(await model.nameBacked("alice", key: Self.bobsKey, proof: aliceProof, heads: heads).ok == nil)
         #expect(model.data.nameTrouble == nil && model.data.nameUnchecked == 1)

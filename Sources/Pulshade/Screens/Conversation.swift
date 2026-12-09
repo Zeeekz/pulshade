@@ -1784,7 +1784,7 @@ fileprivate struct Bubble: View, Equatable {
         .background { shape }
         .clipShape(corners)
         .overlay { if !mine { corners.strokeBorder(tint.opacity(0.22)) } }
-        .help(message.status == .queued ? "Sealed, waiting for the relay" : "")
+        .help(message.status == .queued ? "Waiting to send" : "")
     }
 
     @ViewBuilder private func media(_ size: CGSize) -> some View {
@@ -1903,7 +1903,7 @@ fileprivate struct Bubble: View, Equatable {
         .background {
             if !bare { shape }
         }
-        .help(message.status == .queued ? "Sealed, waiting for the relay" : "")
+        .help(message.status == .queued ? "Waiting to send" : "")
     }
 
     /// The time shows under the last message of a run, and under a pinned one wherever it is, so its pin has a place.
@@ -2438,9 +2438,9 @@ struct LinkBadge: View {
         .padding(.horizontal, 11).frame(height: 30)
         .glass(15)
         .animation(.smooth, value: online)
-        .help(online ? "Connected to the relay" : "Relay unreachable. Messages wait, sealed, on this iPhone.")
+        .help(online ? "Connected" : "No connection. Messages wait on this iPhone and send by themselves.")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(online ? "Connected to the relay" : "Relay unreachable")
+        .accessibilityLabel(online ? "Connected" : "No connection")
     }
 }
 

@@ -6048,9 +6048,8 @@ final class AppModel {
                 data.nameUnchecked = nil
                 data.nameUncheckedAt = nil
             }
-            // The relay answers lookups, with proof, and has failed to hand this device its newest head day after day:
-            // that is how it would keep a device from comparing with friends and with the witnesses.
-            if (data.nameHeadMisses ?? 0) >= 3 { noteNameTrouble(.unproved) }
+            // `nameHeadMisses` (the relay failing to hand this device its newest head) is counted and nothing is shown
+            // for it: a relay that was down or restarting looks the same, and that is what it nearly always is.
         }
         switch (standing, key) {
         case let (.owned(owner, version, since), key?) where owner == NameRecord.owner(key, of: handle):
@@ -6069,12 +6068,12 @@ final class AppModel {
         }
     }
 
-    /// Once can be the network, or two answers crossing. Again and again is a relay that won't show how its head
-    /// follows. Kept across launches.
+    /// A check that couldn't be finished: the network, two answers crossing, or a relay that was down or restarting.
+    /// Counted, kept across launches, and never shown: it is not a pass (the name stays unchecked and is asked about
+    /// again), but only an answer that is provably wrong is worth a warning.
     func noteUnchecked() {
         data.nameUnchecked = (data.nameUnchecked ?? 0) + 1
         data.nameUncheckedAt = Date()
-        if (data.nameUnchecked ?? 0) >= 3 { noteNameTrouble(.unproved) }
         save()
     }
 
@@ -9305,11 +9304,11 @@ final class AppModel {
 
     /// Why a waiting envelope didn't go the last time it was tried. Memory only, for the Network page.
     enum SendHold: String {
-        case unreachable = "The relay didn't answer"
-        case full = "Their mailbox on the relay is full"
-        case slowUpload = "Upload timed out"
-        case busy = "The relay asked this connection to slow down"
-        case refused = "The relay refused it"
+        case unreachable = "No connection yet. It sends by itself when there is one."
+        case full = "Their inbox is full. It sends by itself once they open PULSHADE."
+        case slowUpload = "The upload took too long. It tries again by itself."
+        case busy = "Sending a lot at once. It sends by itself in a moment."
+        case refused = "It couldn't be sent. Try sending it again."
     }
 
     private(set) var sendHolds: [UUID: SendHold] = [:]
@@ -9339,7 +9338,7 @@ final class AppModel {
         }
         let reasons = items.map { item -> String in
             if sendingIDs.contains(item.id) { return "Sending now" }
-            if reachable(item.relay) == nil { return "Addressed to a relay this app can't use" }
+            if reachable(item.relay) == nil { return "This contact uses a server PULSHADE can't reach, so it can't be sent." }
             if let hold = sendHolds[item.id] { return hold.rawValue }
             if mailboxBackoff[item.sendID] != nil { return SendHold.full.rawValue }
             return "Not tried yet"

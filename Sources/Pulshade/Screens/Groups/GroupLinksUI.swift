@@ -31,7 +31,7 @@ struct JoinGroupSheet: View {
                     hero(preview)
                     Divider().overlay(Ink.line)
                     action(preview)
-                    Text("The group sees the name and picture of \(model.profile(for: model.activePersona).displayName), under a key used only in this group.")
+                    Text("The group sees the name and picture of \(model.profile(for: model.activePersona).displayName), with an identity used only in this group.")
                         .font(.system(size: 11)).foregroundStyle(Ink.faint)
                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 } else {
@@ -566,19 +566,19 @@ struct PublicNameSection: View {
                 try await model.setPublicName(text, for: id, approval: approval)
                 editing = false
             } catch AppModel.PublicNameError.taken {
-                problem = "That name is taken"
+                problem = "That name is taken. Try another."
             } catch AppModel.PublicNameError.reserved {
-                problem = "That name can't be used"
+                problem = "That name can't be used. Try another."
             } catch AppModel.PublicNameError.held {
-                problem = "That name was let go of lately and is still held for its last owner"
+                problem = "Someone let go of that name recently, so it can't be claimed yet. Try another."
             } catch AppModel.PublicNameError.invalidHandle {
                 problem = "Names are letters, numbers or _"
             } catch AppModel.PublicNameError.unreachable {
-                problem = "Can't reach the relay"
+                problem = "Can't connect right now. Check your internet and try again."
             } catch AppModel.PublicNameError.notAllowed {
                 problem = kind == .channel ? "Only the channel's admins can name it" : "Only the group's owner can name it"
             } catch {
-                problem = "That didn't work. Try again."
+                problem = "That didn't go through. Check your internet and try again."
             }
             busy = false
         }

@@ -162,13 +162,13 @@ struct ChatSearchResults: View {
                     showing = found
                 }
             } catch AppModel.DirectoryError.unreachable {
-                found = nil; problem = "Can't reach the relay"
+                found = nil; problem = "Can't connect right now. Check your internet and try again."
             } catch AppModel.DirectoryError.publicName {
                 // A group's or channel's name: its join screen.
                 found = nil; problem = nil
                 model.openFoundPublicName(handle)
             } catch {
-                found = nil; problem = "That profile didn't check out"
+                found = nil; problem = "This profile couldn't be confirmed as genuine, so it wasn't opened. Ask them for a new link."
             }
             lookedUp = handle
             looking = false

@@ -1142,7 +1142,7 @@ struct StoryComposer: View {
                 }.value
                 exporting = false
                 guard !Task.isCancelled else { return }
-                guard let made else { failure = "The photo couldn't be prepared."; return }
+                guard let made else { failure = "That photo couldn't be used. Try another photo."; return }
                 model.postStory(.image(made, caption: ""), audience: audience, lifetime: lifetime)
                 finish()
             }
@@ -1152,7 +1152,7 @@ struct StoryComposer: View {
             model.postStory(.image(made, caption: ""), audience: audience, lifetime: lifetime)
             finish()
         } else {
-            failure = "The story couldn't be prepared."
+            failure = "That couldn't be made into a story. Try another photo or video."
         }
     }
 

@@ -182,7 +182,7 @@ private struct ChatLinkForm: View {
                             .lineLimit(1).minimumScaleFactor(0.5)
                             .textSelection(.enabled)
                     } else if codeFailed {
-                        Text("Couldn't reach the relay to make a code. The QR code and link still work.")
+                        Text("Couldn't make a code without a connection. The QR code and link still work.")
                             .font(.system(size: 12)).foregroundStyle(Ink.faint).multilineTextAlignment(.center)
                         Button("Try again") { makeCode(for: link) }
                             .font(.system(size: 13, weight: .semibold)).buttonStyle(.plain).foregroundStyle(theme.accent)
@@ -264,7 +264,7 @@ private struct ChatLinkForm: View {
                 joining = false
                 switch result {
                 case let .success(id): opened(id)
-                case .failure(.unreachable): fail("Can't reach the relay. Try again in a moment.")
+                case .failure(.unreachable): fail("Can't connect right now. Check your internet and try again.")
                 case .failure(.expired): fail("This chat has run out.")
                 case .failure(.unknown): fail("No chat has that code, or someone already used it.")
                 }
@@ -279,7 +279,7 @@ private struct ChatLinkForm: View {
             return
         }
         guard let id = model.joinChatLink(parsed) else {
-            problem = "This chat link has run out, or has already been used."
+            problem = "This chat link has run out or was already used. Ask them for a new one."
             withAnimation(.default) { shake += 1 }
             return
         }

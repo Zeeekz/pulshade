@@ -145,11 +145,11 @@ struct ReportSheet: View {
             } catch AppModel.DirectoryError.publicName {
                 problem = "That's a group's or channel's name, not a person's."
             } catch AppModel.ReportError.notSetUp {
-                problem = "Reports aren't set up on this relay yet."
+                problem = "Reports can't be sent right now. Try again later."
             } catch AppModel.ReportError.outOfDate {
-                problem = "The address for reports is out of date, so nothing was sent. Check this phone's date and time, or try again later."
+                problem = "The report wasn't sent. Check this iPhone's date and time are right, then try again."
             } catch {
-                problem = "Can't reach the relay. Try again in a moment."
+                problem = "Can't connect right now. Check your internet and try again."
             }
             sending = false
         }

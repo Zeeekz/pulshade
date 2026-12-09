@@ -242,11 +242,11 @@ extension ConversationInfo {
                     : "If nothing comes, the owner may be offline, or you may no longer be a follower.") {
             VStack(alignment: .leading, spacing: 8) {
                 Text(asked.map { "You asked \($0.formatted(.relative(presentation: .named)))." }
-                     ?? "You were away while this channel changed its key, so you can't read new posts.")
+                     ?? "You were away for a while, so new posts here can't be read yet. Ask to be let back in.")
                     .font(.system(size: 12)).foregroundStyle(Ink.dim)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button { model.askForKeyAgain(c.id) } label: {
-                    Label(asked == nil ? "Ask for the key again" : "Ask again", systemImage: "key")
+                    Label(asked == nil ? "Ask to be let back in" : "Ask again", systemImage: "key")
                         .font(.system(size: 12, weight: .semibold))
                 }
                 .buttonStyle(.plain)

@@ -122,7 +122,7 @@ struct MessageInfoSheet: View {
     static func footer(for kind: ConversationKind, readReceiptsOn: Bool) -> String? {
         switch kind {
         case .group, .channel:
-            "Posts here go to one shared mailbox, so when each person got or read it isn't known."
+            "Posts here go to everyone at once, so when each person got or read it isn't known."
         case .broadcast:
             readReceiptsOn ? "Times are for the first person it reached, and the first who read it."
                            : "Times are for the first person it reached. Read times show only with read receipts on."

@@ -302,7 +302,7 @@ extension AppModel {
             let target = try await resolveShortLink(code)
             openTarget(target)
         } catch ShortLinkError.unreachable {
-            linkProblem = "Can't reach the relay to open this link. Try again in a moment."
+            linkProblem = "Can't connect right now, so the link wasn't opened. Check your internet and tap it again."
         } catch {
             linkProblem = "This link doesn't work any more. Ask for a new one."
         }

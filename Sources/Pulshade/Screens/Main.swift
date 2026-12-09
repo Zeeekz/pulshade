@@ -48,7 +48,7 @@ struct MainView: View {
             Button("OK", role: .cancel) {}
         } message: {
             let count = model.setAsideNotice ?? 0
-            Text("\(count == 1 ? "One saved item" : "\(count) saved items") couldn't be read by this version, so \(count == 1 ? "it was" : "they were") kept aside, sealed on this device. An update may bring \(count == 1 ? "it" : "them") back.")
+            Text("\(count == 1 ? "One saved item" : "\(count) saved items") couldn't be read by this version, so \(count == 1 ? "it was" : "they were") kept aside safely on this iPhone. Updating PULSHADE may bring \(count == 1 ? "it" : "them") back.")
         }
         .overlay { CallView() }
         .overlay { PersonaSwitchOverlay() }

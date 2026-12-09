@@ -179,7 +179,7 @@ struct AddLinkSheet: View {
         guard !trimmed.isEmpty, ProfileLink.make(kind, from: trimmed, label: kind == .custom ? "x" : nil) == nil else { return nil }
         switch kind {
         case .website, .custom: return "Use a full web address that starts with https://"
-        case .nostr: return "That isn't a valid npub key."
+        case .nostr: return "That isn't a valid npub address. Check it and paste it again."
         case _ where kind.isWallet: return "That isn't a valid \(kind.title) address. Check it and try again."
         default: return "That isn't a valid \(kind.title) username or link."
         }

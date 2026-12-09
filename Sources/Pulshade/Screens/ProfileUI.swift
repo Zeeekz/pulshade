@@ -853,7 +853,7 @@ struct FoundProfileView: View {
                     withAnimation(.snappy) { moreHandles = confirmed }
                 }
             if model.nameUnbacked(profile) {
-                Label("This answer for @\(profile.handle) couldn't be checked against the server's record of usernames. Compare safety numbers with them before you trust it.",
+                Label("PULSHADE couldn't confirm who owns @\(profile.handle) just now. If it matters, compare safety numbers with them before you trust it.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.orange)
@@ -868,7 +868,7 @@ struct FoundProfileView: View {
             }
             NameTroubleNotice()
             if model.nameChanged(profile), model.earlierOwner(of: profile) == nil, !model.isMine(profile.fingerprint) {
-                Label("@\(profile.handle) answered with a different key the last time you looked it up. It may have changed hands, so check with them another way before you trust it.",
+                Label("@\(profile.handle) belongs to a different account than the last time you looked it up. It may have changed hands, so check with them another way before you trust it.",
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.orange)
@@ -1023,23 +1023,23 @@ struct NameTroubleNotice: View {
 
     static func title(_ trouble: NameTrouble) -> String {
         switch trouble.kind {
-        case .rewritten: "The server's record of usernames was rewritten"
-        case .differs: "You and \(trouble.with ?? "a friend") were shown different records of usernames"
-        case .unproved: "The server didn't prove who a username belongs to"
-        case .unwitnessed: "The record of usernames hasn't been checked from outside for days"
+        case .rewritten: "A username may now belong to someone else"
+        case .differs: "You and \(trouble.with ?? "a friend") were shown different owners for a username"
+        case .unproved: "A username's owner couldn't be confirmed"
+        case .unwitnessed: "Usernames haven't been double-checked for a few days"
         }
     }
 
     static func detail(_ trouble: NameTrouble) -> String {
         switch trouble.kind {
         case .rewritten:
-            "Each version of the record has to build on the one before, and the newest doesn't build on the one this iPhone saw last. A username may now lead to someone else."
+            "PULSHADE keeps track of who owns each username, and what the server says now doesn't follow from what this iPhone saw before. Before you trust a username, check with the person another way that it's really them."
         case .differs:
-            "Everyone should be shown the same record. Yours and theirs don't match, or the server has kept this iPhone behind theirs for days, so one of you may have been shown a different owner for a username (or their app sent something wrong)."
+            "You should both see the same owner for every username, and you didn't. Before either of you trusts a username, check with the person another way that it's really them."
         case .unproved:
-            "Every answer about a username should come with proof from the record. One came without it, with proof that doesn't hold, or the server kept failing to show how its record follows from the last."
+            "The server's answer about who owns a username didn't add up. Look the username up again, and check with the person another way before you trust it."
         case .unwitnessed:
-            "Independent witnesses sign the record so the server can't keep a second version of it. They haven't signed the one this iPhone is shown for days. That can be an outage on their side, or the server holding it back."
+            "Outside checkers confirm that everyone is shown the same usernames, and they haven't done so for a few days. It is usually an outage on their side. Until it clears, check with someone another way before you trust a new username."
         }
     }
 

@@ -130,7 +130,7 @@ struct ScanSheet: View {
         case let .chat(id):
             model.requestedConversation = id
             dismiss()
-        case .expired: problem = "This chat link has run out, or has already been used."
+        case .expired: problem = "This chat link has run out or was already used. Ask them for a new one."
         case .unknown: problem = Invite.problem(with: text)
         case .outdated: problem = Invite.outdatedNotice
         }
@@ -150,7 +150,7 @@ struct ScanSheet: View {
             Text(title).font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.text)
             Text(detail).font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
             if let relay = preview.relay {
-                Text(branded: "This uses another relay, \(URL(string: relay)?.host() ?? relay). Whoever runs it will see your connection whenever PULSHADE checks for messages.")
+                Text(branded: "This uses another server, \(URL(string: relay)?.host() ?? relay). Whoever runs it will see your connection whenever PULSHADE checks for messages.")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange).multilineTextAlignment(.center)
             }
             HStack(spacing: 10) {

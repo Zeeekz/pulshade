@@ -102,7 +102,7 @@ struct LeaveBody: View {
                 } catch AppModel.LeaveError.burnNotSaved {
                     problem = "Your chats are erased, but this phone couldn't keep the steps the server still has to take, so your account is still here. Hold to burn again."
                 } catch {
-                    problem = "Something went wrong, so nothing was burned. Try again."
+                    problem = "Burn didn't go through, so nothing was erased. Try again."
                 }
                 burnWorking = false
             }
@@ -195,7 +195,7 @@ private struct LeaveStatusCard: View {
             }
             HStack(spacing: 8) {
                 chip(symbol: model.data.security.keepBackup ? "lock.icloud.fill" : "icloud.slash",
-                     title: model.data.security.keepBackup ? "Sealed backup on" : "Backup off",
+                     title: model.data.security.keepBackup ? "Backup on" : "Backup off",
                      on: model.data.security.keepBackup)
                 chip(symbol: "timer", title: "Auto-lock \(autoLock)", on: model.data.security.autoLockMinutes > 0 || model.data.security.lockImmediately)
             }
@@ -533,7 +533,7 @@ struct BurnSheet: View {
                     ProblemText(problem)
                 }
                 BurnButton(working: working, enabled: confirm == "BURN", action: { burn() })
-                Text("Burn erases this phone and the server. Detach keeps the sealed backup on the relay for 180 days.")
+                Text("Burn erases this phone and the server. Detach keeps your encrypted backup on the server for 180 days.")
                     .font(.system(size: 13)).foregroundStyle(Ink.dim)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(BurnSheet.leftBehind)
@@ -546,10 +546,10 @@ struct BurnSheet: View {
     }
 
     /// What Burn can't take with it on an iPhone: Apple's wake-up token belongs to this copy of the app, not the account.
-    static let pushTokenNote = "A new account made in this copy of Pulshade gets the same Apple wake-up token, which the relay could match to this one. To start completely fresh, delete Pulshade and install it again."
+    static let pushTokenNote = "A new account made in this copy of Pulshade gets the same Apple wake-up token, which the server could match to this one. To start completely fresh, delete Pulshade and install it again."
 
     /// What a Burn leaves on this device until the server side is done, said plainly (see docs/burn-order.md).
-    static let leftBehind = "Until the server confirms (up to 30 days if it can't be reached), this device keeps a sealed list of what's still to erase. Someone who examines the device in that time can tell an account was burned here, but sees no names or messages."
+    static let leftBehind = "Until the server confirms (up to 30 days if it can't be reached), this iPhone keeps an encrypted list of what's still to erase. Someone who examines the device in that time can tell an account was burned here, but sees no names or messages."
 
     private func burn(deviceOnly: Bool = false) {
         working = true
@@ -560,7 +560,7 @@ struct BurnSheet: View {
             } catch AppModel.LeaveError.burnNotSaved {
                 problem = "Your chats are erased, but this device couldn't keep the steps the server still has to take, so your account is still here. Try Burn again."
             } catch {
-                problem = "Something went wrong, so nothing was burned. Try again."
+                problem = "Burn didn't go through, so nothing was erased. Try again."
             }
             working = false
         }
@@ -588,7 +588,7 @@ struct PersonaBurnSheet: View {
                 VStack(alignment: .leading, spacing: 10) {
                     BurnPoint(symbol: "bubble.left.and.bubble.right", text: "Its chats are deleted for both sides. Groups it owns are deleted for everyone; it leaves the rest.")
                     BurnPoint(symbol: "person.crop.circle.badge.xmark", text: "Its contacts forget it, along with its messages, stories and requests.")
-                    BurnPoint(symbol: "at", text: "Its usernames can't be claimed for 3 months, and the relay forgets they were its.")
+                    BurnPoint(symbol: "at", text: "Its usernames can't be claimed for 3 months, and the server forgets they were its.")
                 }
                 BurnConfirmField(confirm: $confirm)
                 if let problem {
@@ -607,7 +607,7 @@ struct PersonaBurnSheet: View {
                 try await model.burnPersona(persona)
                 dismiss()
             } catch {
-                problem = "Can't reach the relay, so nothing was burned yet. Check your connection and try again."
+                problem = "Can't connect right now, so nothing was burned. Check your internet and try again."
             }
             working = false
         }
@@ -662,13 +662,13 @@ struct LockedLeaveSheet: View {
             do {
                 try await model.leaveFromLock(burning: burning, recoveryCode: code)
             } catch AppModel.LeaveError.wrongRecoveryCode {
-                problem = "That isn't the recovery code of the account on this device"
+                problem = "That isn't the recovery code for the account on this iPhone. Check each word and try again."
             } catch AppModel.LeaveError.burnNotSaved {
                 problem = "Your chats are erased, but this device couldn't keep the steps the server still has to take, so your account is still here. Try Burn again."
             } catch AppModel.LeaveError.backupNotRemoved {
-                problem = "Your saved backup couldn't be removed from the relay, so nothing was burned. Try again."
+                problem = "Your saved backup couldn't be removed, so nothing was burned. Check your internet and try again."
             } catch {
-                problem = "Can't reach the relay. Check your connection and try again."
+                problem = "Can't connect right now. Check your internet and try again."
             }
             working = false
         }
@@ -730,8 +730,8 @@ private struct BurnPoints: View {
         VStack(alignment: .leading, spacing: 10) {
             BurnPoint(symbol: "bubble.left.and.bubble.right", text: "Every chat is deleted for both sides. Groups you own are deleted for everyone; you leave the rest.")
             BurnPoint(symbol: "person.crop.circle.badge.xmark", text: "Your contacts forget you, along with your messages, stories and requests.")
-            BurnPoint(symbol: "at", text: "Your usernames can't be claimed for 3 months, and the relay forgets they were yours.")
-            BurnPoint(symbol: "server.rack", text: "The relay keeps nothing: no backup, no waiting messages.")
+            BurnPoint(symbol: "at", text: "Your usernames can't be claimed for 3 months, and the server forgets they were yours.")
+            BurnPoint(symbol: "server.rack", text: "The server keeps nothing: no backup, no waiting messages.")
             BurnPoint(symbol: "iphone.gen3", text: "This iPhone is wiped and keeps no trace of it.")
             #if os(iOS)
             BurnPoint(symbol: "bell.slash", text: BurnSheet.pushTokenNote)

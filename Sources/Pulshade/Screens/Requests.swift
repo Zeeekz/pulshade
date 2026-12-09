@@ -194,7 +194,7 @@ struct ContactsView: View {
             } catch AppModel.DirectoryError.invalidHandle {
                 problem = "Usernames are letters, numbers or _"
             } catch AppModel.DirectoryError.unreachable {
-                problem = "Can't reach the relay"
+                problem = "Can't connect right now. Check your internet and try again."
             } catch AppModel.DirectoryError.publicName {
                 found = nil; notFound = false
                 if let check = linkCheck, check.handle == handle {
@@ -206,7 +206,7 @@ struct ContactsView: View {
                     model.openFoundPublicName(handle)
                 }
             } catch {
-                problem = "That profile didn't check out"
+                problem = "This profile couldn't be confirmed as genuine, so it wasn't opened. Ask them for a new link."
             }
             searching = false
         }

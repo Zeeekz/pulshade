@@ -144,7 +144,7 @@ struct NoteReaderSheet: View {
     private func tryOpen() {
         guard !password.isEmpty, !working else { return }
         guard Date() >= NoteAttempts.wait(for: note.id) else {
-            problem = "Wait a few seconds before trying again."
+            problem = "Give it a few seconds, then try again."
             return
         }
         working = true
@@ -157,7 +157,7 @@ struct NoteReaderSheet: View {
                 words = opened; NoteAttempts.opened(note.id)
             } else {
                 let count = NoteAttempts.failed(note.id)
-                problem = count >= 3 ? "Wait a few seconds before trying again." : "That password didn't open it."
+                problem = count >= 3 ? "Give it a few seconds, then try again." : "That password didn't open it. Check it and try again."
             }
         }
     }
@@ -217,7 +217,7 @@ struct NoteEditSheet: View {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             guard let data = try? Data(contentsOf: url), data.count <= 200_000, let read = String(data: data, encoding: .utf8) else {
-                problem = "That isn't a plain text file (or it's too big)."
+                problem = "That file can't be used here. Choose a plain text file under the size limit."
                 return
             }
             text = String(read.prefix(ProfileNote.maxText))
@@ -412,7 +412,7 @@ struct NoteEditSheet: View {
             let words = await Task.detached(priority: .userInitiated) { existing.open(password: attempt) }.value
             working = false
             if let words { text = words; password = attempt; needsUnlock = false; unlockPassword = "" }
-            else { problem = "That password didn't open it." }
+            else { problem = "That password didn't open it. Check it and try again." }
         }
     }
 

@@ -715,7 +715,7 @@ struct HandlesEditor: View {
                 RowDivider()
             }
             if loading {
-                SettingRow("Checking with the relay…") { ProgressView().controlSize(.small) }
+                SettingRow("Checking…") { ProgressView().controlSize(.small) }
             } else if used < AppModel.maxHandles {
                 HStack(spacing: 4) {
                     Text("@").font(.system(size: 15)).foregroundStyle(Ink.faint)
@@ -771,13 +771,13 @@ struct HandlesEditor: View {
                     }
                 }
                 if model.data.nameAlerts?.contains(handle) == true {
-                    Label("The server answered for this name with a key that isn't yours. People who look it up may reach someone else.",
+                    Label("This name is showing as someone else's. People who look it up may reach them and not you. Let go of it and claim it again, or pick another.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if model.data.nameSlips?.contains(handle) == true {
-                    Label("The server's record shows this name was moved away from your account without this iPhone letting go of it. People who looked it up meanwhile may have reached someone else.",
+                    Label("This name left your account for a while without you letting go of it. Anyone who looked it up in that time may have reached someone else, so tell the people it matters to.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -854,7 +854,7 @@ struct HandlesEditor: View {
 
     private func load() async {
         loading = true
-        do { held = try await model.heldHandles(); problem = nil } catch { problem = "Can't reach the relay to check which usernames are kept for you" }
+        do { held = try await model.heldHandles(); problem = nil } catch { problem = "Can't connect right now, so your kept usernames couldn't be checked. Try again in a moment." }
         loading = false
     }
 
@@ -869,19 +869,19 @@ struct HandlesEditor: View {
                 draft = ""
                 held.removeAll { $0.handle == handle }
             } catch AppModel.DirectoryError.taken {
-                problem = "@\(handle) is taken"
+                problem = "@\(handle) is taken. Try another."
             } catch AppModel.DirectoryError.reserved {
-                problem = "@\(handle) is reserved"
+                problem = "@\(handle) can't be claimed. Try another."
             } catch AppModel.DirectoryError.held {
-                problem = "@\(handle) was let go of recently, so nobody can claim it yet. It frees up within 3 months"
+                problem = "@\(handle) was let go of recently, so nobody can claim it yet. It frees up within 3 months. Try another for now."
             } catch AppModel.DirectoryError.full {
                 problem = "You've used your \(AppModel.maxHandles) usernames. One you let go of frees up 3 months later"
             } catch AppModel.DirectoryError.invalidHandle {
                 problem = "Use 3–24 letters, numbers or _"
             } catch AppModel.DirectoryError.unreachable {
-                problem = "Can't reach the relay"
+                problem = "Can't connect right now. Check your internet and try again."
             } catch {
-                problem = "Couldn't claim it"
+                problem = "That username couldn't be claimed. Check your internet and try again."
             }
             working = nil
         }
@@ -905,7 +905,7 @@ struct HandlesEditor: View {
             do {
                 try await model.letGo(of: kept.handle)
                 held.removeAll { $0.handle == kept.handle }
-            } catch { problem = "Couldn't let go of @\(kept.handle). Try again when the relay is in reach" }
+            } catch { problem = "Couldn't let go of @\(kept.handle) because there's no connection. Check your internet and try again." }
             working = nil
         }
     }
@@ -990,7 +990,7 @@ private struct LockSettings: View {
     private var wipeFooter: String {
         let backup = model.data.security.keepBackup
             ? "Your recovery code brings back your profile, contacts and groups, never your chats."
-            : "Sealed backup is off, so nothing can be brought back."
+            : "Backup is off, so nothing can be brought back."
         return "After this many wrong guesses in a row, this device is wiped, the same as Detach. \(backup)"
     }
 
@@ -1000,8 +1000,8 @@ private struct LockSettings: View {
             ? "Never auto-locks, not even when \(device) locks."
             : "Also locks when \(device) locks."
         return model.data.security.fullLock
-            ? "\(when) An automatic lock closes everything: your keys leave memory and nothing comes in until you unlock."
-            : "\(when) An automatic lock hides everything but keeps receiving. Your keys stay in memory until you press Lock or turn on Close everything."
+            ? "\(when) An automatic lock closes everything: nothing can be read and nothing comes in until you unlock."
+            : "\(when) An automatic lock hides everything but keeps receiving. For a full lock, press Lock or turn on Close everything."
     }
 
     var body: some View {
@@ -1170,11 +1170,11 @@ struct ChangePasscodeSheet: View {
                 model.openedWithShortSecret = false
                 dismiss()
             } catch AppModel.PasscodeSetupError.wrongCurrent {
-                problem = "The current passcode isn't right"
+                problem = "The current passcode isn't right. Try again."
             } catch AppModel.PasscodeSetupError.inUse {
-                problem = "That passcode is already used"
+                problem = "That passcode is already used on this iPhone. Choose a different one."
             } catch {
-                problem = "Couldn't change it"
+                problem = "That couldn't be changed. Check your internet and try again."
             }
             working = false
         }
@@ -1255,9 +1255,9 @@ private struct BackupSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Backup", back: "Privacy") {
-            SettingsGroup("Sealed backup", footer: "A sealed copy of your profile, contacts, groups and settings (never messages) on the relay. Only your recovery code opens it. Off erases it.") {
-                SettingRow("Keep a sealed backup") {
-                    Toggle("Keep a sealed backup", isOn: Binding(get: { model.data.security.keepBackup },
+            SettingsGroup("Backup", footer: "An encrypted copy of your profile, contacts, groups and settings (never messages) on the server. Only your recovery code opens it. Off erases it.") {
+                SettingRow("Keep a backup") {
+                    Toggle("Keep a backup", isOn: Binding(get: { model.data.security.keepBackup },
                                              set: { v in withAnimation(.snappy) { model.setKeepBackup(v) } }))
                         .toggleStyle(GlowToggleStyle())
                 }
@@ -1351,7 +1351,7 @@ private struct NotificationSettings: View {
             }
             if on {
                 LearnMore(title: "Waking a locked iPhone",
-                          text: "Apple wakes your locked iPhone with a note that only says \"New message\". Apple learns when, and the relay keeps your push token, tied to your mailboxes."
+                          text: "Apple wakes your locked iPhone with a note that only says \"New message\". Apple learns when, and the server keeps the address Apple gives this iPhone for notifications."
                               + (AppModel.lockedDeliveryAvailable ? " With Confirm delivery when locked, the note carries a random one-time code that this iPhone hands back to the server, so friends see the message as delivered. The code means nothing to Apple, and no keys are kept for it." : ""))
             }
             #endif
@@ -1392,7 +1392,7 @@ private struct ChatBackgroundSettings: View {
     var body: some View {
         let theme = model.theme
         let shown = current.shown(in: theme)
-        SettingsGroup("Chat background", footer: "Your photo is kept sealed on this device and isn't part of your backup.") {
+        SettingsGroup("Chat background", footer: "Your photo is kept encrypted on this iPhone and isn't part of your backup.") {
             let columns = [GridItem(.adaptive(minimum: 92), spacing: 12)]
             LazyVGrid(columns: columns, spacing: 12) {
                 ForEach(ChatBackground.Style.builtIn) { style in
@@ -1583,7 +1583,7 @@ private struct NetworkSettings: View {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     VStack(spacing: 0) {
                         RowDivider()
-                        SettingRow("Relay answered") { Self.dim(Self.ago(model.lastRelayReached)) }
+                        SettingRow("Last connected") { Self.dim(Self.ago(model.lastRelayReached)) }
                         RowDivider()
                         SettingRow("Mail received") { Self.dim(Self.ago(model.lastMailReceived)) }
                         RowDivider()
@@ -1650,7 +1650,7 @@ private struct NetworkSettings: View {
                 }
                 LearnMore(title: "About bridges", text: bridgesFooter)
             }
-            SettingsGroup("Route", footer: "What the relay and the hops before it can see.") {
+            SettingsGroup("Route", footer: "What the server and the hops before it can see.") {
                 MenuRow(page: .anonymity, symbol: "eye.slash.fill", color: .hex(0x64D2FF), title: "Anonymity Report",
                         value: nil)
             }
@@ -1705,8 +1705,8 @@ private struct NetworkSettings: View {
     }
 
     private var connectionFooter: String {
-        if model.link == .online { return "Everything is reaching the relay." }
-        if !(torLocked || model.data.security.tor) { return "The relay isn't answering. Messages wait on this device and go out when it does." }
+        if model.link == .online { return "Everything is sending normally." }
+        if !(torLocked || model.data.security.tor) { return "No connection right now. Messages wait on this iPhone and send by themselves." }
         return "Tor can take a minute or two to connect. Messages wait on this device until it does."
     }
 
@@ -1733,8 +1733,8 @@ private struct NetworkSettings: View {
 
     /// A line under the Tor row; the detail is under "What Tor does".
     private var torShortFooter: String {
-        if torLocked { return "Always on: the relay is only reachable over Tor." }
-        if model.data.security.tor && localRelay { return "Can't reach a relay on your own network." }
+        if torLocked { return "Always on: the server is only reachable over Tor." }
+        if model.data.security.tor && localRelay { return "Can't reach a server on your own network." }
         if !model.data.security.tor { return "Off: the server sees your IP address." }
         return "Hides your IP from the server. Slower."
     }
@@ -1754,12 +1754,12 @@ private struct NetworkSettings: View {
     private var torFooter: String {
         if torLocked { return "PULSHADE's server is only reachable over Tor, so Tor is always on. " + Self.torDelivery }
         if model.data.security.tor && localRelay {
-            return "Tor can't reach a relay on your own network, so PULSHADE can't connect. Turn Tor off, or use the relay's onion address."
+            return "Tor can't reach a server on your own network, so PULSHADE can't connect. Turn Tor off, or use the server's onion address."
         }
         if !model.data.security.tor {
             return "Off: faster, but the server sees your IP address (or your VPN's) and can tie your personas together by it."
         }
-        return "Hides your IP from the server; each persona has its own circuit. Slower. " + Self.torDelivery
+        return "Hides your IP address from the server, separately for each persona. Slower. " + Self.torDelivery
     }
 
     /// What Tor costs the people who write to you, as the first-run screen says it (`Onboarding`).
@@ -1777,7 +1777,7 @@ private struct WaitingToSendView: View {
                 let report = model.waitingReport
                 VStack(spacing: 22) {
                     if report.kinds.isEmpty {
-                        SettingsGroup(footer: "Everything has reached the relay.") {
+                        SettingsGroup(footer: "Everything has been sent.") {
                             SettingRow("Waiting") { Self.dim("Nothing") }
                         }
                     } else {
@@ -1785,7 +1785,7 @@ private struct WaitingToSendView: View {
                               footer: "From the last time each one was tried. They're tried again on their own.")
                         group("What it is", report.kinds, footer: nil)
                         group("Who it's for", report.people,
-                              footer: "\(report.mailboxes) \(report.mailboxes == 1 ? "device" : "devices") in all. A friend's old phone that never collects can fill up its mailbox.")
+                              footer: "\(report.mailboxes) \(report.mailboxes == 1 ? "device" : "devices") in all. A friend's old phone that never opens PULSHADE can fill up its inbox.")
                     }
                     SettingsGroup {
                         ActionRow(title: model.retryingRelay ? "Trying…" : "Try again now") { Task { await model.retryRelay() } }
@@ -2047,10 +2047,10 @@ private struct DisguiseSetup: View {
                 else { try await model.setPanic(passcode: passcode) }
                 dismiss()
             } catch AppModel.PasscodeSetupError.inUse {
-                problem = "That passcode is already used"
+                problem = "That passcode is already used on this iPhone. Choose a different one."
                 withAnimation(.default) { shake += 1 }
             } catch {
-                problem = "Couldn't save it"
+                problem = "That couldn't be saved. Try again."
             }
             working = false
         }

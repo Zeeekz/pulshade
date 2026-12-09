@@ -589,7 +589,7 @@ struct RestoreFlow: View {
                 lookup = nil
                 working = false
                 withAnimation(.snappy) {
-                    problem = "The relay didn't answer in time. Try again shortly."
+                    problem = "That took too long. Check your internet and try again."
                 }
             }
             defer { timer.cancel() }
@@ -607,7 +607,7 @@ struct RestoreFlow: View {
                 lookup = nil
                 working = false
                 withAnimation(.snappy) {
-                    problem = "The relay gave an older backup than the one this device last had"
+                    problem = "The backup that came back is older than the one this iPhone last saved, so it wasn't used. Try again in a few minutes."
                         + (date.map { " (it's from \($0.formatted(date: .abbreviated, time: .shortened)))" } ?? "")
                         + ", so it wasn't restored. Try again later."
                 }
@@ -616,7 +616,7 @@ struct RestoreFlow: View {
                 // Restoring without it would start the account over, so it waits until the relay answers.
                 lookup = nil
                 working = false
-                withAnimation(.snappy) { problem = "Can't reach the relay. Check your connection and try again." }
+                withAnimation(.snappy) { problem = "Can't connect right now. Check your internet and try again." }
                 return
             case .unreadable:
                 // Carrying on would start the account over, and the next backup would replace this one.
@@ -677,10 +677,10 @@ private struct LookUpProgress: View {
             let progress = Tor.progress
             let waited = context.date.timeIntervalSince(since)
             VStack(spacing: 3) {
-                Text(!tor ? "Asking the relay for your account…"
+                Text(!tor ? "Finding your account…"
                      : progress < 0 ? "Tor couldn't start."
                      : progress < 100 ? "Connecting to Tor… \(progress)%"
-                     : "Asking the relay for your account, over Tor…")
+                     : "Finding your account, over Tor…")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.dim)
                     .monospacedDigit()
                 if waited > 15 {
@@ -1252,7 +1252,7 @@ struct PrivacyChoice: View {
             }
             group("Links & backup") {
                 toggle("Link previews", $s.linkPreviews, "Builds a preview of a link before you send it, which visits the website. Never with Tor on.")
-                toggle("Sealed backup", $s.keepBackup, "A sealed copy of your profile, contacts and groups (never messages) that only your recovery code opens.")
+                toggle("Backup", $s.keepBackup, "An encrypted copy of your profile, contacts and groups (never messages) that only your recovery code opens.")
             }
             group("Notifications") {
                 toggle("Notifications", $s.notifications,
