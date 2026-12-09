@@ -1,6 +1,8 @@
 import CryptoKit
 import Foundation
+#if canImport(PulshadeShared)
 import PulshadeShared
+#endif
 import SwiftUI
 
 // Pinned messages and polls: what they are, the rules for taking a change from someone else, and sending your own.
