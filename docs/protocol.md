@@ -1032,7 +1032,8 @@ big-endian; hashes travel as standard base64, and a hash spelled any other way t
 *Code: `Tor.swift`, `Bridges.swift`, `Relay.swift`.*
 
 Whenever there is no account on the device (a fresh install, after a Detach or a Burn, before restoring), Pulshade
-asks how to connect, and nothing connects until that is answered. Tor is chosen already. The screen lists what each
+asks how to connect, and nothing connects until that is answered. Fast is chosen already and marked as recommended (from build 28; Tor was
+chosen already from build 22 to build 27), and Tor is one tap away. The screen lists what each
 choice gives and gives up (`ConnectionTerms`): Tor hides your IP address from the server, but is slower, shows
 "delivered" for messages sent to you only once you open Pulshade, and makes no link previews; Fast is quicker, but the
 server sees your IP address and could tie your personas together by it, and your internet provider sees you use

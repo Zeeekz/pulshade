@@ -54,22 +54,22 @@ struct WelcomeView: View {
     private func go(_ r: Route) { withAnimation(.smooth(duration: 0.45)) { route = r } }
 }
 
-/// The first thing a fresh install asks, before it connects to anything: through Tor, or straight to the server. Tor is
-/// chosen already; Fast is there for anyone who wants it. What each gives and gives up is listed under the choice, and
+/// The first thing a fresh install asks, before it connects to anything: through Tor, or straight to the server. Fast is
+/// chosen already and recommended; Tor is one tap away for anyone who wants the server never to see their IP address. What each gives and gives up is listed under the choice, and
 /// Continue waits until the person ticks that they understand it (a new choice needs a new tick).
 struct ConnectionChoice: View {
     var chosen: (_ tor: Bool) -> Void
-    @State private var tor = true
+    @State private var tor = false
     @State private var agreed = false
 
     var body: some View {
         OnboardingPage(title: "How should PULSHADE connect?",
-                       subtitle: "Tor is set for you, and it's the one we recommend. You can change it later in Settings.", back: nil) {
+                       subtitle: "Fast is set for you and suits most people. Choose Tor if the server should never see your IP address. You can change it later in Settings.", back: nil) {
             VStack(spacing: 14) {
-                option(symbol: "lock.shield.fill", title: "Private, through Tor (recommended)",
+                option(symbol: "bolt.fill", title: "Fast (recommended)",
+                       detail: "Quick, and friends see their messages as delivered straight away. The server sees your IP address and roughly where you are.", tor: false)
+                option(symbol: "lock.shield.fill", title: "Most private, through Tor",
                        detail: "The server never sees your IP address. Slower, and friends see their messages as delivered only once you open the app.", tor: true)
-                option(symbol: "bolt.fill", title: "Fast, less private",
-                       detail: "Quicker, but the server sees your IP address and roughly where you are.", tor: false)
                 ConnectionTradeOffs(tor: tor)
                 AgreeBox(text: tor ? "I understand Tor's trade-offs" : "I understand what Fast gives away", agreed: $agreed)
             }

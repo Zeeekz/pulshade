@@ -110,7 +110,7 @@ Removing a friend erases yours for them. Otherwise each is replaced every 5 to 1
 throwaway key and carries your handle only if you add it.
 
 **Network information.** Over Tor, the server sees a made-up address for each connection, not your IP address. If you
-turn Tor off in Settings, the server sees your IP address and roughly where you are, and your personas could be tied
+connect on Fast (set at the start unless you choose Tor, and changeable in Settings), the server sees your IP address and roughly where you are, and your personas could be tied
 together by it. To limit abuse, the server counts requests per sender using a hash of the address with a salt that is
 replaced every hour (once a day for limits that count by the day). It never keeps the address itself: there is no request log, and the web proxy in front of the
 server keeps no access log. On Fast your address is still in the server's memory while you're connected, and a server
@@ -251,7 +251,7 @@ announcements. The code and documentation show what the app does at any time.
   copying chats or settings between your own devices are gone, so nothing about your account is sent to another device
   of yours. Devices linked on an older build are signed out after the update, and your contacts are told they're gone.
 - **Build 22 (who talks to whom):** Tor is chosen already on the first screen (Fast is still there, with what it shows the
-  server said plainly); typing indicators are off for new accounts; the second tick comes 5 to 20 seconds (1 to 5 from build 27) after a message
+  server said plainly; from build 28 Fast is the one chosen already and Tor is one tap away); typing indicators are off for new accounts; the second tick comes 5 to 20 seconds (1 to 5 from build 27) after a message
   arrives, on a connection of its own; each chat's mailbox moves every week; files are padded to size steps and pictures
   sent as files lose their hidden details and their name; the wake-up token's link to your mailboxes, and that it outlives
   a Burn on an iPhone, are said plainly.

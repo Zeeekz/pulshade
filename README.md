@@ -11,9 +11,9 @@ Built by Zeekz.
 
 - **Nothing to sign up with.** Your account is a set of keys made on your device. A recovery code is the only way
   back in.
-- **Tor, built in and on by default.** With Tor on, everything goes through Tor to Pulshade's onion server, so the
-  server never learns your IP address. Nothing to install. Fast is there if you choose it, and the app tells you first
-  what it gives away.
+- **Tor, built in.** With Tor on, everything goes through Tor to Pulshade's onion server, so the
+  server never learns your IP address. Nothing to install. The app asks at the start: Fast is set for you (quicker, but
+  the server sees your IP address) and Tor is one tap away, with what each gives and gives up said first.
 - **End-to-end encrypted, with post-quantum protection.** Every chat uses a Double Ratchet (the design Signal uses),
   started with a handshake that mixes X25519 and ML-KEM-768 and refreshed with new post-quantum keys as you chat.
   In a one-to-one chat nothing you say is signed, so a message can't be proven to anyone else (a group post is signed
