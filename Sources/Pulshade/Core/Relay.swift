@@ -457,7 +457,11 @@ struct RelayClient {
     /// Every request goes through here. When one fails over Tor, the lane gets a fresh circuit and connection:
     /// a circuit into an onion service can stay up while carrying nothing, and every request after would hang
     /// on it until it timed out.
-    private func load(_ request: URLRequest, body: Data? = nil, limit: Int = RelayClient.maxResponse) async throws -> (Data, URLResponse) {
+    ///
+    /// A request that only reads (a GET) and failed because the connection itself broke, not because it ran out of
+    /// time, is made once more on the fresh connection before anyone is told: a connection the system kept alive
+    /// across a network change is the usual cause, and the second try goes through.
+    private func load(_ request: URLRequest, body: Data? = nil, limit: Int = RelayClient.maxResponse, again: Bool = false) async throws -> (Data, URLResponse) {
         let name = sessionName
         var request = request
         if Tor.uses(base), !isEstablished { request.timeoutInterval = max(request.timeoutInterval, Self.firstRequestTimeout) }
@@ -505,10 +509,17 @@ struct RelayClient {
                     return used
                 }
                 retired?.finishTasksAndInvalidate()
+                if !again, body == nil, (request.httpMethod ?? "GET") == "GET",
+                   let code = (error as? URLError)?.code, Self.brokenConnection.contains(code) {
+                    return try await load(request, body: nil, limit: limit, again: true)
+                }
             }
             throw error
         }
     }
+
+    /// Failures that say the connection broke, as opposed to the server being slow or the phone being offline.
+    private static let brokenConnection: Set<URLError.Code> = [.networkConnectionLost, .cannotConnectToHost, .secureConnectionFailed]
 
     /// Points the lane's next connection at a fresh circuit, leaving those already open alone.
     func freshCircuit() {
