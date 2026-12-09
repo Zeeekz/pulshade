@@ -67,7 +67,7 @@ struct ConnectionChoice: View {
                        subtitle: "Tor is set for you, and it's the one we recommend. You can change it later in Settings.", back: nil) {
             VStack(spacing: 14) {
                 option(symbol: "lock.shield.fill", title: "Private, through Tor (recommended)",
-                       detail: "The server never sees your IP address. Slower.", tor: true)
+                       detail: "The server never sees your IP address. Slower, and friends see their messages as delivered only once you open the app.", tor: true)
                 option(symbol: "bolt.fill", title: "Fast, less private",
                        detail: "Quicker, but the server sees your IP address and roughly where you are.", tor: false)
                 ConnectionTradeOffs(tor: tor)
@@ -127,8 +127,8 @@ enum ConnectionTerms {
     }
 
     static func costs(tor: Bool) -> [String] {
-        tor ? ["Slower: messages can arrive late, and some networks block Tor (Bridges in Settings can help).",
-               "Messages sent to you only show as delivered once you open PULSHADE.",
+        tor ? ["Friends see their messages to you as sent, not delivered, until you open PULSHADE. Notifications are not affected.",
+               "Slower: messages can arrive late, and some networks block Tor (Bridges in Settings can help).",
                "No link previews."]
             : ["The server sees your IP address and roughly where you are, and can tie your personas together by it.",
                "Your internet provider sees you use PULSHADE.",

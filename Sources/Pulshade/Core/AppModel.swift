@@ -13014,6 +13014,24 @@ extension AppModel {
         }
     }
 
+    /// Text pasted in by hand (an invite link copied on the web page before Pulshade was installed, say): the first
+    /// word of it that is a Pulshade link is opened as if it had been tapped. False when none is.
+    func openPasted(_ text: String) -> Bool {
+        for word in text.split(whereSeparator: \.isWhitespace).prefix(50) {
+            guard word.utf8.count <= 4096, let url = URL(string: String(word)) else { continue }
+            if WebLinks.parse(url) != nil || Self.isAppLink(url) {
+                open(url)
+                return true
+            }
+        }
+        return false
+    }
+
+    /// A pulshade:// link with something after it.
+    static func isAppLink(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "pulshade" && url.host()?.isEmpty == false
+    }
+
     /// A pulshade:// link opened from outside: a profile link goes to Contacts, anything else to the scan screen.
     /// Both wait there while Pulshade is locked.
     func open(_ url: URL) {

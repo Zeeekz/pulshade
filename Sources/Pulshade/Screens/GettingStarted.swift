@@ -7,6 +7,8 @@ struct GettingStartedCard: View {
     @Environment(\.theme) private var theme
     var addFriend: () -> Void
     var chooseUsername: () -> Void
+    /// Paste was tapped and the clipboard held no Pulshade link.
+    @State private var nothingToPaste = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -20,6 +22,12 @@ struct GettingStartedCard: View {
             VStack(spacing: 0) {
                 row(symbol: "person.badge.plus", title: "Add a friend",
                     detail: "Show your code, scan theirs, or find their @username.", action: addFriend)
+                RowDivider(inset: 58)
+                row(symbol: "doc.on.clipboard", title: "Paste an invite",
+                    detail: nothingToPaste ? "No invite link is copied. Copy the link you were sent, then tap here."
+                                           : "Were you sent a link? Copy it, then tap here.") {
+                    nothingToPaste = !(Platform.pastedText().map(model.openPasted) ?? false)
+                }
                 RowDivider(inset: 58)
                 if let handle = model.activeProfile.handle {
                     row(symbol: "at", title: "You're @\(handle)",

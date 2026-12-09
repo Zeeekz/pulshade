@@ -1763,7 +1763,7 @@ private struct NetworkSettings: View {
     }
 
     /// What Tor costs the people who write to you, as the first-run screen says it (`Onboarding`).
-    static let torDelivery = "Messages sent to you only show as delivered once you open PULSHADE."
+    static let torDelivery = "Friends see their messages to you as sent, not delivered, until you open PULSHADE. Notifications are not affected."
 }
 
 /// What's waiting on this device to reach the relay: what it is, why it hasn't gone, and who it's for. Nothing here

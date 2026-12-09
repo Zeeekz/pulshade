@@ -196,6 +196,15 @@ enum Platform {
         #endif
     }
 
+    /// The text on the clipboard, read only when the person taps Paste (iOS may ask them first). Nil when there is none.
+    @MainActor static func pastedText() -> String? {
+        #if os(iOS)
+        UIPasteboard.general.string
+        #else
+        nil
+        #endif
+    }
+
     /// Copies text and wipes it from the clipboard later, if nothing else was copied since. It stays on this
     /// device (no Universal Clipboard), and clipboard managers are asked not to keep it. Two minutes unless a
     /// shorter or longer time is given.
