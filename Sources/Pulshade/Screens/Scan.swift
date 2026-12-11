@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The camera on the chat list. It reads a new device's code to link it, or a friend's invite to add them.
+/// The camera on the chat list. It reads a friend's invite to add them, or a one-time chat link.
 /// Also opens with a code the system Camera handed over through a pulshade:// link.
 struct ScanSheet: View {
     @Environment(AppModel.self) private var model
@@ -19,9 +19,7 @@ struct ScanSheet: View {
         SheetBody(width: 420) {
             VStack(spacing: 16) {
                 SheetHeader(symbol: "qrcode.viewfinder", title: "Scan a code")
-                if model.pendingLink != nil {
-                    LinkApproval()
-                } else if let pending {
+                if let pending {
                     confirmation(pending.preview)
                 } else if let added {
                     VStack(spacing: 10) {
@@ -46,17 +44,16 @@ struct ScanSheet: View {
                     .frame(width: 260, height: 260)
                     .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(theme.accent.opacity(scanning ? 0.6 : 0.2), lineWidth: 1.5))
                     if let problem {
-                        Text(branded: problem).font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
+                        ProblemText(problem)
                             .multilineTextAlignment(.center)
                     }
-                    Text("Point it at the code on a new device you're logging in to, or at a friend's invite.")
+                    Text("Point it at your friend's invite code.")
                         .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
                     if !scanning {
                         Button("Try again") { start() }.buttonStyle(PrimaryButtonStyle())
                     }
                 }
             }
-            .animation(.snappy, value: model.pendingLink?.request.deviceID)
             .animation(.snappy, value: added?.fingerprint)
             .animation(.snappy, value: pending?.text)
         }
@@ -80,8 +77,31 @@ struct ScanSheet: View {
     }
 
     /// Nothing happens until you say yes, so a link on a web page or a code on a poster can't add anyone, or
-    /// point Pulshade at a relay, behind your back. Device codes only work from the camera.
+    /// point Pulshade at a relay, behind your back.
     private func use(_ text: String) {
+        // A Pulshade web link (a name, or a code after "#"): opened as the pulshade:// link it stands for.
+        if let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), let target = WebLinks.parse(url) {
+            switch target {
+            case let .name(handle, check):
+                model.openedKeyCheck = check
+                model.openedHandle = handle
+                dismiss()
+                return
+            case let .group(code):
+                model.openedGroupLink = OpenedGroupLink(code: code)
+                dismiss()
+                return
+            case let .invite(code):
+                // Carries on below as the code itself, which waits for a yes.
+                return use(code)
+            case let .chat(link):
+                return use(link.link)
+            case let .short(code):
+                model.openedShort = code
+                dismiss()
+                return
+            }
+        }
         // A profile link (a website's Pulshade button, as a QR code): its profile, with the request button, in Contacts.
         if let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
            let link = DirectoryProfile.handle(fromLink: url) {
@@ -90,16 +110,14 @@ struct ScanSheet: View {
             dismiss()
             return
         }
-        guard let preview = model.inspectCode(text) else {
-            problem = "That isn't a PULSHADE code."
+        // A group's join link: its preview, with Join.
+        if let code = GroupLinkCode(text) {
+            model.openedGroupLink = OpenedGroupLink(code: code)
+            dismiss()
             return
         }
-        if preview.kind == .device {
-            if initial != nil {
-                problem = "Codes for linking a device only work from the camera, pointed at your own new device."
-            } else {
-                carryOut(text)
-            }
+        guard let preview = model.inspectCode(text) else {
+            problem = Invite.problem(with: text)
             return
         }
         pending = (text, preview)
@@ -107,15 +125,14 @@ struct ScanSheet: View {
 
     private func carryOut(_ text: String) {
         pending = nil
-        switch model.useScannedCode(text, fromLink: initial != nil) {
-        case .device: break
+        switch model.useScannedCode(text) {
         case let .contact(contact): added = contact
         case let .chat(id):
             model.requestedConversation = id
             dismiss()
-        case .expired: problem = "This chat link has run out, or has already been used."
-        case .unknown: problem = "That isn't a PULSHADE code."
-        case .refused: problem = "Codes for linking a device only work from the camera, pointed at your own new device."
+        case .expired: problem = "This chat link has run out or was already used. Ask them for a new one."
+        case .unknown: problem = Invite.problem(with: text)
+        case .outdated: problem = Invite.outdatedNotice
         }
     }
 
@@ -124,17 +141,16 @@ struct ScanSheet: View {
         let (symbol, title, detail): (String, String, String) = switch preview.kind {
         case .contact: ("person.crop.circle.badge.plus", "Add this person?",
                         "They'll see your name and picture as \(persona).")
-        case .channel: ("megaphone", "Follow this channel?", "Its owner will see your name and picture as \(persona).")
+        case .channel: ("megaphone", "Follow this channel?", "Its staff will see your name and picture as \(persona).")
         case let .chat(endsAt): ("timer", "Join this one-time chat?",
                                  "You'll join as a throwaway identity, wiped \(endsAt.formatted(.relative(presentation: .named))).")
-        case .device: ("iphone.gen3", "", "")
         }
         return VStack(spacing: 12) {
             Image(systemName: symbol).font(.system(size: 40, weight: .light)).foregroundStyle(theme.accent)
             Text(title).font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.text)
             Text(detail).font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
             if let relay = preview.relay {
-                Text(branded: "This uses another relay, \(URL(string: relay)?.host() ?? relay). Whoever runs it will see your connection whenever PULSHADE checks for messages.")
+                Text(branded: "This uses another server, \(URL(string: relay)?.host() ?? relay). Whoever runs it will see your connection whenever PULSHADE checks for messages.")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange).multilineTextAlignment(.center)
             }
             HStack(spacing: 10) {
@@ -153,47 +169,5 @@ struct ScanSheet: View {
             }
         }
         .transition(.opacity)
-    }
-}
-
-/// "Link this device?", for a new device that scanned your code or whose code you scanned.
-struct LinkApproval: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        if let pending = model.pendingLink {
-            VStack(spacing: 14) {
-                Image(systemName: Platform.isPhone ? "laptopcomputer.and.iphone" : "iphone.gen3")
-                    .font(.system(size: 40, weight: .light)).foregroundStyle(theme.accent)
-                Text("Link “\(pending.request.name)”?")
-                    .font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.text)
-                Text("It gets your account, contacts, groups and personas. Only link devices you own.")
-                    .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
-                VStack(spacing: 4) {
-                    Text(pending.request.checkCode)
-                        .font(.system(size: 24, weight: .semibold, design: .monospaced)).foregroundStyle(Ink.text)
-                    Text("Link only if your new device shows these same digits.")
-                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange).multilineTextAlignment(.center)
-                }
-                .padding(.vertical, 4)
-                HStack(spacing: 10) {
-                    Button("Cancel") {
-                        model.cancelLink()
-                        dismiss()
-                    }
-                    .buttonStyle(.plain).foregroundStyle(Ink.dim)
-                    Button {
-                        model.approveLink()
-                        dismiss()
-                    } label: {
-                        Text("Link").font(.system(size: 13, weight: .semibold)).padding(.horizontal, 16)
-                    }
-                    .buttonStyle(GlowButtonStyle(size: 34))
-                }
-            }
-            .transition(.opacity)
-        }
     }
 }

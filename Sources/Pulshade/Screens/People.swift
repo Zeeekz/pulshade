@@ -1,12 +1,18 @@
 import SwiftUI
 
-/// Swap invites: share yours as a QR code or link, or add someone from theirs (a contact or a channel).
+/// Add a friend: share your invite as a QR code or link, add someone from theirs (a contact or a channel), or
+/// find them by @username. The one place for all three, so nobody needs a username to be reached.
 struct PeopleView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     var openChat: (Conversation.ID) -> Void
     /// Off only for rendering the page to an image, which can't draw a scroll view.
     var scrolls = true
+    /// Opened from the Account tab on iPhone: a page with a back button, not a tab of its own.
+    var inSettings = false
+    /// Opened as a sheet from the chat list, Contacts or the New menu.
+    var inSheet = false
+    @Environment(\.dismiss) private var dismiss
 
     @State private var invite = ""
     @State private var theirCode = ""
@@ -15,12 +21,23 @@ struct PeopleView: View {
     @State private var added: Contact?
     @State private var copied = false
     @State private var scanning = false
+    @State private var username = ""
 
     private var parsed: Invite? { Invite(code: theirCode) }
 
     var body: some View {
         Group {
-            if scrolls { ScrollView { content }.scrollIndicators(.never) } else { content }
+            if inSettings { SettingsScreen(title: "Add a friend") { VStack(spacing: 20) { mine; theirs } } }
+            else if inSheet {
+                SheetBody(width: 440) {
+                    VStack(spacing: 20) {
+                        SheetHeader(symbol: "person.badge.plus", title: "Add a friend")
+                        mine
+                        theirs
+                    }
+                }
+            }
+            else if scrolls { ScrollView { content }.scrollIndicators(.never) } else { content }
         }
             .onAppear { if invite.isEmpty { invite = model.makeInviteCode() } }
             .sheet(isPresented: $scanning) { ScanSheet() }
@@ -28,8 +45,8 @@ struct PeopleView: View {
 
     private var content: some View {
             VStack(alignment: .leading, spacing: 20) {
-                Heading(title: "Invite")
-                    .padding(.top, Platform.isPhone ? 12 : 38)
+                Heading(title: "Add a friend")
+                    .padding(.top, 12)
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 20) {
                         mine.frame(width: 360)
@@ -41,9 +58,9 @@ struct PeopleView: View {
                     }
                 }
             }
-            .padding(.horizontal, Platform.isPhone ? 16 : 30)
+            .padding(.horizontal, 16)
             .padding(.bottom, 24)
-            .frame(maxWidth: Platform.isPhone ? .infinity : 840, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .frame(maxWidth: .infinity)
     }
 
@@ -52,7 +69,8 @@ struct PeopleView: View {
     private var mine: some View {
         panel {
             VStack(spacing: 18) {
-                QRCode(text: Invite.link(invite), size: 188)
+                // The QR code carries the whole link: a camera reads it at any length, and it puts nothing on the relay.
+                QRCode(text: WebLinks.long(invite), size: 188)
                     .overlay {
                         Avatar(image: model.activeProfile.avatar, seed: model.fingerprint, size: 40)
                             .overlay(Circle().strokeBorder(Ink.text, lineWidth: 3))
@@ -62,21 +80,19 @@ struct PeopleView: View {
                 VStack(spacing: 4) {
                     Text(model.activeProfile.displayName)
                         .font(.system(size: 17, weight: .semibold)).foregroundStyle(Ink.text)
-                    Text(model.activeProfile.handle.map { "@\($0)" } ?? "No public handle")
+                    Text(model.activeProfile.handle.map { "@\($0)" } ?? "No username: this code is how people add you")
                         .font(.system(size: 13)).foregroundStyle(model.activeProfile.handle == nil ? Ink.faint : theme.accent)
                 }
                 HStack(spacing: 10) {
-                    Button {
-                        copyToClipboard(Invite.link(invite), clearAfter: 120)
+                    SharedLinkButtons(target: invite, onCopied: {
                         withAnimation(.snappy) { copied = true }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { copied = false } }
-                    } label: {
+                    }, copyLabel: {
                         Label(copied ? "Copied" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc")
                             .contentTransition(.symbolEffect(.replace))
-                    }
-                    .buttonStyle(PanelButtonStyle())
-                    ShareLink(item: Invite.link(invite)) { Label("Share", systemImage: "square.and.arrow.up") }
-                        .buttonStyle(PanelButtonStyle())
+                    }, shareLabel: {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }, copyStyle: AnyButtonStyle(PanelButtonStyle()), shareStyle: AnyButtonStyle(PanelButtonStyle()))
                     Button { withAnimation(.snappy) { invite = model.makeInviteCode() } } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -87,7 +103,9 @@ struct PeopleView: View {
             }
             .frame(maxWidth: .infinity)
         } footer: {
-            "Each code works for one person. Show it, or send the link, then make a new one for the next."
+            model.activeProfile.handle == nil
+                ? "Show this code or send the link. Someone who uses a sent link arrives as a message request."
+                : "Show this code, send the link, or tell them your @username. Someone who uses a sent link arrives as a message request."
         }
     }
 
@@ -127,9 +145,14 @@ struct PeopleView: View {
                 .modifier(Shake(trigger: shake))
                 .animation(.snappy, value: parsed?.fingerprint)
 
+                if parsed == nil, Invite.isOutdated(theirCode) || Invite.isFromNewer(theirCode) {
+                    Text(Invite.problem(with: theirCode)).font(.system(size: 12)).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if parsed != nil {
                     if parsed?.kind != .channel {
                         TextField("", text: $nickname, prompt: Text("Nickname (optional)").foregroundStyle(Ink.faint))
+                            .autocorrectionDisabled()
                             .textFieldStyle(.plain)
                             .font(.system(size: 14))
                             .foregroundStyle(Ink.text)
@@ -146,11 +169,38 @@ struct PeopleView: View {
                 }
 
                 if let added { addedRow(added).transition(.opacity) }
+
+                HStack(spacing: 10) {
+                    Rectangle().fill(Ink.line).frame(height: 1)
+                    Text("or find their username").font(.system(size: 12)).foregroundStyle(Ink.faint).fixedSize()
+                    Rectangle().fill(Ink.line).frame(height: 1)
+                }
+                HStack(spacing: 6) {
+                    Text("@").font(.system(size: 14)).foregroundStyle(Ink.faint)
+                    TextField("", text: $username, prompt: Text("username").foregroundStyle(Ink.faint))
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 14))
+                        .foregroundStyle(Ink.text)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        #endif
+                        .onSubmit(find)
+                    Button("Find", action: find)
+                        .font(.system(size: 14, weight: .semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(DirectoryProfile.validHandle(username) == nil ? Ink.faint : theme.accent)
+                        .disabled(DirectoryProfile.validHandle(username) == nil)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 46)
+                .background(Ink.raised, in: .rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
             }
             .animation(.snappy, value: parsed != nil)
             .animation(.snappy, value: added?.fingerprint)
         } footer: {
-            "They'll appear in your contacts once their device answers. Nobody can find you this way unless you give them a code."
+            "Someone added by code appears once their device answers. Someone found by username can be messaged straight away."
         }
     }
 
@@ -189,6 +239,14 @@ struct PeopleView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 6)
         }
+    }
+
+    /// Opens their profile in Contacts, where the request is sent from.
+    private func find() {
+        guard let handle = DirectoryProfile.validHandle(username) else { return }
+        username = ""
+        model.openedHandle = handle
+        if inSheet || inSettings { dismiss() }
     }
 
     private func add() {

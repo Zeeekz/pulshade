@@ -1,6 +1,12 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 import UniformTypeIdentifiers
+#if canImport(PulshadeShared)
+import PulshadeShared
+#if os(iOS)
+import UIKit
+#endif
+#endif
 
 /// Tap an avatar to pick a picture; it's resized, re-encoded and stripped of metadata.
 struct AvatarPicker: View {
@@ -8,6 +14,10 @@ struct AvatarPicker: View {
     @Binding var image: Data?
     var seed: String
     var size: CGFloat = 120
+    /// A coloured ring and glow around the picture. They sit under the camera badge so it stays on top.
+    var ring: Color?
+    /// Fills the gap between the picture and its ring, so a banner behind doesn't show through.
+    var ringGap: Color?
     @State private var hover = false
 
     var body: some View {
@@ -15,6 +25,9 @@ struct AvatarPicker: View {
                         onRemove: { withAnimation { image = nil } }, picked: { data in withAnimation(.snappy) { image = data } }) {
             ZStack(alignment: .bottomTrailing) {
                 Avatar(image: image, seed: seed, size: size)
+                    .background { if let ringGap { Circle().fill(ringGap).padding(-5) } }
+                    .overlay { if let ring { Circle().strokeBorder(ring, lineWidth: 3).padding(-5) } }
+                    .shadow(color: (ring ?? .clear).opacity(0.5), radius: ring == nil ? 0 : 22)
                     .scaleEffect(hover ? 1.02 : 1)
                 Image(systemName: image == nil ? "camera.fill" : "arrow.triangle.2.circlepath.camera.fill")
                     .font(.system(size: size * 0.12, weight: .bold))
@@ -32,77 +45,130 @@ struct AvatarPicker: View {
     }
 }
 
-/// A profile's wide picture. Without one: light falling from above in the owner's colour over a faint dot grid, and
-/// one heartbeat across it, placed by the seed so two profiles' banners don't line up.
-struct Banner: View {
-    @Environment(AppModel.self) private var model: AppModel?
-    var image: Data?
-    var seed: String
-    var height: CGFloat = 120
+/// A count with its noun, plural unless there is exactly one: "1 follower", "3 followers".
+func counted(_ count: Int, _ noun: String) -> String { count == 1 ? "1 \(noun)" : "\(count) \(noun)s" }
 
+/// Something went wrong, said in one quiet line under the control it belongs to.
+struct ProblemText: View {
+    var text: String
+    init(_ text: String) { self.text = text }
     var body: some View {
-        ZStack {
-            if let image, let picture = PlatformImage(data: image) {
-                Image(platformImage: picture).resizable().scaledToFill()
-            } else {
-                let tint = Signature.tint(for: seed, model: model)
-                GeometryReader { geo in
-                    ZStack {
-                        Ink.raised
-                        EllipticalGradient(colors: [tint.opacity(0.30), tint.opacity(0.08), .clear],
-                                           center: UnitPoint(x: 0.5, y: -0.15), startRadiusFraction: 0, endRadiusFraction: 0.75)
-                        DotGrid(spacing: 16)
-                            .mask(LinearGradient(colors: [.white, .white.opacity(0.2)], startPoint: .top, endPoint: .bottom))
-                            .opacity(Ink.scheme == .light ? 0.5 : 0.8)
-                        WidePulseLine(at: 0.2 + 0.6 * CGFloat(abs(seed.stableHash) % 1000) / 1000)
-                            .stroke(tint.opacity(0.75), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                            .frame(height: geo.size.height * 0.36)
-                            .frame(maxHeight: .infinity)
-                            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.18),
-                                                         .init(color: .white, location: 0.82), .init(color: .clear, location: 1)],
-                                                 startPoint: .leading, endPoint: .trailing))
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: height)
-        .clipShape(.rect(cornerRadius: 16))
+        Text(branded: text)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// Your banner, tap to choose and frame a new one.
-struct BannerPicker: View {
-    @Environment(\.theme) private var theme
-    @Binding var image: Data?
-    var seed: String
-    var height: CGFloat = 130
+/// Something that can't be undone, waiting for a yes.
+struct Pending: Identifiable {
+    let id = UUID()
+    var title: String
+    var message: String?
+    var confirm: String
+    var run: () -> Void
+}
+
+extension View {
+    /// Asks before running whatever is put in `pending`.
+    func confirms(_ pending: Binding<Pending?>) -> some View {
+        confirmationDialog(pending.wrappedValue?.title ?? "",
+                           isPresented: Binding(get: { pending.wrappedValue != nil }, set: { if !$0 { pending.wrappedValue = nil } }),
+                           titleVisibility: .visible, presenting: pending.wrappedValue) { asked in
+            Button(asked.confirm, role: .destructive) { asked.run() }
+        } message: { asked in
+            if let message = asked.message { Text(branded: message) }
+        }
+    }
+}
+
+/// Copies text and, unless told otherwise, wipes it from the clipboard two minutes later. Links and codes that name
+/// a mailbox or group otherwise sit in the clipboard, and in whatever a clipboard manager keeps, indefinitely.
+@MainActor func copyToClipboard(_ text: String, clearAfter seconds: Double? = 120) {
+    Platform.copy(text, clearAfter: seconds)
+}
+
+/// Shows the system share sheet for some text.
+@MainActor func presentShareSheet(_ text: String) {
+    #if os(iOS)
+    guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+          var top = scene.keyWindow?.rootViewController else { return }
+    while let next = top.presentedViewController { top = next }
+    let sheet = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    sheet.popoverPresentationController?.sourceView = top.view
+    top.present(sheet, animated: true)
+    #endif
+}
+
+/// Copy and Share for a code: the short link (pulsh.me/i/…) is put up on the relay only when one is tapped, never just
+/// because a screen opened, and both wait the moment that takes. The long link goes if it can't be put up.
+struct SharedLinkButtons<CopyLabel: View, ShareLabel: View>: View {
+    @Environment(AppModel.self) private var model
+    let target: String
+    var onCopied: () -> Void = {}
+    @ViewBuilder var copyLabel: () -> CopyLabel
+    @ViewBuilder var shareLabel: () -> ShareLabel
+    var copyStyle: AnyButtonStyle? = nil
+    var shareStyle: AnyButtonStyle? = nil
+    @State private var busy = false
 
     var body: some View {
-        ImagePickButton(maxSide: CropFrame.banner.maxSide, crop: .banner, hasImage: image != nil, removeTitle: "Remove banner",
-                        onRemove: { withAnimation { image = nil } }, picked: { data in withAnimation(.snappy) { image = data } }) {
-            Banner(image: image, seed: seed, height: height)
-                .overlay(alignment: .topTrailing) {
-                    Image(systemName: image == nil ? "photo.badge.plus" : "photo.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Ink.onAccent.opacity(0.85))
-                        .frame(width: 30, height: 30)
-                        .background(theme.gradient, in: .circle)
-                        .padding(10)
-                }
-                .contentShape(.rect)
+        styled(Button { run { copyToClipboard($0); onCopied() } } label: { label(copyLabel()) }, copyStyle)
+            .disabled(busy)
+        styled(Button { run { presentShareSheet($0) } } label: { label(shareLabel()) }, shareStyle)
+            .disabled(busy)
+    }
+
+    @ViewBuilder private func styled(_ button: some View, _ style: AnyButtonStyle?) -> some View {
+        if let style { button.buttonStyle(style) } else { button.buttonStyle(.plain) }
+    }
+
+    private func label(_ inner: some View) -> some View {
+        inner.opacity(busy ? 0.4 : 1).overlay { if busy { ProgressView().controlSize(.small) } }
+    }
+
+    private func run(_ then: @escaping (String) -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            let link = await model.linkToShare(target)
+            busy = false
+            then(link)
+        }
+    }
+}
+
+/// Copy alone, for a code, the same way: the short link is put up when it's tapped.
+struct CopyLinkButton<Label: View>: View {
+    @Environment(AppModel.self) private var model
+    let target: String
+    var onCopied: () -> Void = {}
+    @ViewBuilder var label: () -> Label
+    @State private var busy = false
+
+    var body: some View {
+        Button {
+            guard !busy else { return }
+            busy = true
+            Task {
+                let link = await model.linkToShare(target)
+                busy = false
+                copyToClipboard(link)
+                onCopied()
+            }
+        } label: {
+            label().opacity(busy ? 0.4 : 1).overlay { if busy { ProgressView().controlSize(.small) } }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(image == nil ? "Add a banner" : "Change banner")
-        .contextMenu {
-            if image != nil { Button("Remove banner", role: .destructive) { withAnimation { image = nil } } }
-        }
+        .disabled(busy || target.isEmpty)
     }
 }
 
-/// Copies text and wipes it from the clipboard later, if nothing else was copied since.
-@MainActor func copyToClipboard(_ text: String, clearAfter seconds: Double? = nil) {
-    Platform.copy(text, clearAfter: seconds)
+/// Lets a stored button style be chosen at run time.
+struct AnyButtonStyle: ButtonStyle {
+    private let make: (Configuration) -> AnyView
+    init<S: ButtonStyle>(_ style: S) { make = { AnyView(style.makeBody(configuration: $0)) } }
+    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
 struct QRCode: View {
@@ -127,32 +193,6 @@ struct QRCode: View {
         guard let output = filter.outputImage,
               let cg = CIContext().createCGImage(output, from: output.extent) else { return nil }
         return PlatformImage.from(cgImage: cg)
-    }
-}
-
-/// Two panes side by side on the Mac, stacked and scrollable on iPhone.
-struct Split<Leading: View, Trailing: View>: View {
-    @ViewBuilder var leading: Leading
-    @ViewBuilder var trailing: Trailing
-
-    var body: some View {
-        #if os(iOS)
-        ScrollView {
-            VStack(spacing: 28) {
-                leading
-                Rectangle().fill(Ink.line).frame(height: 1)
-                trailing
-            }
-            .padding(.vertical, 12)
-        }
-        .scrollIndicators(.never)
-        #else
-        HStack(spacing: 0) {
-            leading.frame(maxWidth: .infinity)
-            Rectangle().fill(Ink.line).frame(width: 1)
-            trailing.frame(maxWidth: .infinity)
-        }
-        #endif
     }
 }
 
@@ -189,6 +229,7 @@ struct SheetHeader: View {
             Button { dismiss() } label: { Image(systemName: "xmark") }
                 .buttonStyle(IconButtonStyle(size: 30))
                 .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close")
         }
     }
 }
@@ -207,7 +248,7 @@ struct SheetBody<Content: View>: View {
         content
             .padding(24)
             .frame(width: width)
-            .background(Backdrop(intensity: 0.5))
+            .background(Backdrop())
             .preferredColorScheme(Ink.scheme)
         #endif
     }

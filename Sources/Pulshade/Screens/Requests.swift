@@ -14,8 +14,6 @@ struct ContactsView: View {
     @State private var found: DirectoryProfile?
     @State private var notFound = false
     @State private var problem: String?
-    @State private var note = ""
-    @State private var sent = false
     @State private var reporting: ReportSubject?
     @State private var reportingSomeone = false
     @State private var removing: Contact?
@@ -25,6 +23,7 @@ struct ContactsView: View {
     @State private var lookUpWhenFilled = false
     /// From a profile link: the handle and the key check its profile has to match.
     @State private var linkCheck: (handle: String, keyCheck: String)?
+    @State private var addingFriend = false
 
     /// What's typed, as a handle: "@Nova" and "nova" both look up "nova".
     private var handle: String? { DirectoryProfile.validHandle(query) }
@@ -41,22 +40,28 @@ struct ContactsView: View {
             VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 8) {
                     Text("Contacts").font(.system(size: 20, weight: .bold)).foregroundStyle(Ink.text)
-                    if !model.requests.isEmpty {
-                        Text("\(model.requests.count)")
+                    if !model.requests.isEmpty || !model.groupFriendInvites.isEmpty || !model.groupOffers.isEmpty {
+                        Text("\(model.requests.count + model.groupFriendInvites.count + model.groupOffers.count)")
                             .font(.system(size: 12, weight: .bold)).foregroundStyle(Ink.onAccent)
                             .padding(.horizontal, 8).frame(height: 20).background(theme.accent, in: .capsule)
                     }
                     Spacer()
+                    Button { addingFriend = true } label: { Image(systemName: "person.badge.plus") }
+                        .buttonStyle(BarButtonStyle(prominent: true))
+                        .help("Add a friend")
+                        .accessibilityLabel("Add a friend")
                 }
                 searchField
                 if safety { safetyCard }
                 if found != nil || notFound || problem != nil { lookupResult }
                 if !model.requests.isEmpty && query.isEmpty { requestsSection }
+                if !model.groupFriendInvites.isEmpty && query.isEmpty { GroupFriendInvitesSection() }
+                if !model.groupOffers.isEmpty && query.isEmpty { GroupOffersSection() }
                 if !model.sentRequests.isEmpty && query.isEmpty { waitingSection }
                 contactsSection
             }
             .padding(.horizontal, 16)
-            .padding(.top, Platform.isPhone ? 12 : 40)
+            .padding(.top, 12)
             .padding(.bottom, 24)
             .frame(maxWidth: 600)
             .frame(maxWidth: .infinity)
@@ -64,6 +69,7 @@ struct ContactsView: View {
         .scrollIndicators(.never)
         .sheet(item: $reporting) { ReportSheet(subject: $0) }
         .sheet(isPresented: $reportingSomeone) { ReportSheet(subject: nil) }
+        .sheet(isPresented: $addingFriend) { PeopleView(openChat: openChat, inSheet: true) }
         .animation(.snappy, value: found)
         .animation(.snappy, value: notFound)
         .animation(.snappy, value: model.requests.count)
@@ -82,7 +88,7 @@ struct ContactsView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").font(.system(size: 14)).foregroundStyle(Ink.faint)
-                TextField("", text: $query, prompt: Text("Search contacts or find @handle").foregroundStyle(Ink.faint))
+                TextField("", text: $query, prompt: Text("Search contacts or find @username").foregroundStyle(Ink.faint))
                     .textFieldStyle(.plain)
                     .font(.system(size: 15))
                     .foregroundStyle(Ink.text)
@@ -92,7 +98,7 @@ struct ContactsView: View {
                     #endif
                     .onSubmit(search)
                     .onChange(of: query) {
-                        found = nil; notFound = false; problem = nil; sent = false; safety = false
+                        found = nil; notFound = false; problem = nil; safety = false
                         if lookUpWhenFilled { lookUpWhenFilled = false; search() }
                     }
                 if searching { ProgressView().controlSize(.small) }
@@ -110,7 +116,7 @@ struct ContactsView: View {
                 Button(action: search) {
                     HStack(spacing: 10) {
                         Image(systemName: "at").font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Ink.onAccent)
                             .frame(width: 30, height: 30)
                             .background(theme.accent.opacity(0.85), in: .rect(cornerRadius: 8))
                         Text("Find @\(handle)").font(.system(size: 15)).foregroundStyle(Ink.text)
@@ -131,57 +137,14 @@ struct ContactsView: View {
 
     @ViewBuilder private var lookupResult: some View {
         if let found {
-            VStack(spacing: 14) {
-                ProfileCard(profile: found)
-                if let earlier = model.earlierOwner(of: found) {
-                    Label("@\(found.handle) used to be \(earlier.displayName). This is a different account.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if model.isMine(found.fingerprint) {
-                    Label("That's you", systemImage: "person.crop.circle.badge.checkmark")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Ink.dim)
-                } else if let known = model.visibleContacts.first(where: { $0.fingerprint == found.fingerprint }) {
-                    Button { message(known) } label: { Label("Message", systemImage: "bubble.left.fill") }
-                        .buttonStyle(PrimaryButtonStyle())
-                } else if sent || model.sentRequests.contains(where: { $0.fingerprint == found.fingerprint }) {
-                    Label("Request sent", systemImage: "paperplane.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(theme.accent)
-                    // A request can go missing (a relay restart), or they may still think you're friends:
-                    // sending it again gets it there, and an existing friend reconnects straight away.
-                    if !sent {
-                        Button("Send again", action: request)
-                            .buttonStyle(.plain)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Ink.dim)
-                    }
-                } else {
-                    TextField("", text: $note, prompt: Text("Add a note (optional)").foregroundStyle(Ink.faint))
-                        .textFieldStyle(LargeFieldStyle())
-                        .onSubmit(request)
-                    Button(action: request) { Label("Send request", systemImage: "person.crop.circle.badge.plus") }
-                        .buttonStyle(PrimaryButtonStyle())
-                }
-                if !model.isMine(found.fingerprint) {
-                    Button("Report @\(found.handle)") {
-                        reporting = ReportSubject(key: found.signingKey, handle: found.handle, name: found.name)
-                    }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Ink.faint)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            FoundProfileView(profile: found, openChat: openChat)
+                .padding(.horizontal, -16)
+                .transition(.opacity.combined(with: .scale(scale: 0.97)))
         } else if notFound {
-            Text("No one has @\(handle ?? query). Handles are exact, so check the spelling.")
+            Text("No one has @\(handle ?? query). Usernames are exact, so check the spelling.")
                 .font(.system(size: 13)).foregroundStyle(Ink.dim)
         } else if let problem {
-            Text(branded: problem).font(.system(size: 13, weight: .medium)).foregroundStyle(.orange)
+            ProblemText(problem)
         }
     }
 
@@ -229,20 +192,24 @@ struct ContactsView: View {
                     problem = "This link was for a different account than the one using @\(handle) now"
                 }
             } catch AppModel.DirectoryError.invalidHandle {
-                problem = "Handles are letters, numbers or _"
+                problem = "Usernames are letters, numbers or _"
             } catch AppModel.DirectoryError.unreachable {
-                problem = "Can't reach the relay"
+                problem = "Can't connect right now. Check your internet and try again."
+            } catch AppModel.DirectoryError.publicName {
+                found = nil; notFound = false
+                if let check = linkCheck, check.handle == handle {
+                    // A profile link made for a person, but the name is a group's or channel's now.
+                    problem = "This link was for a different account than the one using @\(handle) now"
+                } else {
+                    // A group's or channel's name: its join screen.
+                    problem = nil
+                    model.openFoundPublicName(handle)
+                }
             } catch {
-                problem = "That profile didn't check out"
+                problem = "This profile couldn't be confirmed as genuine, so it wasn't opened. Ask them for a new link."
             }
             searching = false
         }
-    }
-
-    private func request() {
-        guard let found, model.sendRequest(to: found, note: note) != nil else { return }
-        note = ""
-        withAnimation(.snappy) { sent = true }
     }
 
     // MARK: Lists
@@ -266,8 +233,16 @@ struct ContactsView: View {
         SettingsGroup("Waiting for them to accept") {
             ForEach(Array(model.sentRequests.enumerated()), id: \.element.id) { i, c in
                 if i > 0 { RowDivider(inset: 66) }
-                ContactRow(contact: c, detail: "Request sent")
-                    .opacity(0.75)
+                HStack(spacing: 0) {
+                    ContactRow(contact: c, detail: "Request sent")
+                        .opacity(0.75)
+                    Button("Cancel") { withAnimation(.snappy) { model.cancelRequest(to: c.fingerprint) } }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Ink.dim)
+                        .padding(.trailing, 14)
+                        .accessibilityLabel("Cancel request to \(c.displayName)")
+                }
             }
         }
     }
@@ -277,15 +252,19 @@ struct ContactsView: View {
             VStack(spacing: 10) {
                 Constellation(symbol: "person.2", text: query.isEmpty ? "No contacts yet" : "No contacts match")
                 if query.isEmpty {
-                    Text("Find people by their @handle above, or share your invite code from the Invite tab.")
+                    Text("Find someone by their @username above, or swap codes with them: no username needed.")
                         .font(.system(size: 12)).foregroundStyle(Ink.faint)
                         .multilineTextAlignment(.center)
+                    Button { addingFriend = true } label: { Label("Add a friend", systemImage: "person.badge.plus") }
+                        .buttonStyle(SecondaryButtonStyle())
+                        .frame(maxWidth: 240)
+                        .padding(.top, 6)
                 }
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 30)
         } else {
-            SettingsGroup(query.isEmpty ? "\(contacts.count) contacts" : "Matching contacts") {
+            SettingsGroup(query.isEmpty ? (contacts.count == 1 ? "1 contact" : "\(contacts.count) contacts") : "Matching contacts") {
                 ForEach(Array(contacts.enumerated()), id: \.element.id) { i, c in
                     if i > 0 { RowDivider(inset: 66) }
                     Button { message(c) } label: { ContactRow(contact: c, detail: nil) }
@@ -324,7 +303,7 @@ struct ContactsView: View {
 /// What removing a contact does, in plain words.
 enum RemoveContact {
     static func title(_ contact: Contact) -> String { "Remove \(contact.displayName)?" }
-    static let detail = "They're taken out of your contacts on all your devices, and your chat is deleted for both of you. "
+    static let detail = "They're taken out of your contacts, and your chat is deleted for both of you. "
         + "They can only reach you again with a new invite or request."
 }
 
@@ -358,55 +337,9 @@ private struct ContactRow: View {
     }
 }
 
-/// Someone's public profile: art, name, bio and handle.
-private struct ProfileCard: View {
-    @Environment(\.theme) private var theme
-    var profile: DirectoryProfile
-
-    var body: some View {
-        let tint = Signature.color(profile.color, seed: profile.fingerprint)
-        VStack(spacing: 12) {
-            VStack(spacing: -48) {
-                Banner(image: profile.banner, seed: profile.fingerprint, height: 110)
-                Avatar(image: profile.avatar, seed: profile.fingerprint, size: 96)
-                    .overlay(Circle().strokeBorder(tint, lineWidth: 3).padding(-5))
-                    .shadow(color: tint.opacity(0.6), radius: 24)
-            }
-            HStack(spacing: 6) {
-                Text(profile.name.isEmpty ? "Anonymous" : profile.name)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Ink.text)
-            }
-            HStack(spacing: 6) {
-                Text("@\(profile.handle)")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(tint)
-                if profile.isCreator {
-                    Label("Creator", systemImage: "checkmark.seal.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Ink.onAccent.opacity(0.85))
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(theme.gradient, in: .capsule)
-                        .help("This handle can only belong to PULSHADE's creator")
-                }
-            }
-            if !profile.bio.isEmpty {
-                Text(LinkPreviews.linked(profile.bio))
-                    .font(.system(size: 13))
-                    .foregroundStyle(Ink.dim)
-                    .tint(tint)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 300)
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: Platform.isPhone ? .infinity : 340)
-        .glass(14)
-    }
-}
-
 private struct RequestRow: View {
     @Environment(\.theme) private var theme
+    @Environment(AppModel.self) private var model
     var request: FriendRequest
     var accept: () -> Void
     var decline: () -> Void
@@ -423,6 +356,14 @@ private struct RequestRow: View {
                     Text(request.card.name.isEmpty ? "Anonymous" : request.card.name)
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(Ink.text)
+                    if let real = model.lookalike(of: request.card.name, fingerprint: request.fingerprint, persona: request.persona) {
+                        Text("Not your contact \(real)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.red, in: .capsule)
+                            .lineLimit(1)
+                    }
                     Spacer()
                     Text(request.receivedAt.chatStamp).font(.system(size: 11)).foregroundStyle(Ink.faint)
                 }

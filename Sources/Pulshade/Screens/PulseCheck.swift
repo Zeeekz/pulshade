@@ -1,7 +1,9 @@
 import SwiftUI
 
-/// Verify someone face to face: same emoji, same colours, same code on both screens.
-/// Scan their screen with the camera, or compare by eye and confirm.
+/// Verify someone face to face: scan their screen with the camera, or compare all 60 digits by eye and confirm.
+/// The code is each person's own fingerprint side by side (`SafetyCode`), as Signal's safety numbers are, so someone in
+/// the middle would have to make a key matching one person's fingerprint, not two codes matching each other. The emoji
+/// and colours are a quick look only and never verify anyone.
 struct PulseCheckView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
@@ -15,7 +17,15 @@ struct PulseCheckView: View {
     @State private var result: Bool?
 
     private var mine: String { model.me(persona)?.fingerprint ?? "" }
-    private var code: SafetyCode { SafetyCode(mine: mine, theirs: fingerprint) }
+    private var code: SafetyCode {
+        let me = model.me(persona)
+        return SafetyCode(mine: .init(account: mine, signing: me?.card.signing ?? Data(), agreement: me?.card.agreement ?? Data(),
+                                      pq: me?.pq.pin),
+                          theirs: .init(account: fingerprint, signing: contact?.signingKey ?? Data(),
+                                        agreement: contact?.agreementKey ?? Data(), pq: contact?.pq))
+    }
+    /// Their QR code was from an app before per-person fingerprints.
+    @State private var outdated = false
     private var contact: Contact? { model.contact(fingerprint, in: persona) }
     private var verified: Bool { contact?.verified ?? false }
 
@@ -28,7 +38,7 @@ struct PulseCheckView: View {
                     Avatar(image: model.profile(for: persona).avatar, seed: mine, size: 64)
                     BeatBridge(colors: code.colors, success: verified || result == true)
                         .frame(width: 180, height: 64)
-                    Avatar(image: contact?.avatar, seed: fingerprint, size: 64)
+                    Avatar(image: contact?.avatar, seed: fingerprint, size: 64, showsStory: false)
                 }
 
                 VStack(spacing: 8) {
@@ -38,7 +48,7 @@ struct PulseCheckView: View {
                                 Text(code.emoji[i]).font(.system(size: 28))
                                     .frame(width: 46, height: 48)
                                     .glass(12)
-                                    .phaseAnimator([0.0, -4.0, 0.0]) { v, y in v.offset(y: y) } animation: { _ in
+                                    .phaseAnimator(Platform.reduceMotion ? [0.0] : [0.0, -4.0, 0.0]) { v, y in v.offset(y: y) } animation: { _ in
                                         .easeInOut(duration: 0.4).delay(Double(i) * 0.06 + 2)
                                     }
                             }
@@ -61,15 +71,24 @@ struct PulseCheckView: View {
                 }
                 .frame(height: 200)
 
-                Text(code.digits.joined(separator: "  "))
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Ink.faint)
-                    .textSelection(.enabled)
+                VStack(spacing: 6) {
+                    let digits = code.digits
+                    Text(stride(from: 0, to: digits.count, by: 4).map { digits[$0..<min($0 + 4, digits.count)].joined(separator: "  ") }
+                        .joined(separator: "\n"))
+                        .font(.system(size: 16, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Ink.text)
+                        .multilineTextAlignment(.center)
+                        .textSelection(.enabled)
+                    Text("To verify, scan their screen or check all 60 digits match. The emoji are only a quick look. If theirs shows 30 digits, they need to update Pulshade first.")
+                        .font(.system(size: 12)).foregroundStyle(Ink.dim)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if let result {
                     HStack(spacing: 8) {
                         Image(systemName: result ? "checkmark.seal.fill" : "xmark.octagon.fill")
-                        Text(result ? "Verified" : "Codes don't match")
+                        Text(result ? "Verified" : outdated ? "\(model.displayName(fingerprint)) needs to update Pulshade first" : "Codes don't match")
                     }
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(result ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Color.red))
@@ -89,8 +108,8 @@ struct PulseCheckView: View {
                     } else {
                         Button { confirm(true) } label: { Image(systemName: "checkmark") }
                             .buttonStyle(GlowButtonStyle(size: 50))
-                            .help("The emoji match")
-                            .accessibilityLabel("The emoji match")
+                            .help("All 60 digits match")
+                            .accessibilityLabel("All 60 digits match")
                     }
                 }
             }
@@ -100,7 +119,9 @@ struct PulseCheckView: View {
         .onChange(of: scanner.found) { _, text in
             guard let text else { return }
             withAnimation(.snappy) { scanning = false }
-            confirm(text == code.scanText)
+            let scanned = code.check(scanned: text)
+            outdated = scanned == .outdated
+            confirm(scanned == .match)
         }
         .onDisappear { scanner.stop() }
     }
@@ -111,11 +132,14 @@ struct PulseCheckView: View {
             scanning = false
         } else {
             result = nil
+            outdated = false
             Task { if await scanner.start() { scanning = true } }
         }
     }
 
     private func confirm(_ match: Bool) {
+        // Without their post-quantum keys the code doesn't cover them, so it can't vouch for this contact.
+        let match = match && contact?.pq != nil
         withAnimation(.snappy) { result = match }
         if match { model.setVerified(fingerprint, true) }
     }
@@ -127,7 +151,7 @@ private struct BeatBridge: View {
     var success: Bool
 
     var body: some View {
-        TimelineView(.animation) { context in
+        TimelineView(.animation(paused: Platform.reduceMotion)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let head = (t.truncatingRemainder(dividingBy: 1.6)) / 1.6 * 1.4
             ZStack {

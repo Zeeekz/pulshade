@@ -5,20 +5,27 @@ import PulshadeShared
 
 /// The pages Settings opens, each from a row on the main list.
 enum SettingsPage: String, Hashable {
-    case profile, handles, privacy, notifications, appearance, devices, network, anonymity, account, updates
+    case profile, myProfile, profilePreview, profileLinks, profileNotes, profileCollectibles, invite, handles, pinned, privacy, privacyLock, privacyHolds, privacyMessages, privacyPasscodes, privacyBackup, blocked, notifications, appearance, storage, network, networkWaiting, anonymity, account
 }
 
 /// Settings, laid out like a phone's own: your profile on top, then a short list of rows,
 /// each opening its own page.
 struct SettingsView: View {
+    /// "1.1", with the build in brackets when it has one of its own ("1.1 (27)"); a build put on a phone straight from
+    /// the Mac is numbered 1, which says nothing.
+    static var versionLine: String? {
+        guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String, !version.isEmpty else { return nil }
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        return build.map { $0.isEmpty || $0 == "1" ? version : "\(version) (\($0))" } ?? version
+    }
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     @State private var path: [SettingsPage] = []
-    @State private var detaching = false
-    @State private var burning = false
     #if DEBUG
     @State private var demoCrop: PendingCrop?
     @State private var demoFrame = CropFrame.avatar
+    @State private var demoCollection = false
+    @State private var demoDetail: Collectible?
     #endif
 
     var body: some View {
@@ -26,54 +33,46 @@ struct SettingsView: View {
             ScrollView {
                 VStack(spacing: 22) {
                     header
-                    SettingsGroup {
-                        MenuRow(page: .profile, symbol: "person.crop.circle.fill", color: .hex(0x3D8BFF), title: "Profile",
-                                value: model.activeProfile.handle.map { "@\($0)" } ?? "Private")
+                    SettingsGroup("Profile") {
+                        MenuRow(page: .profile, symbol: "pencil", color: .hex(0x3D8BFF), title: "Edit profile",
+                                value: model.activeProfile.handle.map { "@\($0)" } ?? "No username")
+                        RowDivider(inset: 54)
+                        MenuRow(page: .invite, symbol: "person.badge.plus", color: .hex(0x30D158), title: "Add a friend",
+                                value: "Code, link or @username")
                     }
-                    SettingsGroup {
+                    SettingsGroup("Security") {
                         MenuRow(page: .privacy, symbol: "lock.fill", color: .hex(0x8E8E93), title: "Privacy & Security")
                         RowDivider(inset: 54)
                         MenuRow(page: .notifications, symbol: "bell.badge.fill", color: .hex(0xFF453A), title: "Notifications",
                                 value: model.data.security.notifications ? "On" : "Off")
-                        RowDivider(inset: 54)
+                    }
+                    SettingsGroup("App") {
                         MenuRow(page: .appearance, symbol: "paintpalette.fill", color: .hex(0x30B0FF), title: "Appearance",
                                 value: model.theme.name)
                         RowDivider(inset: 54)
-                        MenuRow(page: .devices, symbol: "laptopcomputer.and.iphone", color: .hex(0xFF9F0A), title: "Devices",
-                                value: "\(model.linkedDevices.count + 1)")
+                        MenuRow(page: .storage, symbol: "internaldrive.fill", color: .hex(0x8E8E93), title: "Storage",
+                                value: ByteCountFormatter.string(fromByteCount: Int64(model.receivedMediaBytes), countStyle: .file))
                     }
-                    SettingsGroup {
+                    SettingsGroup("Connection") {
                         MenuRow(page: .network, symbol: "antenna.radiowaves.left.and.right", color: .hex(0x30D158), title: "Network",
-                                value: model.link == .online ? "Connected" : "Offline")
-                        RowDivider(inset: 54)
-                        MenuRow(page: .anonymity, symbol: "eye.slash.fill", color: .hex(0x64D2FF), title: "Anonymity Report",
-                                value: anonymityValue)
-                        RowDivider(inset: 54)
+                                value: model.link == .online ? anonymityValue : model.connecting ? "Connecting…" : "Offline")
+                    }
+                    SettingsGroup("Account") {
                         MenuRow(page: .account, symbol: "key.fill", color: .hex(0xBF5AF2), title: "Account & Recovery")
-                    }
-                    #if os(macOS)
-                    if Updater.enabled {
-                        SettingsGroup {
-                            MenuRow(page: .updates, symbol: "arrow.down.circle.fill", color: .hex(0x2EC4A0), title: "Updates",
-                                    value: Updater.shared.ready ? "Update ready" : "Version \(Updater.version)")
-                        }
-                    }
-                    #endif
-                    SettingsGroup {
-                        ActionRow(title: "Lock") { model.lock() }
-                        RowDivider()
-                        ActionRow(title: "Detach") { detaching = true }
-                        RowDivider()
-                        ActionRow(title: "Burn", destructive: true) { burning = true }
                     }
                     HStack(spacing: 8) {
                         PulseMark(size: 18)
                         Wordmark(size: 9, color: Ink.faint)
+                        // Which version this is, for when someone is asked "what are you on?".
+                        if let version = Self.versionLine {
+                            Text(version).font(.system(size: 10, weight: .medium)).monospacedDigit().foregroundStyle(Ink.faint)
+                                .accessibilityLabel("Version \(version)")
+                        }
                     }
                     .padding(.vertical, 6)
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, Platform.isPhone ? 12 : 40)
+                .padding(.top, 12)
                 .padding(.bottom, 24)
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity)
@@ -86,21 +85,28 @@ struct SettingsView: View {
             .navigationDestination(for: SettingsPage.self) { page in
                 Group {
                     switch page {
-                    case .profile: ProfileSettings()
+                    case .profile, .pinned: ProfileEditScreen()
+                    case .myProfile: MyProfileView()
+                    case .profilePreview: MyProfileView(fromEditor: true)
+                    case .profileLinks: SettingsScreen(title: "", back: "Edit") { ProfileLinksEditor() }
+                    case .profileNotes: SettingsScreen(title: "", back: "Edit") { ProfileNotesEditor() }
+                    case .profileCollectibles: SettingsScreen(title: "", back: "Edit") { ShowcaseEditor() }
+                    case .invite: PeopleView(openChat: { model.requestedConversation = $0 }, inSettings: true)
                     case .handles: HandleSettings()
                     case .privacy: PrivacySettings()
+                    case .privacyLock: LockSettings()
+                    case .privacyHolds: HoldTimeSettings()
+                    case .privacyMessages: MessagePrivacySettings()
+                    case .privacyPasscodes: PasscodeSettings()
+                    case .privacyBackup: BackupSettings()
+                    case .blocked: BlockedSettings()
                     case .notifications: NotificationSettings()
                     case .appearance: AppearanceSettings()
-                    case .devices: DevicesSettings()
+                    case .storage: StorageSettings()
                     case .network: NetworkSettings()
+                    case .networkWaiting: WaitingToSendView()
                     case .anonymity: AnonymityReport()
                     case .account: AccountSettings()
-                    case .updates:
-                        #if os(macOS)
-                        UpdateSettings()
-                        #else
-                        EmptyView()
-                        #endif
                     }
                 }
                 #if os(iOS)
@@ -108,52 +114,70 @@ struct SettingsView: View {
                 #endif
             }
         }
-        .sheet(isPresented: $detaching) { DetachSheet() }
-        .sheet(isPresented: $burning) { BurnSheet() }
+        .environment(\.openSettingsPage) { path.append($0) }
         #if DEBUG
         .onAppear {
             // Screenshots: PULSHADE_DEMO_SETTINGS=privacy opens that page.
             if AppModel.demoRequested, let raw = ProcessInfo.processInfo.environment["PULSHADE_DEMO_SETTINGS"],
                let page = SettingsPage(rawValue: raw) { path = [page] }
-            // PULSHADE_DEMO_CROP=avatar|banner|story opens the framing editor on a sample picture.
+            // PULSHADE_DEMO_CROP=avatar|story opens the framing editor on a sample picture.
             if AppModel.demoRequested, let kind = ProcessInfo.processInfo.environment["PULSHADE_DEMO_CROP"],
                let art = ImageRenderer(content: GenerativeArt(seed: "crop").frame(width: 1200, height: 900)).cgImage {
-                demoFrame = kind == "banner" ? .banner : kind == "story" ? .story : .avatar
+                demoFrame = kind == "story" ? .story : .avatar
                 demoCrop = PendingCrop(image: .from(cgImage: art))
             }
         }
         .cropper($demoCrop, frame: demoFrame) { _ in }
+        .onAppear {
+            // PULSHADE_DEMO_SHEET=collection opens your collection; =detail the rarest copy's card.
+            guard AppModel.demoRequested, let sheet = ProcessInfo.processInfo.environment["PULSHADE_DEMO_SHEET"] else { return }
+            if sheet == "collection" { demoCollection = true }
+            if sheet == "detail" { demoDetail = model.collection(for: model.activePersona).first }
+        }
+        .sheet(isPresented: $demoCollection) { NavigationStack { CollectionScreen() } }
+        .sheet(item: $demoDetail) { copy in CollectibleDetail(copy: copy, isMine: true) }
         #endif
     }
 
     private var anonymityValue: String {
         guard let relay = URL(string: model.data.relay) else { return "Direct" }
-        if Tor.isOnion(relay) { return "Tor" }
+        if Tor.isOnion(relay) && AppData.directRelay == nil { return "Tor" }
         let local = relay.host().map { Invite.isLocal($0.lowercased()) } ?? false
         return model.data.security.tor ? (local ? "Offline" : "Tor") : "Direct"
     }
 
-    /// Picture, name and @handle, centred, as the top of the page.
+    /// Your card at the top of the page: picture, name and @handle. A tap opens your profile as others see it.
     private var header: some View {
-        VStack(spacing: 10) {
-            VStack(spacing: -46) {
-                Banner(image: model.activeProfile.banner, seed: model.fingerprint, height: 110)
-                AvatarPicker(image: Binding(get: { model.activeProfile.avatar },
-                                            set: { v in model.updateProfile { $0.avatar = v } }),
-                             seed: model.fingerprint, size: 92)
-                    .background(Circle().fill(Ink.base).padding(-4))
+        NavigationLink(value: SettingsPage.myProfile) {
+            HStack(spacing: 14) {
+                Avatar(image: model.activeProfile.avatar, seed: model.fingerprint, size: 64, showsStory: false)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.activeProfile.displayName)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(Ink.text)
+                        .lineLimit(1)
+                    Text(model.activeProfile.handle.map { "@\($0)" } ?? "No username")
+                        .font(.system(size: 14))
+                        .foregroundStyle(model.activeProfile.handle == nil ? Ink.faint : theme.accent)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.faint)
             }
-            HStack(spacing: 6) {
-                Text(model.activeProfile.displayName)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(Ink.text)
+            .padding(14)
+            .background {
+                ZStack(alignment: .top) {
+                    Ink.surface
+                    LinearGradient(colors: [theme.accent.opacity(theme.scheme == .light ? 0.12 : 0.18), theme.accent.opacity(0)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                }
             }
-            Text(model.activeProfile.handle.map { "@\($0)" } ?? "Private profile")
-                .font(.system(size: 14))
-                .foregroundStyle(model.activeProfile.handle == nil ? Ink.dim : theme.accent)
+            .clipShape(.rect(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Ink.line))
+            .contentShape(.rect(cornerRadius: 18))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 8)
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(model.activeProfile.displayName), view profile")
     }
 }
 
@@ -190,38 +214,90 @@ private struct MenuRow: View {
     }
 }
 
-/// A rounded block of rows.
+/// A rounded block of rows. What it does isn't spelled out under it: an "i" by its title opens the explanation, so the
+/// page stays short and anyone who wants the detail is one tap from it.
 struct SettingsGroup<Content: View>: View {
     var title: String?
     var footer: String?
+    /// A live status line that stays under the group (how the connection is doing), unlike the explanation.
+    var note: String?
     @ViewBuilder var content: Content
 
-    init(_ title: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String? = nil, footer: String? = nil, note: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
         self.footer = footer
+        self.note = note
         self.content = content()
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if let title {
-                Text(title.uppercased())
-                    .font(.system(size: 11, weight: .medium))
-                    .tracking(0.4)
-                    .foregroundStyle(Ink.faint)
-                    .padding(.leading, 14)
+            if title != nil || footer != nil {
+                HStack(spacing: 6) {
+                    if let title {
+                        Text(title.uppercased())
+                            .font(.system(size: 11, weight: .medium))
+                            .tracking(0.4)
+                            .foregroundStyle(Ink.faint)
+                    }
+                    if let footer { InfoButton(title: title ?? "About this", text: footer) }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 14)
             }
             VStack(spacing: 0) { content }
                 .background(Ink.surface, in: .rect(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
-            if let footer {
-                Text(branded: footer)
+            if let note {
+                Text(branded: note)
                     .font(.system(size: 12))
                     .foregroundStyle(Ink.faint)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
             }
         }
+    }
+}
+
+/// A small "i" that opens a setting's explanation in a sheet.
+struct InfoButton: View {
+    var title: String
+    var text: String
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            Image(systemName: "info.circle")
+                .font(.system(size: 13))
+                .foregroundStyle(Ink.dim)
+                .frame(width: 28, height: 28)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, -8)
+        .accessibilityLabel("About \(title)")
+        .sheet(isPresented: $open) { InfoSheet(title: title, text: text) }
+    }
+}
+
+/// The explanation an "i" opens.
+struct InfoSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var title: String
+    var text: String
+
+    var body: some View {
+        SheetBody(width: 420) {
+            VStack(alignment: .leading, spacing: 16) {
+                SheetHeader(symbol: "info.circle.fill", title: title)
+                Text(branded: text)
+                    .font(.system(size: 15)).foregroundStyle(Ink.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Done") { dismiss() }
+                    .buttonStyle(SecondaryButtonStyle())
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -234,11 +310,14 @@ struct RowDivider: View {
 struct SettingRow<Trailing: View>: View {
     var title: String
     var symbol: String?
+    /// What the row does, behind an "i" beside its title.
+    var info: String?
     @ViewBuilder var trailing: Trailing
 
-    init(_ title: String, symbol: String? = nil, @ViewBuilder trailing: () -> Trailing) {
+    init(_ title: String, symbol: String? = nil, info: String? = nil, @ViewBuilder trailing: () -> Trailing) {
         self.title = title
         self.symbol = symbol
+        self.info = info
         self.trailing = trailing()
     }
 
@@ -248,6 +327,7 @@ struct SettingRow<Trailing: View>: View {
                 Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(Ink.dim).frame(width: 24)
             }
             Text(title).font(.system(size: 15)).foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.85)
+            if let info { InfoButton(title: title, text: info).padding(.leading, -8) }
             Spacer(minLength: 8)
             trailing
         }
@@ -264,9 +344,41 @@ private struct SecurityToggle: View {
 
     var body: some View {
         SettingRow(title) {
-            Toggle("", isOn: Binding(get: { model.data.security[keyPath: key] },
+            Toggle(title, isOn: Binding(get: { model.data.security[keyPath: key] },
                                      set: { v in withAnimation(.snappy) { model.updateSecurity { $0[keyPath: key] = v } } }))
                 .toggleStyle(GlowToggleStyle())
+        }
+    }
+}
+
+/// Link previews are never built with Tor on, so the switch shows off and can't be turned on until Tor is.
+private struct LinkPreviewsRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let tor = model.data.security.tor
+        SettingRow("Link previews") {
+            Toggle("Link previews", isOn: Binding(
+                get: { model.data.security.linkPreviews && !tor },
+                set: { v in withAnimation(.snappy) { model.updateSecurity { $0.linkPreviews = v } } }))
+                .toggleStyle(GlowToggleStyle())
+                .disabled(tor)
+        }
+    }
+}
+
+/// The switch for confirming delivery while locked. Nothing that can open or send messages is kept for it, so it needs
+/// no warning; it can't be on with Tor (the helper connects directly).
+private struct LockedDeliveryRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        SettingRow(LockedDeliveryWarning.title, info: LockedDeliveryWarning.short) {
+            Toggle(LockedDeliveryWarning.title, isOn: Binding(
+                get: { model.data.security.lockedDeliveryChosen && !model.data.security.tor },
+                set: { v in withAnimation(.snappy) { model.updateSecurity { $0.lockedDeliveryChosen = v } } }))
+                .toggleStyle(GlowToggleStyle())
+                .disabled(model.data.security.tor)
         }
     }
 }
@@ -274,6 +386,7 @@ private struct SecurityToggle: View {
 /// A whole-row button, red when it destroys something.
 struct ActionRow: View {
     @Environment(\.theme) private var theme
+    @Environment(\.isEnabled) private var enabled
     var title: String
     var destructive = false
     var action: () -> Void
@@ -283,6 +396,7 @@ struct ActionRow: View {
             Text(title)
                 .font(.system(size: 15))
                 .foregroundStyle(destructive ? Color.red : theme.accent)
+                .opacity(enabled ? 1 : 0.4)
                 .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                 .padding(.horizontal, 16)
                 .contentShape(.rect)
@@ -315,6 +429,58 @@ private struct ChoiceRows<Value: Hashable>: View {
     }
 }
 
+/// A row that opens a small menu of choices, so a short list takes one line instead of one row per choice.
+private struct MenuChoiceRow<Value: Hashable>: View {
+    var title: String
+    var values: [Value]
+    var selected: Value
+    var label: (Value) -> String
+    var choose: (Value) -> Void
+
+    var body: some View {
+        SettingRow(title) {
+            Menu {
+                ForEach(values, id: \.self) { v in
+                    Button { withAnimation(.snappy) { choose(v) } } label: {
+                        if v == selected { Label(label(v), systemImage: "checkmark") } else { Text(label(v)) }
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text(label(selected)).font(.system(size: 14)).foregroundStyle(Ink.dim)
+                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(Ink.faint)
+                }
+                .contentShape(.rect)
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// Long explanations stay out of the way: a small line that opens the full text in a sheet, like the "i" by a group.
+private struct LearnMore: View {
+    var title = "How this works"
+    var text: String
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "info.circle").font(.system(size: 12))
+                Text(title).font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(Ink.dim)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.top, -14)
+        .sheet(isPresented: $open) { InfoSheet(title: title, text: text) }
+    }
+}
+
 /// One settings page: a back button and title, then its groups.
 struct SettingsScreen<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
@@ -343,9 +509,9 @@ struct SettingsScreen<Content: View>: View {
             }
             .padding(.horizontal, 16)
             .frame(height: 44)
-            .padding(.top, Platform.isPhone ? 0 : 30)
+            .padding(.top, 0)
             ScrollView {
-                VStack(spacing: 26) { content }
+                VStack(spacing: 20) { content }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
                     .padding(.bottom, 30)
@@ -355,133 +521,131 @@ struct SettingsScreen<Content: View>: View {
             .scrollIndicators(.never)
         }
         .background(Ink.base)
-        #if os(macOS)
-        .navigationBarBackButtonHidden()
-        #endif
     }
 }
 
 // MARK: - Profile
 
-private struct ProfileSettings: View {
+/// Edit profile, laid out like Telegram's: the picture, name and bio on top, then one short list of rows, each opening
+/// its own page (username, links, notes, collectibles). With personas, the chips at the top pick which one you edit.
+struct ProfileEditScreen: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     @State private var name = ""
-    @State private var handle = ""
     @State private var bio = ""
-    @State private var claiming = false
-    @State private var handleProblem: String?
     @State private var burningPersona = false
 
-    private var listed: Bool { model.activeProfile.handle != nil }
+    private static let bioLimit = 120
+
+    private var usernameValue: String {
+        guard let handle = model.activeProfile.handle else { return "None" }
+        let more = model.activeProfile.activeHandles.count - 1
+        return more > 0 ? "@\(handle) +\(more)" : "@\(handle)"
+    }
+
+    private func count(_ n: Int) -> String { n == 0 ? "None" : "\(n)" }
+
+    private var collectiblesValue: String {
+        if model.data.hideCollection == true { return "Hidden" }
+        return count(model.showcase(for: model.activePersona).count)
+    }
+
+    /// Which persona this page is editing, with a tap to switch: every persona has its own profile, handles and pins.
+    private var personaBar: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                personaChip(nil, name: model.data.profile.displayName, avatar: model.data.profile.avatar,
+                            seed: model.identity?.fingerprint ?? "me", caption: "Main")
+                ForEach(model.personas) { persona in
+                    personaChip(persona.id, name: persona.profile.displayName, avatar: persona.profile.avatar,
+                                seed: persona.id.uuidString, caption: "Persona")
+                }
+            }
+            .padding(.horizontal, 2).padding(.vertical, 2)
+        }
+        .scrollIndicators(.never)
+    }
+
+    private func personaChip(_ id: UUID?, name: String, avatar: Data?, seed: String, caption: String) -> some View {
+        let on = model.activePersona == id
+        return Button { model.switchPersona(id) } label: {
+            HStack(spacing: 8) {
+                Avatar(image: avatar, seed: seed, size: 26)
+                Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(on ? Ink.text : Ink.dim).lineLimit(1)
+            }
+            .padding(.leading, 5).padding(.trailing, 12).padding(.vertical, 5)
+            .background(on ? theme.accent.opacity(0.16) : Ink.surface, in: .capsule)
+            .overlay(Capsule().strokeBorder(on ? theme.accent.opacity(0.6) : Ink.line))
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(caption): \(name)")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
 
     var body: some View {
-        SettingsScreen(title: "Profile") {
-            VStack(spacing: -50) {
-                BannerPicker(image: Binding(get: { model.activeProfile.banner },
-                                            set: { v in model.updateProfile { $0.banner = v } }),
-                             seed: model.fingerprint)
+        SettingsScreen(title: "Edit profile", back: "Me") {
+            if !model.personas.isEmpty { personaBar }
+            VStack(spacing: 10) {
                 AvatarPicker(image: Binding(get: { model.activeProfile.avatar },
                                             set: { v in model.updateProfile { $0.avatar = v } }),
-                             seed: model.fingerprint, size: 100)
-                    .background(Circle().fill(Ink.base).padding(-4))
-            }
-            SettingsGroup("Name", footer: "Only people you chat with see your name, picture and banner.") {
-                TextField("", text: $name, prompt: Text("Your name").foregroundStyle(Ink.faint))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Ink.text)
-                    .padding(.horizontal, 16)
-                    .frame(minHeight: 50)
-                    .onChange(of: name) { model.updateProfile { $0.name = name.trimmingCharacters(in: .whitespaces) } }
-            }
-            SettingsGroup("Public profile",
-                          footer: listed ? "Anyone can find you by your @handle and send a chat request."
-                                         : "Turn this on to claim a @handle. Otherwise only people you give an invite code can reach you.") {
-                SettingRow("Discoverable") {
-                    Toggle("", isOn: Binding(get: { listed }, set: { on in
-                        if on { claim() } else { Task { await model.unpublishProfile() } }
-                    }))
-                    .toggleStyle(GlowToggleStyle())
-                    .disabled(claiming)
-                }
-                RowDivider()
-                HStack(spacing: 4) {
-                    Text("@").font(.system(size: 15)).foregroundStyle(Ink.faint)
-                    TextField("", text: $handle, prompt: Text("handle").foregroundStyle(Ink.faint))
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 15))
-                        .foregroundStyle(Ink.text)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        #endif
-                        .onSubmit(claim)
-                    if claiming { ProgressView().controlSize(.small) }
-                    if listed && handle == model.activeProfile.handle {
-                        Image(systemName: "checkmark.seal.fill").foregroundStyle(theme.accent)
-                    } else {
-                        Button("Claim", action: claim)
-                            .font(.system(size: 14, weight: .semibold))
-                            .buttonStyle(.plain)
-                            .foregroundStyle(handle.isEmpty ? Ink.faint : theme.accent)
-                            .disabled(handle.isEmpty || claiming)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .frame(minHeight: 50)
-                if let handleProblem {
-                    Text(handleProblem)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
-                }
-                if listed, let mine = model.activeProfile.handle, let me = model.me(model.activePersona) {
-                    RowDivider()
-                    // Carries a check of your key, so it can never open someone else's profile.
-                    ActionRow(title: "Copy profile link") {
-                        copyToClipboard(DirectoryProfile.link(mine, key: me.card.signing))
-                    }
-                }
-                RowDivider()
-                NavigationLink(value: SettingsPage.handles) {
-                    SettingRow("Your handles") {
-                        Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.faint)
-                    }
-                    .contentShape(.rect)
+                             seed: model.fingerprint, size: 96)
+                NavigationLink(value: SettingsPage.profilePreview) {
+                    Text("Preview")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                        .padding(.horizontal, 12).frame(height: 30)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                RowDivider()
-                TextField("", text: $bio, prompt: Text("Bio").foregroundStyle(Ink.faint), axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Ink.text)
-                    .lineLimit(1...4)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 15)
-                    .onChange(of: bio) { model.updateProfile { $0.bio = String(bio.prefix(160)) } }
             }
-            SettingsGroup("Signature colour", footer: "How your messages glow on other people's screens.") {
-                HStack(spacing: 0) {
-                    ForEach(Signature.colors.indices, id: \.self) { i in
-                        let on = model.signature("me") == Signature.colors[i]
-                        Button { withAnimation(.snappy) { model.updateProfile { $0.color = i } } } label: {
-                            Circle().fill(Signature.colors[i])
-                                .frame(width: 22, height: 22)
-                                .overlay(Circle().strokeBorder(Ink.text, lineWidth: on ? 2 : 0).padding(-4))
-                                .frame(maxWidth: .infinity, minHeight: 50)
-                                .contentShape(.rect)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 4)
+            SettingsGroup("Name") {
+                TextField("", text: $name, prompt: Text("Your name").foregroundStyle(Ink.faint))
+                    .autocorrectionDisabled()
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Ink.text)
+                    .padding(.horizontal, 16).frame(minHeight: 50)
+                    .onChange(of: name) { model.updateProfile { $0.name = name.trimmingCharacters(in: .whitespaces) } }
+            }
+            SettingsGroup("Bio", footer: "Shown on your profile.") {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    TextField("", text: $bio, prompt: Text("Write something about yourself").foregroundStyle(Ink.faint), axis: .vertical)
+                        .autocorrectionDisabled()
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 16))
+                        .foregroundStyle(Ink.text)
+                        .lineLimit(1...3)
+                        .onChange(of: bio) {
+                            if bio.count > Self.bioLimit { bio = String(bio.prefix(Self.bioLimit)) }
+                            model.updateProfile { $0.bio = bio }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Signature colour \(i + 1)")
+                    // Only near the limit, the way Telegram shows it.
+                    if bio.count >= Self.bioLimit - 20 {
+                        Text("\(Self.bioLimit - bio.count)")
+                            .font(.system(size: 12)).monospacedDigit()
+                            .foregroundStyle(bio.count >= Self.bioLimit ? Color.orange : Ink.faint)
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 16).padding(.vertical, 14)
+                .frame(minHeight: 50)
+            }
+            SettingsGroup("Profile") {
+                MenuRow(page: .handles, symbol: "at", color: .hex(0x3D8BFF), title: "Username", value: usernameValue)
+                RowDivider(inset: 56)
+                MenuRow(page: .profileLinks, symbol: "link", color: .hex(0x30B0C7), title: "Links",
+                        value: count((model.activeProfile.links ?? []).count))
+                RowDivider(inset: 56)
+                MenuRow(page: .profileNotes, symbol: "doc.text.fill", color: .hex(0xFF9F0A), title: "Notes",
+                        value: count((model.activeProfile.notes ?? []).count))
+                RowDivider(inset: 56)
+                MenuRow(page: .profileCollectibles, symbol: "sparkles", color: .hex(0xBF5AF2), title: "Collectibles",
+                        value: collectiblesValue)
             }
             if let id = model.activePersona {
-                SettingsGroup(footer: "Burning this persona deletes it for good. Your main identity and other personas aren't touched.") {
+                SettingsGroup {
                     ActionRow(title: "Burn persona", destructive: true) { burningPersona = true }
                 }
                 .sheet(isPresented: $burningPersona) { PersonaBurnSheet(persona: id) }
@@ -489,44 +653,35 @@ private struct ProfileSettings: View {
         }
         .onChange(of: model.activePersona, initial: true) {
             name = model.activeProfile.name
-            handle = model.activeProfile.handle ?? ""
-            bio = model.activeProfile.bio ?? ""
+            bio = String((model.activeProfile.bio ?? "").prefix(Self.bioLimit))
         }
     }
 
-    private func claim() {
-        guard !handle.isEmpty, !claiming else { return }
-        claiming = true
-        handleProblem = nil
-        Task {
-            do {
-                try await model.publishProfile(handle: handle)
-                handle = model.activeProfile.handle ?? handle
-            } catch AppModel.DirectoryError.taken {
-                handleProblem = "@\(handle.lowercased()) is taken"
-            } catch AppModel.DirectoryError.reserved {
-                handleProblem = "@\(handle.lowercased()) is reserved"
-            } catch AppModel.DirectoryError.held {
-                handleProblem = "@\(handle.lowercased()) was let go of recently, so nobody can claim it yet. It frees up within 3 months"
-            } catch AppModel.DirectoryError.full {
-                handleProblem = "You've used your 3 handles. One you let go of frees up 3 months later"
-            } catch AppModel.DirectoryError.invalidHandle {
-                handleProblem = "Use 3–24 letters, numbers or _"
-            } catch AppModel.DirectoryError.unreachable {
-                handleProblem = "Can't reach the relay"
-            } catch {
-                handleProblem = "Couldn't claim it"
-            }
-            claiming = false
-        }
-    }
 }
 
 // MARK: - Handles
 
-/// Every handle tied to this identity's key: the one in use, and the ones it stopped using that are kept for
-/// it for three months. A kept one can be used again, or let go of early to make room for another.
+/// The page for a persona's handles, opened from Edit profile.
 private struct HandleSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        SettingsScreen(title: "Username", back: "Edit") {
+            HandlesEditor()
+            if model.activeProfile.handle != nil {
+                SettingsGroup {
+                    ActionRow(title: "Stop being discoverable", destructive: true) { Task { await model.unpublishProfile() } }
+                }
+            }
+        }
+    }
+}
+
+/// Every handle tied to the persona you're editing: up to three, each with a switch. A handle that's on is in the
+/// directory, leads to this profile and takes chat requests, and all that are on work at once. One that's off is
+/// kept for this persona for three months so nobody else can take it, and can be turned back on or let go of early.
+/// The profile shows every handle that's on, the main one first. A handle belongs to the persona that claimed it.
+struct HandlesEditor: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     @State private var held: [AppModel.HeldHandle] = []
@@ -534,109 +689,223 @@ private struct HandleSettings: View {
     @State private var working: String?
     @State private var problem: String?
     @State private var lettingGo: AppModel.HeldHandle?
+    @State private var draft = ""
+    @State private var copied: String?
 
-    private var current: String? { model.activeProfile.handle }
-    private var used: Int { held.count + (current == nil ? 0 : 1) }
+    private var active: [String] { model.activeProfile.activeHandles }
+    private var off: [AppModel.HeldHandle] { held.filter { !active.contains($0.handle) } }
+    private var used: Int { active.count + off.count }
 
     var body: some View {
-        SettingsScreen(title: "Your handles", back: "Profile") {
-            SettingsGroup("In use") {
-                SettingRow(current.map { "@\($0)" } ?? "No public handle") {
-                    if current != nil {
-                        Image(systemName: "checkmark.seal.fill").foregroundStyle(theme.accent)
-                    }
+        SettingsGroup("Username", footer: "Optional. Anyone who knows a username that's on can find you. Up to \(AppModel.maxHandles) per persona; one you turn off stays yours for 3 months.") {
+            if active.isEmpty && off.isEmpty && !loading {
+                SettingRow("No username", symbol: "at") { Text("Code or link only").font(.system(size: 13)).foregroundStyle(Ink.faint) }
+                RowDivider()
+            }
+            if model.data.nameTrouble != nil {
+                NameTroubleNotice().padding(.horizontal, 14).padding(.vertical, 10)
+                RowDivider()
+            }
+            ForEach(active, id: \.self) { handle in
+                activeRow(handle)
+                RowDivider()
+            }
+            ForEach(off) { kept in
+                offRow(kept)
+                RowDivider()
+            }
+            if loading {
+                SettingRow("Checking…") { ProgressView().controlSize(.small) }
+            } else if used < AppModel.maxHandles {
+                HStack(spacing: 4) {
+                    Text("@").font(.system(size: 15)).foregroundStyle(Ink.faint)
+                    TextField("", text: $draft, prompt: Text(active.isEmpty ? "username" : "add another").foregroundStyle(Ink.faint))
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 15))
+                        .foregroundStyle(Ink.text)
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        #endif
+                        .onSubmit { turnOn(draft) }
+                    if working == draft.lowercased(), !draft.isEmpty { ProgressView().controlSize(.small) }
+                    Button("Claim") { turnOn(draft) }
+                        .font(.system(size: 14, weight: .semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(draft.isEmpty ? Ink.faint : theme.accent)
+                        .disabled(draft.isEmpty || working != nil)
                 }
+                .padding(.horizontal, 16)
+                .frame(minHeight: 50)
+            } else {
+                SettingRow("All \(AppModel.maxHandles) usernames used") { EmptyView() }
             }
-            SettingsGroup("Kept for you",
-                          footer: "You can have \(AppModel.maxHandles) handles, counting the ones kept for you. A handle you stop using stays yours for 3 months, so nobody else can take it. Let it go to make room for another.") {
-                if loading {
-                    SettingRow("Checking with the relay…") { ProgressView().controlSize(.small) }
-                } else if held.isEmpty {
-                    SettingRow("None") { EmptyView() }
-                } else {
-                    ForEach(Array(held.enumerated()), id: \.element.id) { i, kept in
-                        if i > 0 { RowDivider() }
-                        keptRow(kept)
-                    }
-                }
+            if let problem {
+                Text(problem)
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16).padding(.bottom, 10)
             }
-            HStack {
-                Text("\(used) of \(AppModel.maxHandles) used").font(.system(size: 13)).foregroundStyle(Ink.faint)
-                Spacer()
-                if let problem { Text(problem).font(.system(size: 12, weight: .medium)).foregroundStyle(.orange) }
-            }
-            .padding(.horizontal, 14)
         }
         .task(id: model.activePersona) { await load() }
         .confirmationDialog(lettingGo.map { "Let go of @\($0.handle)?" } ?? "", isPresented: Binding(get: { lettingGo != nil }, set: { if !$0 { lettingGo = nil } }),
                             titleVisibility: .visible, presenting: lettingGo) { kept in
             Button("Let go", role: .destructive) { letGo(kept) }
         } message: { _ in
-            Text("It frees a spot for another handle. Nobody can claim it for 30 days, you included; after that anyone can. Links you shared won't open their profile.")
+            Text("Frees a spot. Nobody can claim it for 30 days, you included. Shared links stop working.")
         }
     }
 
-    private func keptRow(_ kept: AppModel.HeldHandle) -> some View {
+    /// A handle in use: its name, whether it's the main one, a copy-link button and its switch.
+    private func activeRow(_ handle: String) -> some View {
+        let main = handle == model.activeProfile.handle
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("@\(handle)").font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.text).lineLimit(1)
+                    if main && active.count > 1 {
+                        Text("Main").font(.system(size: 10, weight: .bold)).foregroundStyle(Ink.onAccent)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(theme.accent, in: .capsule)
+                    }
+                }
+                if model.data.nameAlerts?.contains(handle) == true {
+                    Label("This name is showing as someone else's. People who look it up may reach them and not you. Let go of it and claim it again, or pick another.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.data.nameSlips?.contains(handle) == true {
+                    Label("This name left your account for a while without you letting go of it. Anyone who looked it up in that time may have reached someone else, so tell the people it matters to.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("OK, I've seen this") { withAnimation(.snappy) { model.dismissNameSlip(handle) } }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.accent)
+                }
+                if main || active.count == 1 {
+                    Text(active.count > 1 ? "Shown on your profile" : "On · anyone can find you by it")
+                        .font(.system(size: 12)).foregroundStyle(Ink.faint)
+                } else {
+                    let quiet = model.activeProfile.quietHandles?.contains(handle) == true
+                    HStack(spacing: 14) {
+                        Button("Make main") { withAnimation(.snappy) { model.makeMainHandle(handle) } }
+                        Button(quiet ? "Show on profile" : "Hide from profile") {
+                            withAnimation(.snappy) { model.showOnProfile(handle, quiet) }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.accent)
+                    if quiet {
+                        Text("Not on your profile. It still opens it for anyone who knows it.")
+                            .font(.system(size: 12)).foregroundStyle(Ink.faint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            if let me = model.me(model.activePersona) {
+                // Carries a check of your key, so it can never open someone else's profile.
+                Button {
+                    copyToClipboard(WebLinks.profile(handle, key: me.card.signing))
+                    withAnimation(.snappy) { copied = handle }
+                } label: { Image(systemName: copied == handle ? "checkmark" : "link") }
+                    .buttonStyle(IconButtonStyle(size: 28))
+                    .help("Copy profile link")
+                    .accessibilityLabel(copied == handle ? "Link copied" : "Copy the link to @\(handle)")
+            }
+            if working == handle { ProgressView().controlSize(.small) }
+            Toggle("", isOn: Binding(get: { true }, set: { on in if !on { turnOff(handle) } }))
+                .labelsHidden()
+                .toggleStyle(GlowToggleStyle())
+                .disabled(working != nil)
+                .accessibilityLabel("@\(handle) in use")
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 56)
+    }
+
+    /// A handle that's off: kept for this persona until a date, with a switch to use it again and a way to let it go.
+    private func offRow(_ kept: AppModel.HeldHandle) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("@\(kept.handle)").font(.system(size: 15)).foregroundStyle(Ink.text)
-                Text("Yours until \(kept.until.formatted(date: .long, time: .omitted))")
+                Text("@\(kept.handle)").font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.dim).lineLimit(1)
+                Text("Off · yours until \(kept.until.formatted(date: .abbreviated, time: .omitted))")
                     .font(.system(size: 12)).foregroundStyle(Ink.faint)
             }
             Spacer(minLength: 8)
-            if working == kept.handle {
-                ProgressView().controlSize(.small)
-            } else {
-                Button("Use") { use(kept) }
-                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(theme.accent)
-                Button("Let go") { lettingGo = kept }
-                    .font(.system(size: 14)).foregroundStyle(.red)
-            }
+            Button { lettingGo = kept } label: { Image(systemName: "trash") }
+                .buttonStyle(IconButtonStyle(size: 28))
+                .disabled(working != nil)
+                .help("Let go of it for good")
+                .accessibilityLabel("Let go of @\(kept.handle)")
+            if working == kept.handle { ProgressView().controlSize(.small) }
+            Toggle("", isOn: Binding(get: { false }, set: { on in if on { turnOn(kept.handle) } }))
+                .labelsHidden()
+                .toggleStyle(GlowToggleStyle())
+                .disabled(working != nil)
+                .accessibilityLabel("@\(kept.handle) in use")
         }
-        .buttonStyle(.plain)
-        .disabled(working != nil)
         .padding(.horizontal, 16)
         .frame(minHeight: 56)
     }
 
     private func load() async {
         loading = true
-        do {
-            held = try await model.heldHandles()
-            problem = nil
-        } catch {
-            problem = "Can't reach the relay"
-        }
+        do { held = try await model.heldHandles(); problem = nil } catch { problem = "Can't connect right now, so your kept usernames couldn't be checked. Try again in a moment." }
         loading = false
     }
 
-    /// Back in use: the one in use now is kept for you in its place.
-    private func use(_ kept: AppModel.HeldHandle) {
-        working = kept.handle
+    private func turnOn(_ raw: String) {
+        let handle = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !handle.isEmpty, working == nil else { return }
+        working = handle
+        problem = nil
         Task {
             do {
-                try await model.publishProfile(handle: kept.handle)
-                problem = nil
+                try await model.publishProfile(handle: handle)
+                draft = ""
+                held.removeAll { $0.handle == handle }
+            } catch AppModel.DirectoryError.taken {
+                problem = "@\(handle) is taken. Try another."
+            } catch AppModel.DirectoryError.reserved {
+                problem = "@\(handle) can't be claimed. Try another."
+            } catch AppModel.DirectoryError.held {
+                problem = "@\(handle) was let go of recently, so nobody can claim it yet. It frees up within 3 months. Try another for now."
+            } catch AppModel.DirectoryError.full {
+                problem = "You've used your \(AppModel.maxHandles) usernames. One you let go of frees up 3 months later"
+            } catch AppModel.DirectoryError.invalidHandle {
+                problem = "Use 3–24 letters, numbers or _"
             } catch AppModel.DirectoryError.unreachable {
-                problem = "Can't reach the relay"
+                problem = "Can't connect right now. Check your internet and try again."
             } catch {
-                problem = "Couldn't use @\(kept.handle)"
+                problem = "That username couldn't be claimed. Check your internet and try again."
             }
+            working = nil
+        }
+    }
+
+    private func turnOff(_ handle: String) {
+        guard working == nil else { return }
+        working = handle
+        problem = nil
+        Task {
+            await model.stopUsingHandle(handle)
             await load()
             working = nil
         }
     }
 
     private func letGo(_ kept: AppModel.HeldHandle) {
+        guard working == nil else { return }
         working = kept.handle
         Task {
             do {
                 try await model.letGo(of: kept.handle)
-                withAnimation(.snappy) { held.removeAll { $0 == kept } }
-                problem = nil
-            } catch {
-                problem = "Can't reach the relay"
-            }
+                held.removeAll { $0.handle == kept.handle }
+            } catch { problem = "Couldn't let go of @\(kept.handle) because there's no connection. Check your internet and try again." }
             working = nil
         }
     }
@@ -646,18 +915,115 @@ private struct HandleSettings: View {
 
 private struct PrivacySettings: View {
     @Environment(AppModel.self) private var model
-    @State private var biometrics = false
-    @State private var settingUp: DisguiseKind?
-    @State private var confirmRemove: DisguiseKind?
+    @State private var changing = false
 
     var body: some View {
         SettingsScreen(title: "Privacy & Security") {
+            // Shown once, while the passcode is digits only and shorter than 8 (a 4-digit PIN has its own, firmer prompt).
+            if model.showsShortPasscodeNote, !model.hasShortPIN {
+                SettingsGroup("Passcode", footer: LockStyle.shortDigitsNote) {
+                    ActionRow(title: "Choose a longer passcode") { changing = true }
+                    RowDivider()
+                    ActionRow(title: "Not now") {
+                        withAnimation(.snappy) { model.updateSecurity { $0.shortPasscodeNoteSeen = true } }
+                    }
+                }
+            }
+            SettingsGroup("Security") {
+                MenuRow(page: .privacyLock, symbol: "lock.fill", color: .hex(0x8E8E93), title: "Lock & screen",
+                        value: model.hasShortPIN ? "Change your 4-digit PIN"
+                            : model.data.security.lockImmediately ? "Immediately"
+                            : model.data.security.autoLockMinutes == 0 ? "No auto-lock" : "\(model.data.security.autoLockMinutes) min")
+                RowDivider(inset: 54)
+                MenuRow(page: .privacyHolds, symbol: "flame.fill", color: .hex(0xFF5A36), title: "Burn hold times",
+                        value: [LeaveMode.lock, .detach, .burn].map { shortHold($0.hold(in: model.data.security)) }.joined(separator: " · "))
+                RowDivider(inset: 54)
+                MenuRow(page: .privacyPasscodes, symbol: "theatermasks.fill", color: .hex(0xFF9F0A), title: "Decoy & panic passcodes",
+                        value: model.hasDecoy || model.hasPanic ? "On" : "Off")
+            }
+            SettingsGroup("Privacy") {
+                MenuRow(page: .privacyMessages, symbol: "bubble.left.and.bubble.right.fill", color: .hex(0x3D8BFF), title: "What others see")
+                RowDivider(inset: 54)
+                MenuRow(page: .blocked, symbol: "hand.raised.fill", color: .hex(0xFF453A), title: "Blocked",
+                        value: model.data.blocked.isEmpty ? "Nobody" : "\(model.data.blocked.count)")
+            }
+            SettingsGroup("Backup") {
+                MenuRow(page: .privacyBackup, symbol: "externaldrive.fill.badge.checkmark", color: .hex(0x30D158), title: "Backup",
+                        value: model.data.security.keepBackup ? "On" : "Off")
+            }
+        }
+        .sheet(isPresented: $changing, onDismiss: {
+            // Changed to something longer, or looked at and left: either way, said once.
+            model.updateSecurity { $0.shortPasscodeNoteSeen = true }
+        }) { ChangePasscodeSheet(style: model.lockStyle.forChoosing) }
+    }
+}
+
+/// How long the Burn tab's ring is held for Lock, Detach and Burn. Here rather than on the Burn tab once chosen, so
+/// someone who picks up your phone can't shorten them where the actions are.
+private struct HoldTimeSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        SettingsScreen(title: "Burn hold times", back: "Privacy") {
+            VStack(spacing: 12) {
+                ForEach([LeaveMode.lock, .detach, .burn], id: \.self) { mode in
+                    HoldTimeControl(mode: mode).frame(maxWidth: .infinity)
+                }
+                Text("How long you hold the ring on the Burn tab. Detach and Burn always need at least 2 seconds.")
+                    .font(.system(size: 12)).foregroundStyle(Ink.faint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+            }
+            .onAppear { if !model.data.security.holdTimesChosen { model.updateSecurity { $0.holdTimesChosen = true } } }
+        }
+    }
+}
+
+private struct LockSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var biometrics = false
+    @State private var changing = false
+    @State private var confirmWipe: Int?
+
+    private var wipeFooter: String {
+        let backup = model.data.security.keepBackup
+            ? "Your recovery code brings back your profile, contacts and groups, never your chats."
+            : "Backup is off, so nothing can be brought back."
+        return "After this many wrong guesses in a row, this device is wiped, the same as Detach. \(backup)"
+    }
+
+    private var lockFooter: String {
+        let device = "your iPhone"
+        let when = model.data.security.autoLockMinutes == 0 && !model.data.security.lockImmediately
+            ? "Never auto-locks, not even when \(device) locks."
+            : "Also locks when \(device) locks."
+        return model.data.security.fullLock
+            ? "\(when) An automatic lock closes everything: nothing can be read and nothing comes in until you unlock."
+            : "\(when) An automatic lock hides everything but keeps receiving. For a full lock, press Lock or turn on Close everything."
+    }
+
+    var body: some View {
+        SettingsScreen(title: "Lock & screen", back: "Privacy") {
+            // Shown in a decoy too: a page with no passcode row would give the decoy away.
+            SettingsGroup("Passcode", footer: model.hasShortPIN
+                          ? "Your PIN is only 4 digits, which can be guessed. Change it for a passcode of at least 6 digits."
+                          : "A longer passcode is the strongest protection you control.") {
+                ActionRow(title: model.hasShortPIN ? "Change your 4-digit PIN" : "Change passcode") { changing = true }
+                RowDivider()
+                MenuChoiceRow(title: "Wipe after wrong guesses", values: WipeAfterFailures.choices,
+                              selected: model.wipeAfterAttempts, label: { $0 == 0 ? "Off" : "\($0) in a row" }) { n in
+                    if n == 0 || n >= 10 { model.setWipeAfterAttempts(n) } else { confirmWipe = n }
+                }
+            }
+            LearnMore(title: "What a wipe does", text: wipeFooter)
             SettingsGroup("Lock", footer: model.biometricsBlocked
-                          ? "\(Vault.biometryName) is off while a decoy or panic passcode is set: it would open your account without asking which."
-                          : nil) {
+                          ? "\(Vault.biometryName) is off while a decoy or panic passcode is set."
+                          : "Locks PULSHADE when you leave it.") {
                 if Vault.biometricsAvailable {
                     SettingRow("Unlock with \(Vault.biometryName)") {
-                        Toggle("", isOn: Binding(get: { biometrics }, set: { on in
+                        Toggle("Unlock with \(Vault.biometryName)", isOn: Binding(get: { biometrics }, set: { on in
                             model.setBiometrics(on)
                             withAnimation(.snappy) { biometrics = model.biometricsOn }
                         }))
@@ -666,38 +1032,202 @@ private struct PrivacySettings: View {
                     }
                     RowDivider()
                 }
-                SecurityToggle(title: Platform.isPhone ? "Hide in app switcher" : "Blur when in background", key: \.blurWhenInactive)
+                // -1 is "Immediately": saved as a minute of idling plus locking the moment you leave.
+                MenuChoiceRow(title: "Auto-lock", values: [-1, 1, 5, 15, 0],
+                              selected: model.data.security.lockImmediately ? -1 : model.data.security.autoLockMinutes,
+                              label: { $0 < 0 ? "Immediately" : $0 == 0 ? "Never" : $0 == 1 ? "1 minute" : "\($0) minutes" }) { m in
+                    model.updateSecurity {
+                        $0.lockImmediately = m < 0
+                        $0.autoLockMinutes = max(m, m < 0 ? 1 : 0)
+                    }
+                }
+                RowDivider()
+                SecurityToggle(title: "Close everything when it locks", key: \.fullLock)
+            }
+            LearnMore(title: "What an automatic lock does", text: lockFooter)
+            SettingsGroup("Screen", footer: "Keeps chats out of screenshots, recordings and the app switcher.") {
+                SecurityToggle(title: "Hide in app switcher", key: \.blurWhenInactive)
                 RowDivider()
                 SecurityToggle(title: "Block screenshots & recording", key: \.blockCapture)
             }
-            SettingsGroup("Auto-lock", footer: "Locks PULSHADE after this long without use.") {
-                ChoiceRows(values: [1, 5, 15, 0], selected: model.data.security.autoLockMinutes,
-                           label: { $0 == 0 ? "Never" : $0 == 1 ? "After 1 minute" : "After \($0) minutes" }) { m in
-                    model.updateSecurity { $0.autoLockMinutes = m }
-                }
+            SettingsGroup("Saving", footer: "Saved media goes to Photos, outside PULSHADE's encryption. Burn can't erase it.") {
+                SecurityToggle(title: "Warn before saving photos and videos", key: \.warnBeforeSaving)
             }
-            SettingsGroup("Messages",
-                          footer: "To make a link preview, your device visits the website over Tor, on a circuit of its own, so the website never sees your IP address (with Tor off, it does). People receiving it never contact the website. Receipts are sent a little later, together, so their timing gives nothing away. With read receipts or story views off you won't see other people's either, and one-time chats never send them. Online status shows a green dot while you have PULSHADE open. It goes only to contacts you've accepted who have it on too, never from a burner, and you see theirs only if you show yours. The relay can't read it, but it can see when it goes out and to whom, and switching persona shows it that two personas share a device, so it's off until you turn it on.") {
-                SecurityToggle(title: "Link previews", key: \.linkPreviews)
-                RowDivider()
-                SecurityToggle(title: "Delivery receipts", key: \.deliveryReceipts)
+        }
+        .onAppear { biometrics = model.biometricsOn }
+        .sheet(isPresented: $changing) { ChangePasscodeSheet(style: model.lockStyle.forChoosing) }
+        .alert("Wipe after \(confirmWipe ?? 0) wrong guesses?", isPresented: Binding(get: { confirmWipe != nil }, set: { if !$0 { confirmWipe = nil } })) {
+            Button("Turn on", role: .destructive) { if let n = confirmWipe { model.setWipeAfterAttempts(n) }; confirmWipe = nil }
+            Button("Cancel", role: .cancel) { confirmWipe = nil }
+        } message: {
+            Text("Few tries leave little room for slips. \(wipeFooter)")
+        }
+    }
+}
+
+/// Changes the passcode of the account that's open (a decoy's changes its own). Asks for the current one first.
+/// `required`: shown at unlock while the lock screen still takes a 4-digit PIN (`AppModel.hasShortPIN`); it can't be
+/// put off, and goes away by itself once the PIN is longer. Then a decoy or panic passcode, if there is one, is chosen
+/// again in the same go (`AppModel.renewDisguises`), so it isn't left on the old keypad; a decoy asks the same for the
+/// ones it pretends to have.
+struct ChangePasscodeSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var current = ""
+    @State private var style: LockStyle
+    var required = false
+    @State private var passcode = ""
+    @State private var confirm = ""
+    @State private var working = false
+    @State private var problem: String?
+    @State private var shake = 0
+    @State private var decoy = ""
+    @State private var decoyAgain = ""
+    @State private var panic = ""
+    @State private var panicAgain = ""
+    /// The account's own passcode was changed already in this sheet (what's left failed): not changed again.
+    @State private var changed = false
+
+    init(style: LockStyle, required: Bool = false) {
+        _style = State(initialValue: style)
+        self.required = required
+    }
+
+    var body: some View {
+        SheetBody(width: 420) {
+            VStack(spacing: 18) {
+                SheetHeader(symbol: "lock.rotation", title: required ? "Choose a longer PIN" : "Change passcode")
+                if required {
+                    Text("A 4-digit PIN can be guessed. Choose one of at least 6 digits, or a passcode, to carry on.")
+                        .font(.system(size: 13)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                PasscodeField(placeholder: "Current passcode or PIN", text: $current, onSubmit: save)
+                LockStylePicker(style: $style, options: LockStyle.forNewSecret)
+                    .onChange(of: style) { _, _ in passcode = ""; confirm = ""; decoy = ""; decoyAgain = ""; panic = ""; panicAgain = "" }
+                if let length = style.length {
+                    // With a decoy or panic passcode still to choose, the button below saves.
+                    PinSetup(length: length, passcode: $passcode, confirm: $confirm, onDone: { if !renewsDecoy && !renewsPanic { save() } })
+                } else {
+                    PasscodeField(placeholder: "New passcode", text: $passcode, onSubmit: save)
+                    PasscodeField(placeholder: "Again", text: $confirm, onSubmit: save)
+                        .modifier(Shake(trigger: shake))
+                }
+                if let advice = LockStyle.guidance(for: passcode, style: style) {
+                    Text(advice).font(.system(size: 12)).foregroundStyle(Ink.faint).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if renewsDecoy || renewsPanic {
+                    Text("Choose new \(renewsDecoy && renewsPanic ? "decoy and panic passcodes" : renewsDecoy ? "decoy passcode" : "panic passcode") too, so \(renewsDecoy && renewsPanic ? "they" : "it") can be typed on the new keypad.")
+                        .font(.system(size: 13)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if renewsDecoy {
+                    PasscodeField(placeholder: "New decoy \(style.noun)", text: $decoy, style: style, onSubmit: save)
+                    PasscodeField(placeholder: "Decoy \(style.noun) again", text: $decoyAgain, style: style, onSubmit: save)
+                }
+                if renewsPanic {
+                    PasscodeField(placeholder: "New panic \(style.noun)", text: $panic, style: style, onSubmit: save)
+                    PasscodeField(placeholder: "Panic \(style.noun) again", text: $panicAgain, style: style, onSubmit: save)
+                }
+                if let problem { ProblemText(problem) }
+                Button(action: save) {
+                    if working { ProgressView().controlSize(.small).tint(Ink.onAccent) } else { Image(systemName: "checkmark") }
+                }
+                .buttonStyle(GlowButtonStyle(size: 48))
+                .disabled(working)
+            }
+        }
+    }
+
+    private var renewsDecoy: Bool { required && model.hasDecoy }
+    private var renewsPanic: Bool { required && model.hasPanic }
+
+    private func save() {
+        func refuse(_ text: String) {
+            problem = text
+            withAnimation(.default) { shake += 1 }
+        }
+        guard !current.isEmpty, style.accepts(passcode), passcode == confirm else {
+            return refuse(style.accepts(passcode) ? "Entries don't match" : style.problem(for: passcode))
+        }
+        let others = [(renewsDecoy, decoy, decoyAgain, "decoy"), (renewsPanic, panic, panicAgain, "panic")].filter(\.0)
+        for (_, new, again, name) in others {
+            guard style.accepts(new) else { return refuse("The \(name) \(style.noun): " + style.problem(for: new).lowercased()) }
+            guard new == again else { return refuse("The \(name) entries don't match") }
+        }
+        let all = [passcode] + others.map(\.1)
+        guard Set(all).count == all.count else { return refuse("Each passcode must be different") }
+        working = true
+        Task {
+            do {
+                if !changed {
+                    try await model.changePasscode(current: current, to: passcode)
+                    changed = true
+                }
+                try await model.renewDisguises(decoy: renewsDecoy ? decoy : nil, panic: renewsPanic ? panic : nil)
+                model.lockStyle = style
+                model.openedWithShortSecret = false
+                dismiss()
+            } catch AppModel.PasscodeSetupError.wrongCurrent {
+                problem = "The current passcode isn't right. Try again."
+            } catch AppModel.PasscodeSetupError.inUse {
+                problem = "That passcode is already used on this iPhone. Choose a different one."
+            } catch {
+                problem = "That couldn't be changed. Check your internet and try again."
+            }
+            working = false
+        }
+    }
+}
+
+private struct MessagePrivacySettings: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        SettingsScreen(title: "What others see", back: "Privacy") {
+            SettingsGroup("Messages", footer: "Turn one off and you stop seeing theirs too.") {
+                LinkPreviewsRow()
                 RowDivider()
                 SecurityToggle(title: "Read receipts", key: \.readReceipts)
                 RowDivider()
                 SecurityToggle(title: "Typing indicators", key: \.typingIndicators)
-                RowDivider()
-                SecurityToggle(title: "Online status", key: \.onlineStatus)
-                RowDivider()
-                SecurityToggle(title: "Story views", key: \.storyViews)
             }
-            SettingsGroup("Disguise",
-                          footer: "A decoy passcode opens an empty PULSHADE. A panic passcode silently erases everything, then does the same.") {
+            SettingsGroup("Who can message me", footer: model.data.security.messagesFrom == .everyone
+                          ? "Anyone who finds your username can start a chat. It waits under Message requests until you reply."
+                          : "Someone who finds your username sends a request first, and can write only once you accept it.") {
+                ChoiceRows(values: MessagesFrom.allCases, selected: model.data.security.messagesFrom, label: \.label) { option in
+                    model.updateSecurity { $0.messagesFrom = option }
+                }
+            }
+            SettingsGroup("Presence", footer: "Off by default. Only contacts who show theirs see yours.") {
+                SecurityToggle(title: "Online status", key: \.onlineStatus)
+            }
+            SettingsGroup("Forwarding", footer: "Off, people can't forward or copy what you send from now on. Nothing can stop a screenshot.") {
+                SecurityToggle(title: "Let people forward my messages", key: \.allowForwarding)
+            }
+            SettingsGroup("New devices", footer: "When a friend's account turns up on a new phone (a new iPhone, a reinstall, or logging back in after Detach).\n\nOff (the default): you see a note in your chat with them, and messages carry on to the new phone at once.\n\nOn: the new phone gets nothing you send, and nothing it sends is shown, until you tap Allow in your chat with them. If someone stole your friend's recovery code and logged in as them, this gives you the chance to check with your friend first.") {
+                SecurityToggle(title: "Approve friends' new phones", key: \.holdNewDevices)
+            }
+            LearnMore(title: "Link previews",
+                      text: "Fetched when you paste or type a link, before you send it. The site sees your IP address, so previews are never made with Tor on.")
+        }
+    }
+}
+
+private struct PasscodeSettings: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.theme) private var theme
+    @State private var settingUp: DisguiseKind?
+    @State private var confirmRemove: DisguiseKind?
+
+    var body: some View {
+        SettingsScreen(title: "Decoy & panic", back: "Privacy") {
+            SettingsGroup("Passcodes", footer: "Decoy opens an empty PULSHADE. Panic erases everything, then does the same. \(Vault.biometryName) is off while either is set.") {
                 disguiseRow(.decoy, title: "Decoy passcode", isSet: model.hasDecoy)
                 RowDivider()
                 disguiseRow(.panic, title: "Panic passcode", isSet: model.hasPanic)
             }
         }
-        .onAppear { biometrics = model.biometricsOn }
         .sheet(item: $settingUp) { kind in DisguiseSetup(kind: kind) }
         .confirmationDialog(confirmRemove == .decoy ? "Remove the decoy?" : "Remove the panic passcode?",
                             isPresented: Binding(get: { confirmRemove != nil }, set: { if !$0 { confirmRemove = nil } })) {
@@ -715,7 +1245,55 @@ private struct PrivacySettings: View {
             }
             .font(.system(size: 14, weight: .semibold))
             .buttonStyle(.plain)
-            .foregroundStyle(isSet ? Ink.dim : Color.accentColor)
+            .foregroundStyle(isSet ? Ink.dim : theme.accent)
+        }
+    }
+}
+
+private struct BackupSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        SettingsScreen(title: "Backup", back: "Privacy") {
+            SettingsGroup("Backup", footer: "An encrypted copy of your profile, contacts, groups and settings (never messages) on the server. Only your recovery code opens it. Off erases it.") {
+                SettingRow("Keep a backup") {
+                    Toggle("Keep a backup", isOn: Binding(get: { model.data.security.keepBackup },
+                                             set: { v in withAnimation(.snappy) { model.setKeepBackup(v) } }))
+                        .toggleStyle(GlowToggleStyle())
+                }
+                if model.data.security.keepBackup {
+                    RowDivider()
+                    SettingRow("Last saved") {
+                        Text(model.backupStatus).font(.system(size: 14)).foregroundStyle(Ink.faint)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Blocked
+
+private struct BlockedSettings: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        SettingsScreen(title: "Blocked", back: "Privacy") {
+            SettingsGroup("Blocked people", footer: "Blocked people's messages are dropped without telling them.") {
+                if model.data.blocked.isEmpty {
+                    SettingRow("Nobody") { EmptyView() }
+                } else {
+                    ForEach(Array(model.data.blocked.enumerated()), id: \.element) { i, fp in
+                        if i > 0 { RowDivider() }
+                        SettingRow(model.data.blockedNames[fp] ?? "Unknown · \(fp.prefix(8))") {
+                            Button("Unblock") { model.unblock(fp) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(model.theme.accent)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -724,46 +1302,60 @@ private struct PrivacySettings: View {
 
 private struct NotificationSettings: View {
     @Environment(AppModel.self) private var model
-    @State private var loginItem = false
 
     var body: some View {
         let on = model.data.security.notifications
+        let security = model.data.security
         SettingsScreen(title: "Notifications") {
-            SettingsGroup {
+            SettingsGroup("Alerts", footer: on && security.notificationContent != .hidden
+                          ? "The system keeps notification text outside PULSHADE's encryption." : nil) {
                 SecurityToggle(title: "Notifications", key: \.notifications)
                 if on {
                     RowDivider()
-                    SecurityToggle(title: "Sound", key: \.notificationSound)
-                }
-            }
-            if on {
-                SettingsGroup("Show in notifications",
-                              footer: model.data.security.notificationContent == .hidden
-                                  ? "Notifications only say \"New message\"."
-                                  : "The system saves notification text in its own database, outside PULSHADE's encryption, and may keep it after PULSHADE clears the notification.") {
-                    ChoiceRows(values: NotificationContent.allCases, selected: model.data.security.notificationContent,
-                               label: \.label) { option in
+                    MenuChoiceRow(title: "Show in notifications", values: Array(NotificationContent.allCases),
+                                  selected: security.notificationContent, label: \.label) { option in
                         model.updateSecurity { $0.notificationContent = option }
                     }
+                    RowDivider()
+                    SecurityToggle(title: "Sound", key: \.notificationSound)
+                    if security.notificationSound {
+                        RowDivider()
+                        MenuChoiceRow(title: "Message tone", values: Array(MessageTone.allCases),
+                                      selected: security.messageTone, label: \.label) { tone in
+                            model.updateSecurity { $0.messageTone = tone }
+                            tone.play()
+                        }
+                    }
+                    #if os(iOS)
+                    if AppModel.lockedDeliveryAvailable {
+                        RowDivider()
+                        LockedDeliveryRow()
+                    }
+                    #endif
                 }
             }
-            #if os(macOS)
-            SettingsGroup("Mac", footer: "Keeps PULSHADE, and its menu bar icon, running from when you log in.") {
-                SecurityToggle(title: "Menu bar icon", key: \.menuBarIcon)
-                RowDivider()
-                SettingRow("Open at login") {
-                    Toggle("", isOn: Binding(get: { loginItem }, set: { on in
-                        LoginItem.set(on)
-                        loginItem = LoginItem.enabled
-                    }))
-                    .toggleStyle(GlowToggleStyle())
-                }
+            #if os(iOS)
+            if on, !model.pushStatus.isEmpty {
+                // Where it stands: registered with how many mailboxes (yours for friends and for friend requests), or
+                // why not.
+                Text(model.pushStatus)
+                    .font(.system(size: 12)).foregroundStyle(Ink.faint)
+                    .padding(.horizontal, 14)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if on, AppModel.lockedDeliveryAvailable, security.tor {
+                Text("Off while Tor is on, because it would show the server this iPhone's IP address.")
+                    .font(.system(size: 12)).foregroundStyle(Ink.faint)
+                    .padding(.horizontal, 14)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if on {
+                LearnMore(title: "Waking a locked iPhone",
+                          text: "Apple delivers a notification that only says \"New message\". Apple learns when, and the server keeps the address Apple gives this iPhone for notifications."
+                              + (AppModel.lockedDeliveryAvailable ? " With Confirm delivery when locked, this iPhone also tells the server the notification arrived, so friends see the message as delivered. Apple learns nothing more from it." : ""))
             }
             #endif
         }
-        #if os(macOS)
-        .onAppear { loginItem = LoginItem.enabled }
-        #endif
     }
 }
 
@@ -774,43 +1366,189 @@ private struct AppearanceSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Appearance") {
-            SettingsGroup("Theme", footer: "Light and Dark are clean and quiet. Pulse is deep violet glass with a slow glow behind it.") {
-                HStack(spacing: 12) {
+            SettingsGroup("Theme") {
+                let columns = [GridItem(.adaptive(minimum: 96), spacing: 12)]
+                LazyVGrid(columns: columns, spacing: 12) {
                     ForEach(Theme.all) { t in
                         ThemeCard(theme: t, selected: t.id == model.theme.id) { model.setTheme(t) }
                     }
                 }
                 .padding(14)
             }
+            ChatBackgroundSettings()
         }
     }
 }
 
-// MARK: - Devices
-
-private struct DevicesSettings: View {
+/// The built-in chat backgrounds, the theme's own marked, and a photo of your own you can move, zoom, fade and blur.
+private struct ChatBackgroundSettings: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
+    @State private var editing: EditingPhoto?
+    /// The pattern size while the slider is held, saved when it's let go.
+    @State private var patternSize: Double?
+
+    private var current: ChatBackground { model.data.chatBackground }
 
     var body: some View {
-        SettingsScreen(title: "Devices") {
-            SettingsGroup("Account",
-                          footer: "Every device here is this one account: the same profile, @handle, contacts, chats and requests. "
-                              + "To use a different account on a device, erase it in Account & Recovery and create a new one.") {
-                HStack(spacing: 12) {
-                    Avatar(image: model.data.profile.avatar, seed: model.fingerprint, size: 40)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(model.data.profile.displayName).font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.text)
-                        Text(model.data.profile.handle.map { "@\($0)" } ?? "Private profile")
-                            .font(.system(size: 13))
-                            .foregroundStyle(model.data.profile.handle == nil ? Ink.faint : theme.accent)
+        let theme = model.theme
+        let shown = current.shown(in: theme)
+        SettingsGroup("Chat background", footer: "Your photo is kept encrypted on this iPhone and isn't part of your backup.") {
+            let columns = [GridItem(.adaptive(minimum: 92), spacing: 12)]
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(ChatBackground.Style.builtIn) { style in
+                    BackdropTile(background: with(style), theme: theme, label: style.name,
+                                 note: style == theme.backdrop ? "Default" : nil, selected: shown == style) {
+                        model.setChatBackground(with(style))
                     }
-                    Spacer()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+                ImagePickButton(maxSide: ChatBackground.photoSide, picked: { data in
+                    var next = current
+                    next.photo = data
+                    next.zoom = 1
+                    next.focusX = 0.5
+                    next.focusY = 0.5
+                    next.blur = 0
+                    next.style = .photo
+                    editing = EditingPhoto(background: next)
+                }) {
+                    photoTile(theme: theme, selected: shown == .photo)
+                }
+                .buttonStyle(.plain)
             }
-            LinkedDevicesCard()
+            .padding(14)
+            if shown == .dots || shown == .waves {
+                RowDivider()
+                SettingRow("Pattern size") {
+                    Slider(value: Binding(get: { patternSize ?? current.patternSize }, set: { patternSize = $0 }),
+                           in: ChatBackground.patternRange) { held in
+                        guard !held, let size = patternSize else { return }
+                        var next = current
+                        next.patternSize = size
+                        model.setChatBackground(next)
+                        patternSize = nil
+                    }
+                    .tint(theme.accent)
+                    .frame(maxWidth: 200)
+                }
+            }
+            if current.photo != nil {
+                RowDivider()
+                ActionRow(title: shown == .photo ? "Move and scale photo" : "Use your photo") {
+                    var next = current
+                    next.style = .photo
+                    if shown == .photo { editing = EditingPhoto(background: next) } else { model.setChatBackground(next) }
+                }
+                RowDivider()
+                ActionRow(title: "Remove photo", destructive: true) {
+                    var next = current
+                    next.photo = nil
+                    if next.style == .photo { next.style = .theme }
+                    model.setChatBackground(next)
+                }
+            }
+        }
+        .sheet(item: $editing) { item in
+            PhotoBackdropEditor(start: item.background, theme: theme) { result in
+                editing = nil
+                if let result { model.setChatBackground(result) }
+            }
+        }
+    }
+
+    /// The current settings with another look picked, for its tile and when it's chosen.
+    private func with(_ style: ChatBackground.Style) -> ChatBackground {
+        var next = current
+        next.style = style
+        if let patternSize { next.patternSize = patternSize }
+        return next
+    }
+
+    private func photoTile(theme: Theme, selected: Bool) -> some View {
+        VStack(spacing: 8) {
+            ZStack {
+                if current.photo != nil {
+                    ChatBackdrop(background: with(.photo), theme: theme)
+                } else {
+                    theme.ink.raised
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(theme.accent)
+                }
+            }
+            .frame(height: 128)
+            .clipShape(.rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(selected ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.line),
+                              style: StrokeStyle(lineWidth: selected ? 2 : 1, dash: current.photo == nil ? [5, 4] : [])))
+            VStack(spacing: 1) {
+                HStack(spacing: 4) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(selected ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.faint))
+                    Text("Your photo").font(.system(size: 13, weight: .medium)).foregroundStyle(selected ? Ink.text : Ink.dim)
+                }
+                Text(current.photo == nil ? "Choose…" : "Change…").font(.system(size: 11)).foregroundStyle(Ink.faint)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(.rect)
+        .accessibilityLabel(current.photo == nil ? "Choose your own photo" : "Change your photo")
+    }
+}
+
+/// A photo background being placed, as a sheet item.
+private struct EditingPhoto: Identifiable {
+    let id = UUID()
+    let background: ChatBackground
+}
+
+// MARK: - Devices
+
+private struct StorageSettings: View {
+    @Environment(AppModel.self) private var model
+
+    private func size(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    var body: some View {
+        SettingsScreen(title: "Storage") {
+            SettingsGroup("Media", footer: "Only received photos, videos, voice notes and story media. Your own messages and text are never removed.") {
+                SettingRow("Received media") {
+                    Text(size(model.receivedMediaBytes)).font(.system(size: 14)).foregroundStyle(Ink.faint)
+                }
+            }
+            if let notice = model.storageNotice {
+                Text(notice)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Ink.dim)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+            }
+            let usage = model.mediaUsage()
+            if usage.isEmpty {
+                Text("No received media is stored.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Ink.faint)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+            } else {
+                SettingsGroup("By chat") {
+                    ForEach(usage.indices, id: \.self) { index in
+                        let row = usage[index]
+                        if index > 0 { RowDivider(inset: 54) }
+                        SettingRow(row.name) {
+                            HStack(spacing: 14) {
+                                Text(size(row.bytes)).font(.system(size: 14)).foregroundStyle(Ink.faint)
+                                Button("Clear") { model.clearMedia(scopeID: row.id) }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.red.opacity(0.85))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -819,7 +1557,8 @@ private struct DevicesSettings: View {
 
 private struct NetworkSettings: View {
     @Environment(AppModel.self) private var model
-    @State private var confirmTorOff = false
+    /// Set while the trade-offs of switching to Tor (true) or to Fast (false) are on screen.
+    @State private var changingTor: Bool?
     @State private var bridges = Bridges.current
     @State private var editingBridges = false
     /// Set when a change of bridges only applies from the next start.
@@ -833,36 +1572,67 @@ private struct NetworkSettings: View {
 
     var body: some View {
         SettingsScreen(title: "Network") {
-            SettingsGroup {
+            SettingsGroup("Connection", note: connectionFooter) {
                 SettingRow("Status") { LinkBadge() }
-            }
-            SettingsGroup("Relay", footer: "The server that passes on your encrypted messages. It can't read them.") {
-                SettingRow("Server") {
-                    // The built-in relay's address isn't shown; a development build may be pointed at another.
-                    Text(branded: model.data.relay == AppData.defaultRelay ? "PULSHADE" : relayURL?.host() ?? model.data.relay)
-                        .font(.system(size: 14, design: .monospaced)).foregroundStyle(Ink.dim)
-                        .lineLimit(1).truncationMode(.middle)
-                }
-            }
-            SettingsGroup("Tor", footer: torFooter) {
-                SettingRow("Connect over Tor") {
-                    Toggle("", isOn: Binding(get: { torLocked || model.data.security.tor },
-                                             set: { v in
-                                                 // Switching it off asks first: it's a step down that can't be undone for what the relay sees.
-                                                 if !v && model.data.security.tor { confirmTorOff = true; return }
-                                                 withAnimation(.snappy) { model.updateSecurity { $0.tor = v } }
-                                             }))
-                        .toggleStyle(GlowToggleStyle())
-                        .disabled(torLocked)
-                }
+                RowDivider()
+                SettingRow("Route") { Text(routeText).font(.system(size: 14)).foregroundStyle(Ink.dim) }
                 if torLocked || model.data.security.tor {
                     RowDivider()
                     SettingRow("Tor") { TorProgress() }
                 }
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    VStack(spacing: 0) {
+                        RowDivider()
+                        SettingRow("Last connected") { Self.dim(Self.ago(model.lastRelayReached)) }
+                        RowDivider()
+                        SettingRow("Mail received") { Self.dim(Self.ago(model.lastMailReceived)) }
+                        RowDivider()
+                        if model.waitingToSend.count > 0 {
+                            // Opens what's waiting, why, and for whom.
+                            NavigationLink(value: SettingsPage.networkWaiting) {
+                                SettingRow("Waiting to send") {
+                                    HStack(spacing: 6) {
+                                        Self.dim(waitingText)
+                                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.faint)
+                                    }
+                                }
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            SettingRow("Waiting to send") { Self.dim(waitingText) }
+                        }
+                    }
+                }
+                RowDivider()
+                ActionRow(title: model.retryingRelay ? "Checking…" : "Check connection") { Task { await model.retryRelay() } }
             }
+            // Only a relay other than the built-in one is worth naming (a development build pointed elsewhere).
+            if model.data.relay != AppData.defaultRelay {
+                SettingsGroup("Relay", footer: "Passes on your encrypted messages. It can't read them.") {
+                    SettingRow("Server") {
+                        Text(relayURL?.host() ?? model.data.relay)
+                            .font(.system(size: 14, design: .monospaced)).foregroundStyle(Ink.dim)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                }
+            }
+            SettingsGroup("Tor", footer: torShortFooter) {
+                SettingRow("Connect over Tor") {
+                    Toggle("Connect over Tor", isOn: Binding(get: { torLocked || model.data.security.tor },
+                                             set: { v in
+                                                 // Either way asks first, with the trade-offs and a tick: Fast can't
+                                                 // be undone for what the relay sees, and Tor gives things up too.
+                                                 if v != model.data.security.tor { changingTor = v }
+                                             }))
+                        .toggleStyle(GlowToggleStyle())
+                        .disabled(torLocked)
+                }
+            }
+            LearnMore(title: "What Tor does", text: torFooter)
             if torLocked || model.data.security.tor {
-                SettingsGroup("Bridges", footer: bridgesFooter) {
-                    ChoiceRows(values: Bridges.allCases, selected: bridges, label: \.title) { choice in
+                SettingsGroup("Bridges", footer: bridgesShortFooter) {
+                    ChoiceRows(values: Bridges.choices, selected: bridges, label: \.title) { choice in
                         if choice == .custom { editingBridges = true; return }
                         bridges = choice
                         bridgesPending = !Bridges.choose(choice)
@@ -878,6 +1648,11 @@ private struct NetworkSettings: View {
                         .buttonStyle(.plain)
                     }
                 }
+                LearnMore(title: "About bridges", text: bridgesFooter)
+            }
+            SettingsGroup("Route", footer: "What the server and the hops before it can see.") {
+                MenuRow(page: .anonymity, symbol: "eye.slash.fill", color: .hex(0x64D2FF), title: "Anonymity Report",
+                        value: nil)
             }
         }
         .sheet(isPresented: $editingBridges) {
@@ -886,47 +1661,152 @@ private struct NetworkSettings: View {
                 bridgesPending = !Bridges.choose(.custom, custom: lines)
             }
         }
-        .alert("Turn off Tor?", isPresented: $confirmTorOff) {
-            Button("Turn off Tor", role: .destructive) { withAnimation(.snappy) { model.updateSecurity { $0.tor = false } } }
-            Button("Keep Tor on", role: .cancel) {}
-        } message: {
-            Text(branded: torOffWarning)
+        .sheet(isPresented: Binding(get: { changingTor != nil }, set: { if !$0 { changingTor = nil } })) {
+            if let toTor = changingTor {
+                ConnectionChangeSheet(toTor: toTor, torHistory: toTor ? nil : torHistory) {
+                    withAnimation(.snappy) { model.updateSecurity { $0.tor = toTor } }
+                }
+            }
         }
     }
 
-    private var torOffWarning: String {
+    /// Said before leaving Tor: how long only Tor has reached the server, and that this can't be taken back.
+    private var torHistory: String {
         let security = model.data.security
         let since = security.torFromStart ? "Since you created your account, PULSHADE has"
             : security.torSince.map { "Since \($0.formatted(date: .long, time: .omitted)), PULSHADE has" } ?? "PULSHADE has"
-        return "Faster, but less private:\n\n"
-            + "• The server sees your IP address and roughly where you are, and can tie your personas together by it. "
-            + "It's built not to keep your address, but you'd be trusting the server and its host with it.\n"
-            + "• Your internet provider sees you use PULSHADE.\n"
-            + "• People you talk to never see your address, either way.\n\n"
-            + "A VPN hides both, but the VPN company then sees them instead.\n\n"
-            + since + " only reached the server over Tor. Once the server sees your address, that can't be undone. "
-            + "Messages stay end-to-end encrypted either way."
+        return since + " only reached the server over Tor. Once the server sees your address, that can't be undone."
     }
 
     private var bridgesFooter: String {
         let what: String
         switch bridges {
-        case .off: what = "For networks that block Tor or watch for it. PULSHADE connects to Tor directly when they're off."
-        case .snowflake: what = "Snowflake disguises Tor as a video call, through volunteers. Works on most networks."
-        case .custom: what = "Your own bridges, for example from bridges.torproject.org. Private bridges are the hardest for a network to block."
+        case .auto: what = "Tries Tor directly, then switches to Snowflake by itself if it can't connect in about 40 seconds."
+            + (Bridges.autoUsesSnowflake ? " Using Snowflake now." : "")
+        case .off: what = "Bridges help on networks that block Tor. Off connects to Tor directly."
+        case .snowflake: what = "Disguises Tor as a video call. Works on most networks."
+        case .custom: what = "Your own bridges, such as from bridges.torproject.org. Hardest for a network to block."
         }
-        return bridgesPending ? what + " PULSHADE will use them from the next time it opens." : what
+        let snowflake = bridges == .snowflake || (bridges == .auto && Bridges.autoUsesSnowflake)
+        let stun = snowflake
+            ? " Snowflake also contacts other companies' servers directly, outside Tor, so your network can tell it's in use."
+            : ""
+        return (bridgesPending ? what + " PULSHADE will use them from the next time it opens." : what) + stun
+    }
+
+    private var routeText: String {
+        guard torLocked || model.data.security.tor else { return "Direct" }
+        switch bridges {
+        case .off: return "Tor"
+        case .auto: return Bridges.autoUsesSnowflake ? "Tor via Snowflake" : "Tor"
+        case .snowflake: return "Tor via Snowflake"
+        case .custom: return "Tor via your bridges"
+        }
+    }
+
+    private var connectionFooter: String {
+        if model.link == .online { return "Everything is sending normally." }
+        if !(torLocked || model.data.security.tor) { return "No connection right now. Messages wait on this iPhone and send by themselves." }
+        return "Tor can take a minute or two to connect. Messages wait on this device until it does."
+    }
+
+    private var waitingText: String {
+        let (count, oldest) = model.waitingToSend
+        guard count > 0 else { return "Nothing" }
+        let age = oldest.map { " · oldest \(Self.ago($0, suffix: ""))" } ?? ""
+        return "\(count)" + age
+    }
+
+    private static func dim(_ text: String) -> some View {
+        Text(text).font(.system(size: 14)).foregroundStyle(Ink.dim).monospacedDigit()
+    }
+
+    private static func ago(_ date: Date?, suffix: String = " ago") -> String {
+        guard let date else { return "Not yet" }
+        // Clamp before converting: a far-future date would not fit an Int and would trap.
+        let seconds = Int(min(max(Date().timeIntervalSince(date), 0), 1_000_000_000_000))
+        if seconds < 5 { return "Just now" }
+        if seconds < 60 { return "\(seconds) s" + suffix }
+        if seconds < 3600 { return "\(seconds / 60) min" + suffix }
+        return "\(seconds / 3600) h" + suffix
+    }
+
+    /// A line under the Tor row; the detail is under "What Tor does".
+    private var torShortFooter: String {
+        if torLocked { return "Always on: the server is only reachable over Tor." }
+        if model.data.security.tor && localRelay { return "Can't reach a server on your own network." }
+        if !model.data.security.tor { return "Off: the server sees your IP address." }
+        return "Hides your IP from the server. Slower."
+    }
+
+    /// A line under the bridges; the detail is under "About bridges".
+    private var bridgesShortFooter: String {
+        let what: String
+        switch bridges {
+        case .auto: what = "Picks a route automatically."
+        case .off: what = "Connects to Tor directly."
+        case .snowflake: what = "Disguises Tor as a video call."
+        case .custom: what = "Your own bridges."
+        }
+        return bridgesPending ? what + " Applies next time PULSHADE opens." : what
     }
 
     private var torFooter: String {
-        if torLocked { return "PULSHADE's server is only reachable over Tor, so Tor is always on." }
+        if torLocked { return "PULSHADE's server is only reachable over Tor, so Tor is always on. " + Self.torDelivery }
         if model.data.security.tor && localRelay {
-            return "Tor can't reach a relay on your own network, so PULSHADE can't connect. Turn Tor off, or use the relay's onion address."
+            return "Tor can't reach a server on your own network, so PULSHADE can't connect. Turn Tor off, or use the server's Tor address."
         }
         if !model.data.security.tor {
             return "Off: faster, but the server sees your IP address (or your VPN's) and can tie your personas together by it."
         }
-        return "Hides your IP address from PULSHADE's server. Each persona, inbox and call goes over its own Tor circuit, so they can't be linked by address. Slower than a direct connection."
+        return "Hides your IP address from the server, separately for each persona. Slower. " + Self.torDelivery
+    }
+
+    /// What Tor costs the people who write to you, as the first-run screen says it (`Onboarding`).
+    static let torDelivery = "Friends see their messages to you as sent, not delivered, until you open PULSHADE. Notifications are not affected."
+}
+
+/// What's waiting on this device to reach the relay: what it is, why it hasn't gone, and who it's for. Nothing here
+/// leaves the phone; it's worked out from the outbox each time the page draws.
+private struct WaitingToSendView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        SettingsScreen(title: "Waiting to send", back: "Network") {
+            TimelineView(.periodic(from: .now, by: 2)) { _ in
+                let report = model.waitingReport
+                VStack(spacing: 22) {
+                    if report.kinds.isEmpty {
+                        SettingsGroup(footer: "Everything has been sent.") {
+                            SettingRow("Waiting") { Self.dim("Nothing") }
+                        }
+                    } else {
+                        group("Why it's waiting", report.reasons,
+                              footer: "From the last time each one was tried. They're tried again on their own.")
+                        group("What it is", report.kinds, footer: nil)
+                        group("Who it's for", report.people,
+                              footer: "\(report.mailboxes) \(report.mailboxes == 1 ? "device" : "devices") in all. A friend's old phone that never opens PULSHADE can fill up its inbox.")
+                    }
+                    SettingsGroup {
+                        ActionRow(title: model.retryingRelay ? "Trying…" : "Try again now") { Task { await model.retryRelay() } }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func group(_ title: String, _ rows: [(String, Int)], footer: String?) -> some View {
+        SettingsGroup(title, footer: footer) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
+                if i > 0 { RowDivider() }
+                SettingRow(row.0) { Self.dim("\(row.1)") }
+            }
+        }
+    }
+
+    private static func dim(_ text: String) -> some View {
+        Text(text).font(.system(size: 14)).foregroundStyle(Ink.dim).monospacedDigit()
     }
 }
 
@@ -940,7 +1820,7 @@ private struct BridgeLinesSheet: View {
         SheetBody(width: 520) {
             VStack(alignment: .leading, spacing: 18) {
                 SheetHeader(symbol: "point.3.connected.trianglepath.dotted", title: "Your bridges")
-                Text("Paste bridge lines, one per line: webtunnel or Snowflake. Get them from bridges.torproject.org, or from someone who runs one.")
+                Text("Paste bridge lines, one per line (webtunnel or Snowflake). Get them from bridges.torproject.org.")
                     .font(.system(size: 14)).foregroundStyle(Ink.dim)
                     .fixedSize(horizontal: false, vertical: true)
                 TextEditor(text: $lines)
@@ -1015,80 +1895,6 @@ private struct AccountSettings: View {
     }
 }
 
-#if os(macOS)
-/// The Mac app's version, and its updates from the relay.
-private struct UpdateSettings: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
-    private var updater: Updater { Updater.shared }
-
-    var body: some View {
-        SettingsScreen(title: "Updates") {
-            SettingsGroup(footer: footer) {
-                SettingRow("Version") {
-                    Text("\(Updater.version) (\(String(Updater.build)))").font(.system(size: 14)).foregroundStyle(Ink.faint)
-                }
-                RowDivider()
-                SettingRow("Status") {
-                    Text(status).font(.system(size: 14)).foregroundStyle(updater.ready ? theme.accent : Ink.faint)
-                }
-                if case .downloading = updater.phase {
-                    RowDivider()
-                    ProgressView().progressViewStyle(.linear).tint(theme.accent).padding(16)
-                }
-            }
-            if case .available(let release) = updater.phase {
-                SettingsGroup("What's new in \(release.version)") {
-                    Text(release.notes.isEmpty ? "Fixes and improvements." : release.notes)
-                        .font(.system(size: 14))
-                        .foregroundStyle(Ink.dim)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(16)
-                    RowDivider()
-                    ActionRow(title: "Install and Restart") {
-                        guard let client = model.client(nil, lane: "update") else { return }
-                        Task { await updater.install(client) }
-                    }
-                }
-            }
-            SettingsGroup {
-                ActionRow(title: "Check for Updates") {
-                    guard let client = model.client(nil, lane: "update") else { return }
-                    Task { await updater.check(client) }
-                }
-                .disabled(busy)
-            }
-        }
-    }
-
-    private var busy: Bool {
-        switch updater.phase {
-        case .checking, .downloading, .installing: true
-        default: false
-        }
-    }
-
-    private var status: String {
-        switch updater.phase {
-        case .idle: "Not checked yet"
-        case .checking: "Checking…"
-        case .upToDate: "Up to date"
-        case .available(let r): "Version \(r.version) is ready"
-        case .downloading: "Downloading…"
-        case .installing: "Installing…"
-        case .failed: "Couldn't update"
-        }
-    }
-
-    private var footer: String {
-        if case .failed(let why) = updater.phase { return why }
-        let checked = updater.lastChecked.map { "Last checked \($0.formatted(date: .omitted, time: .shortened)). " } ?? ""
-        return checked + "Updates come from your relay over the same private connection as your messages, "
-            + "and are only installed if they're signed by PULSHADE."
-    }
-}
-#endif
-
 /// A small picture of a theme: its background, a message each way and its accent, drawn in its own colours.
 private struct ThemeCard: View {
     var theme: Theme
@@ -1127,10 +1933,6 @@ private struct ThemeCard: View {
         let ink = theme.ink
         return ZStack {
             ink.void
-            if theme.glow > 0 {
-                Circle().fill(theme.colors[0].opacity(0.55)).frame(width: 90).blur(radius: 30).offset(x: -34, y: -40)
-                Circle().fill(theme.colors[1].opacity(0.4)).frame(width: 80).blur(radius: 30).offset(x: 40, y: 44)
-            }
             VStack(alignment: .leading, spacing: 6) {
                 Capsule().fill(ink.text.opacity(0.7)).frame(width: 34, height: 5)
                 RoundedRectangle(cornerRadius: 7).fill(ink.raised)
@@ -1152,7 +1954,8 @@ private struct ThemeCard: View {
     }
 }
 
-/// A glowing pill switch that matches the theme.
+/// A glowing pill switch that matches the theme. It draws only the switch: the row beside it shows the title,
+/// and the toggle's own label names it for VoiceOver.
 struct GlowToggleStyle: ToggleStyle {
     @Environment(\.theme) private var theme
 
@@ -1170,7 +1973,9 @@ struct GlowToggleStyle: ToggleStyle {
                 .animation(.snappy(duration: 0.3), value: configuration.isOn)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel { _ in configuration.label }
         .accessibilityValue(configuration.isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
     }
 }
 
@@ -1185,6 +1990,7 @@ private struct DisguiseSetup: View {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     let kind: DisguiseKind
+    @State private var style = LockStyle.passcode
     @State private var passcode = ""
     @State private var confirm = ""
     @State private var working = false
@@ -1199,7 +2005,7 @@ private struct DisguiseSetup: View {
                 Image(systemName: kind == .decoy ? "theatermasks" : "flame")
                     .font(.system(size: 52, weight: .light))
                     .foregroundStyle(kind == .decoy ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Color.orange))
-                    .symbolEffect(.pulse)
+                    .symbolEffect(.pulse, isActive: !Platform.reduceMotion)
                 Text(branded: kind == .decoy
                      ? "Opens an empty PULSHADE with your name and theme. Your real chats stay hidden."
                      : "Silently erases your real identity and chats, then opens an empty PULSHADE. This can't be undone.")
@@ -1207,11 +2013,17 @@ private struct DisguiseSetup: View {
                     .foregroundStyle(Ink.dim)
                     .multilineTextAlignment(.center)
                     .frame(width: 320)
-                PasscodeField(placeholder: "Passcode", text: $passcode, onSubmit: save)
-                PasscodeField(placeholder: "Again", text: $confirm, onSubmit: save)
-                    .modifier(Shake(trigger: shake))
+                LockStylePicker(style: $style, options: LockStyle.forDisguise)
+                    .onChange(of: style) { _, _ in passcode = ""; confirm = "" }
+                if let length = style.length {
+                    PinSetup(length: length, passcode: $passcode, confirm: $confirm, onDone: save)
+                } else {
+                    PasscodeField(placeholder: "Passcode", text: $passcode, onSubmit: save)
+                    PasscodeField(placeholder: "Again", text: $confirm, onSubmit: save)
+                        .modifier(Shake(trigger: shake))
+                }
                 if let problem {
-                    Text(branded: problem).font(.system(size: 11, weight: .semibold)).foregroundStyle(.orange)
+                    ProblemText(problem)
                 }
                 Button(action: save) {
                     if working { ProgressView().controlSize(.small).tint(Ink.onAccent) } else { Image(systemName: "checkmark") }
@@ -1223,8 +2035,8 @@ private struct DisguiseSetup: View {
     }
 
     private func save() {
-        guard passcode.count >= 6, passcode == confirm else {
-            problem = passcode.count < 6 ? "At least 6 characters" : "Passcodes don't match"
+        guard style.accepts(passcode), passcode == confirm else {
+            problem = style.accepts(passcode) ? "Entries don't match" : style.problem(for: passcode)
             withAnimation(.default) { shake += 1 }
             return
         }
@@ -1235,16 +2047,18 @@ private struct DisguiseSetup: View {
                 else { try await model.setPanic(passcode: passcode) }
                 dismiss()
             } catch AppModel.PasscodeSetupError.inUse {
-                problem = "That passcode is already used"
+                problem = "That passcode is already used on this iPhone. Choose a different one."
                 withAnimation(.default) { shake += 1 }
             } catch {
-                problem = "Couldn't save it"
+                problem = "That couldn't be saved. Try again."
             }
             working = false
         }
     }
 }
 
-// MARK: - Log out & erase
-
-/// Takes the account off this device. On your only device, the recovery code is asked for first.
+extension EnvironmentValues {
+    /// Pushes a page onto the Me tab's stack, as a `NavigationLink(value:)` would. Pages reached some other way
+    /// (`navigationDestination(isPresented:)`) end up below value-pushed ones, so links on them go astray.
+    @Entry var openSettingsPage: ((SettingsPage) -> Void)? = nil
+}

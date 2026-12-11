@@ -11,9 +11,13 @@ import PulshadeTor
 /// a Keychain key: on its own the file shows only that a choice was made, not which bridges.
 enum Bridges: String, CaseIterable, Codable {
     case off, snowflake, custom
+    /// Connects directly, and switches to Snowflake by itself when that doesn't get through (and back when it
+    /// does), remembering what worked.
+    case auto
 
     var title: String {
         switch self {
+        case .auto: "Automatic"
         case .off: "Off"
         case .snowflake: "Snowflake"
         case .custom: "Your own"
@@ -28,15 +32,31 @@ enum Bridges: String, CaseIterable, Codable {
         ],
     ]
 
+    /// The choices as offered, Automatic first.
+    static let choices: [Bridges] = [.auto, .off, .snowflake, .custom]
+
     static var current: Bridges { saved.choice }
 
     /// Bridge lines someone gave you (from bridges.torproject.org, say), one per line.
     static var customLines: String { saved.custom }
 
+    /// Whether Automatic is on Snowflake right now: it got through when plain Tor didn't.
+    static var autoUsesSnowflake: Bool { saved.fallback ?? false }
+
+    /// Whether Tor is going out through bridges at all right now.
+    static var active: Bool {
+        switch current {
+        case .off: false
+        case .auto: autoUsesSnowflake
+        default: true
+        }
+    }
+
     /// The lines Tor is given for the current choice.
     static var lines: String {
         switch current {
         case .off: ""
+        case .auto: autoUsesSnowflake ? (builtIn[.snowflake] ?? []).joined(separator: "\n") : ""
         case .custom: customLines
         default: (builtIn[current] ?? []).joined(separator: "\n")
         }
@@ -57,11 +77,29 @@ enum Bridges: String, CaseIterable, Codable {
         return applied
     }
 
+    /// Under Automatic: moves Tor onto Snowflake, or back to going direct, because the other one isn't getting
+    /// through. Remembered for the next launch, so a network that needs Snowflake doesn't wait for it every time.
+    @discardableResult
+    static func switchAuto(toSnowflake: Bool) -> Bool {
+        guard current == .auto else { return false }
+        let now = Saved(choice: .auto, custom: customLines, fallback: toSnowflake)
+        lock.withLock { cached = now }
+        try? write(now)
+        let applied = pulshade_tor_set_bridges(Self.lines) >= 0
+        RelayClient.closeAll()
+        return applied
+    }
+
     // MARK: Saved choice
 
     private struct Saved: Codable {
-        var choice: Bridges = .off
+        var choice: Bridges = .auto
         var custom = ""
+        /// Under Automatic, whether Snowflake is what last worked. Optional so files from before it still open.
+        var fallback: Bool?
+        /// Whether relay traffic goes over Tor, if it was ever chosen. Kept here, not in the preferences file, so the
+        /// file in the clear doesn't say which way this device connects. Optional so files from before still open.
+        var tor: Bool?
     }
 
     private static let lock = NSLock()
@@ -83,26 +121,52 @@ enum Bridges: String, CaseIterable, Codable {
     private static func load() -> Saved {
         let defaults = UserDefaults.standard
         // Builds before this kept the choice in the preferences file, in the clear: move it into the sealed file.
-        if let old = defaults.string(forKey: "pulshade.bridges") {
-            let moved = Saved(choice: Bridges(rawValue: old) ?? .off, custom: defaults.string(forKey: "pulshade.bridges.custom") ?? "")
-            if (try? write(moved)) != nil {
-                defaults.removeObject(forKey: "pulshade.bridges")
-                defaults.removeObject(forKey: "pulshade.bridges.custom")
-            }
-            return moved
+        // The plaintext copy goes whatever happens next: if it can't be sealed right now, the choice is used from
+        // memory for this launch rather than left readable in a plist.
+        var loaded: Saved
+        if let raw = try? Data(contentsOf: file), let key = keys.load().last,
+           let box = try? AES.GCM.SealedBox(combined: raw), let plain = try? AES.GCM.open(box, using: key),
+           let saved = try? JSONDecoder().decode(Saved.self, from: plain) {
+            loaded = saved
+        } else {
+            loaded = Saved()
         }
-        guard let raw = try? Data(contentsOf: file), let key = keys.load().last,
-              let box = try? AES.GCM.SealedBox(combined: raw), let plain = try? AES.GCM.open(box, using: key),
-              let saved = try? JSONDecoder().decode(Saved.self, from: plain) else { return Saved() }
-        return saved
+        var moved = false
+        if let old = defaults.string(forKey: "pulshade.bridges") {
+            loaded.choice = Bridges(rawValue: old) ?? .off
+            loaded.custom = defaults.string(forKey: "pulshade.bridges.custom") ?? ""
+            moved = true
+        }
+        // The Tor switch lived there in the clear too: same move.
+        if let old = defaults.object(forKey: "pulshade.tor") as? Bool {
+            loaded.tor = old
+            moved = true
+        }
+        if moved {
+            _ = try? write(loaded)
+            for key in ["pulshade.bridges", "pulshade.bridges.custom", "pulshade.tor"] { defaults.removeObject(forKey: key) }
+        }
+        return loaded
     }
 
     /// Keeps a choice for the next launch. Without a Keychain it holds until Pulshade quits, rather than going
     /// down unsealed.
     static func remember(_ choice: Bridges, custom lines: String? = nil) {
-        let saved = Saved(choice: choice, custom: lines ?? customLines)
+        let saved = Saved(choice: choice, custom: lines ?? customLines, fallback: choice == .auto ? autoUsesSnowflake : nil,
+                          tor: self.saved.tor)
         lock.withLock { cached = saved }
         try? write(saved)
+    }
+
+    /// The Tor switch, once chosen on this device. Nil if it never was.
+    static var torSwitch: Bool? { saved.tor }
+
+    /// Keeps the Tor switch for the next launch, beside the bridge choice.
+    static func rememberTor(_ on: Bool) {
+        var next = saved
+        next.tor = on
+        lock.withLock { cached = next }
+        try? write(next)
     }
 
     /// Reads the file again, as the next launch would.
@@ -121,17 +185,30 @@ enum Bridges: String, CaseIterable, Codable {
             key = SymmetricKey(size: .bits256)
             try keys.store([key])
         }
-        let sealed = try AES.GCM.seal(JSONEncoder().encode(choice), using: key).combined!
-        try sealed.write(to: file, options: [.atomic])
+        guard let sealed = try AES.GCM.seal(JSONEncoder().encode(choice), using: key).combined else { return }
+        // This file names the bridges a censored network relies on, so keep it out of backups and, on iPhone, unreadable
+        // while the phone is locked until first unlock. It can be written before any vault exists, so it can't rely
+        // on the vault's folder settings.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var folder = file.deletingLastPathComponent()
+        try? folder.setResourceValues(values)
+        // Staged beside the file, never by way of the temporary folder (`StagedWrite`).
+        try StagedWrite.write(sealed, to: file, protection: .completeFileProtectionUntilFirstUserAuthentication)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
     /// For Burn: the file, its Keychain key and any copy in the old preferences go.
     static func forget() {
         lock.withLock { cached = Saved() }
+        // Overwrite before removing: a plain delete leaves the sealed bytes to be recovered.
+        if let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0, size <= 1_000_000 {
+            try? Data.random(size).write(to: file)
+        }
         try? FileManager.default.removeItem(at: file)
         keys.forget()
         UserDefaults.standard.removeObject(forKey: "pulshade.bridges")
         UserDefaults.standard.removeObject(forKey: "pulshade.bridges.custom")
+        UserDefaults.standard.removeObject(forKey: "pulshade.tor")
     }
 }

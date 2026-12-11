@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Builds Tor (Arti, from tor/) for the Mac, the iPhone and the iPhone simulator, into
-# tor/build/PulshadeTor.xcframework. The Mac app, the tests and the iPhone app all link it.
+# Builds Tor (Arti, from tor/) for the iPhone, the iPhone simulator and the Mac the tests run on, into
+# tor/build/PulshadeTor.xcframework. The iPhone app and the tests link it.
 # The first build takes a few minutes; later ones only redo what changed.
 set -euo pipefail
 cd "$(dirname "$0")/../tor"
@@ -14,8 +14,10 @@ done
 export MACOSX_DEPLOYMENT_TARGET=26.0 IPHONEOS_DEPLOYMENT_TARGET=26.0
 # Rust keeps source paths in the library for its error messages; without this they'd carry the home folder's name.
 export RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=tor"
+# --locked: built from exactly what tor/Cargo.lock pins. If the lock no longer matches Cargo.toml the build stops
+# rather than quietly picking other versions; update the lock on purpose (cargo update) and commit it.
 for target in $targets; do
-    cargo build --release -q --target $target
+    cargo build --release -q --locked --target $target
 done
 
 # The pluggable transports for bridges (pt/, Tor Project's lyrebird, in Go), built for each target and joined

@@ -40,7 +40,7 @@ struct ReportSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             if let subject {
                 HStack(spacing: 12) {
-                    Avatar(image: nil, seed: Identity.fingerprint(of: subject.key), size: 36)
+                    Avatar(image: nil, seed: Identity.fingerprint(of: subject.key), size: 36, showsStory: false)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(subject.name.isEmpty ? "Anonymous" : subject.name).font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.text)
                         if let h = subject.handle { Text("@\(h)").font(.system(size: 13)).foregroundStyle(Ink.dim) }
@@ -48,7 +48,7 @@ struct ReportSheet: View {
                 }
             } else {
                 Text("Who are you reporting?").font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.dim)
-                TextField("", text: $handle, prompt: Text("@handle").foregroundStyle(Ink.faint))
+                TextField("", text: $handle, prompt: Text("@username").foregroundStyle(Ink.faint))
                     .textFieldStyle(LargeFieldStyle())
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
@@ -76,6 +76,7 @@ struct ReportSheet: View {
             .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
             TextField("", text: $details, prompt: Text("Anything that would help (optional)").foregroundStyle(Ink.faint), axis: .vertical)
                 .textFieldStyle(.plain)
+                .autocorrectionDisabled()
                 .font(.system(size: 14))
                 .foregroundStyle(Ink.text)
                 .lineLimit(3...6)
@@ -83,16 +84,18 @@ struct ReportSheet: View {
                 .background(Ink.raised, in: .rect(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
             if let mine = model.activeProfile.handle {
-                Toggle(isOn: $includeHandle) {
+                HStack(spacing: 12) {
                     Text("Say it's from @\(mine)").font(.system(size: 14)).foregroundStyle(Ink.text)
+                        .lineLimit(1).minimumScaleFactor(0.85)
+                    Spacer(minLength: 8)
+                    Toggle("Say it's from @\(mine)", isOn: $includeHandle).toggleStyle(GlowToggleStyle())
                 }
-                .toggleStyle(GlowToggleStyle())
             }
-            Text(branded: "Only the PULSHADE team can read this. It's sent from a throwaway identity, so it doesn't say who you are unless you add your handle. The person you report is never told.")
+            Text(branded: "Only the PULSHADE team reads this. The person you report isn't told.")
                 .font(.system(size: 12)).foregroundStyle(Ink.faint)
                 .fixedSize(horizontal: false, vertical: true)
             if let problem {
-                Text(branded: problem).font(.system(size: 13, weight: .medium)).foregroundStyle(.orange)
+                ProblemText(problem)
             }
             Button(action: send) { WorkingLabel(title: "Send report", working: sending) }
                 .buttonStyle(PrimaryButtonStyle())
@@ -106,7 +109,7 @@ struct ReportSheet: View {
                 PulseMark(size: 34)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(branded: "PULSHADE Safety").font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.text)
-                    Text(branded: "Thanks, we've got your report. A person on the PULSHADE team reviews every one, and we can remove handles and ban accounts that break the rules.")
+                    Text(branded: "Thanks, we've got your report. The PULSHADE team reviews every one.")
                         .font(.system(size: 14)).foregroundStyle(Ink.dim)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("If you don't want to hear from them again, block them too.")
@@ -129,7 +132,7 @@ struct ReportSheet: View {
                 var target = subject
                 if target == nil {
                     guard let found = try await model.findProfile(handle) else {
-                        problem = "No one has that handle"
+                        problem = "No one has that username"
                         sending = false
                         return
                     }
@@ -139,10 +142,14 @@ struct ReportSheet: View {
                 try await model.report(subjectKey: target.key, handle: target.handle, name: target.name,
                                        reason: reason, details: details, includeHandle: includeHandle)
                 withAnimation(.snappy) { sent = true }
+            } catch AppModel.DirectoryError.publicName {
+                problem = "That's a group's or channel's name, not a person's."
             } catch AppModel.ReportError.notSetUp {
-                problem = "Reports aren't set up on this relay yet."
+                problem = "Reports can't be sent right now. Try again later."
+            } catch AppModel.ReportError.outOfDate {
+                problem = "The report wasn't sent. Check this iPhone's date and time are right, then try again."
             } catch {
-                problem = "Can't reach the relay. Try again in a moment."
+                problem = "Can't connect right now. Check your internet and try again."
             }
             sending = false
         }

@@ -1,169 +1,143 @@
 import SwiftUI
 
+/// New: a short list of what can be made, then your contacts, where a tap opens the chat with them. A group asks for a
+/// name and its members on one page; a channel only for a name, since followers join with its link or are added after.
 struct NewConversationSheet: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     var opened: (Conversation.ID) -> Void
 
-    @State private var kind: ConversationKind?
-    @State private var burner = false
+    private enum Step: Equatable { case start, group, channel, link }
+    @State private var step: Step = .start
+    @State private var addingFriend = false
     @State private var title = ""
     @State private var avatar: Data?
     @State private var picked: Set<String> = []
     @State private var seed = UUID().uuidString
+    @State private var problem: String?
 
     var body: some View {
-        SheetBody(width: 480) {
-            VStack(spacing: 20) {
-                SheetHeader(symbol: burner ? "link" : kind?.symbol ?? "plus", title: burner ? "One-time chat link" : kind?.label ?? "New")
-                if burner {
-                    ChatLinkForm(back: { burner = false }, opened: { id in opened(id); dismiss() })
-                        .transition(.push(from: .trailing))
-                } else if let kind {
-                    form(kind).transition(.push(from: .trailing))
-                } else {
-                    chooser.transition(.push(from: .leading))
+        if addingFriend {
+            PeopleView(openChat: { id in opened(id) }, inSheet: true)
+        } else {
+            switch step {
+            case .start: start
+            case .group: groupForm
+            case .channel: channelForm
+            case .link:
+                PickerScreen(title: "One-time chat link", back: ("Back", { step = .start })) {
+                    ChatLinkForm(back: { step = .start }, opened: { id in opened(id); dismiss() }, showsBack: false)
                 }
             }
-            .animation(.smooth(duration: 0.4), value: kind)
-            .animation(.smooth(duration: 0.4), value: burner)
         }
     }
 
-    private var chooser: some View {
-        VStack(spacing: 14) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
-                ForEach(ConversationKind.allCases) { k in
-                    KindTile(symbol: k.symbol, label: k.label) { kind = k }
-                }
+    private var start: some View {
+        PickerScreen(title: "New chat") {
+            VStack(spacing: 0) {
+                actionRow("person.3.fill", .hex(0x3D8BFD), "New group") { reset(); step = .group }
+                RowDivider(inset: 58)
+                actionRow("megaphone.fill", .hex(0xF08C2E), "New channel") { reset(); step = .channel }
+                RowDivider(inset: 58)
+                actionRow("person.badge.plus", .hex(0x34B36A), "Add a friend") { addingFriend = true }
+                RowDivider(inset: 58)
+                actionRow("link", .hex(0xE5484D), "One-time chat link") { step = .link }
             }
-            KindTile(symbol: "link", label: "One-time chat link", hot: true) { burner = true }
+            .background(Ink.surface, in: .rect(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
+            ContactPickList(people: model.visibleContacts.filter { !$0.isSelf }, single: true, picked: $picked, chose: { person in
+                let convo = model.startConversation(kind: .direct, title: "", members: [person.fingerprint])
+                opened(convo.id)
+                dismiss()
+            })
         }
     }
 
-    @ViewBuilder private func form(_ kind: ConversationKind) -> some View {
-        VStack(spacing: 18) {
-            if kind != .direct {
-                AvatarPicker(image: $avatar, seed: seed, size: 90)
-                TextField("Name", text: $title)
-                    .textFieldStyle(PulseFieldStyle())
-                    .multilineTextAlignment(.center)
+    private func actionRow(_ symbol: String, _ color: Color, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(color, in: .rect(cornerRadius: 8))
+                Text(title).font(.system(size: 15)).foregroundStyle(Ink.text)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.faint)
             }
-            if kind != .channel {
-                ContactPicker(single: kind == .direct, picked: $picked)
-            } else {
-                Image(systemName: "person.wave.2.fill")
-                    .font(.system(size: 28, weight: .light))
-                    .foregroundStyle(theme.gradient.opacity(0.7))
-                    .help("Followers join with the channel's invite link")
-            }
-            HStack(spacing: 12) {
-                Button { self.kind = nil; picked = [] } label: { Image(systemName: "chevron.left") }
-                    .buttonStyle(IconButtonStyle(size: 46))
-                Button { create(kind) } label: { Image(systemName: "checkmark") }
-                    .buttonStyle(GlowButtonStyle(size: 46))
-                    .disabled(!valid(kind))
-                    .opacity(valid(kind) ? 1 : 0.4)
-            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 50)
+            .contentShape(.rect)
         }
+        .buttonStyle(.plain)
+    }
+
+    /// The picture and name, side by side, as the first block of a new group or channel.
+    private var nameBlock: some View {
+        HStack(spacing: 14) {
+            AvatarPicker(image: $avatar, seed: seed, size: 64)
+            TextField("", text: $title, prompt: Text(step == .channel ? "Channel name" : "Group name").foregroundStyle(Ink.faint))
+                .autocorrectionDisabled()
+                .font(.system(size: 17)).foregroundStyle(Ink.text)
+                .submitLabel(.done)
+        }
+        .padding(14)
+        .background(Ink.surface, in: .rect(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
+    }
+
+    private var groupForm: some View {
+        PickerScreen(title: "New group", back: ("Back", { step = .start }), action: "Create", actionEnabled: valid(.group),
+                     onAction: { create(.group) }) {
+            nameBlock
+            if let problem { ProblemText(problem) }
+            ContactPickList(people: model.visibleContacts.filter { !$0.isSelf }, picked: $picked, state: { person in
+                model.takes(person, .group) ? PickState() : PickState(note: "Needs a newer Pulshade", pickable: false)
+            }, title: picked.isEmpty ? "Add members" : "Members · \(picked.count)")
+        }
+    }
+
+    private var channelForm: some View {
+        PickerScreen(title: "New channel", back: ("Back", { step = .start }), action: "Create", actionEnabled: valid(.channel),
+                     onAction: { create(.channel) }) {
+            nameBlock
+            Text("Only admins post in a channel. People follow it with its invite link, or you add them from your contacts once it's made.")
+                .font(.system(size: 13)).foregroundStyle(Ink.faint)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+            if let problem { ProblemText(problem) }
+        }
+    }
+
+    private func reset() {
+        title = ""
+        avatar = nil
+        picked = []
+        problem = nil
+        seed = UUID().uuidString
     }
 
     private func valid(_ kind: ConversationKind) -> Bool {
+        let named = !title.trimmingCharacters(in: .whitespaces).isEmpty
         switch kind {
-        case .direct: picked.count == 1
-        case .group, .broadcast:
-            !picked.isEmpty && picked.count <= Conversation.maxMembers && !title.trimmingCharacters(in: .whitespaces).isEmpty
-        case .channel: !title.trimmingCharacters(in: .whitespaces).isEmpty
+        case .group: return named && !picked.isEmpty && picked.count < GroupSettings.maxMembers
+        case .channel: return named
+        default: return false
         }
     }
 
     private func create(_ kind: ConversationKind) {
         guard valid(kind) else { return }
+        // Nobody whose app is too old goes into a group: it would have to be in an old format that is gone.
+        let tooOld = model.membersNeedingUpdate(Array(picked), persona: model.activePersona, kind: kind)
+        if kind == .group, !tooOld.isEmpty {
+            problem = model.needsUpdateMessage(tooOld)
+            return
+        }
         let convo = model.startConversation(kind: kind, title: title.trimmingCharacters(in: .whitespaces),
-                                            members: Array(picked).sorted(), avatar: avatar)
+                                            members: kind == .group ? Array(picked).sorted() : [], avatar: avatar)
         opened(convo.id)
         dismiss()
-    }
-}
-
-private struct KindTile: View {
-    @Environment(\.theme) private var theme
-    var symbol: String
-    var label: String
-    var hot = false
-    var action: () -> Void
-    @State private var hover = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.system(size: 26, weight: .medium))
-                    .foregroundStyle(hot ? AnyShapeStyle(Burn.gradient) : AnyShapeStyle(theme.gradient))
-                    .symbolEffect(.bounce, value: hover)
-                Text(label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Ink.dim)
-            }
-            .frame(maxWidth: .infinity).frame(height: hot ? 84 : 110)
-            .glass(14)
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(theme.gradient.opacity(hover ? 0.7 : 0), lineWidth: 1.5))
-            .scaleEffect(hover ? 1.03 : 1)
-        }
-        .buttonStyle(.plain)
-        .onHover { h in withAnimation(.snappy(duration: 0.3)) { hover = h } }
-    }
-}
-
-struct ContactPicker: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
-    var single: Bool
-    @Binding var picked: Set<String>
-
-    var body: some View {
-        if model.visibleContacts.isEmpty {
-            VStack(spacing: 10) {
-                Image(systemName: "qrcode.viewfinder")
-                    .font(.system(size: 34, weight: .light))
-                    .foregroundStyle(theme.gradient)
-                Text("Swap invites first")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Ink.faint)
-            }
-            .frame(height: 140)
-        } else {
-            ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(86), spacing: 10), count: 4), spacing: 14) {
-                    ForEach(model.visibleContacts) { c in
-                        let on = picked.contains(c.fingerprint)
-                        Button {
-                            withAnimation(.snappy(duration: 0.3)) {
-                                if single { picked = [c.fingerprint] }
-                                else if on { picked.remove(c.fingerprint) } else { picked.insert(c.fingerprint) }
-                            }
-                        } label: {
-                            VStack(spacing: 6) {
-                                ZStack(alignment: .bottomTrailing) {
-                                    Avatar(image: c.avatar, seed: c.fingerprint, size: 56)
-                                        .overlay(Circle().strokeBorder(theme.gradient, lineWidth: on ? 3 : 0))
-                                        .scaleEffect(on ? 1.06 : 1)
-                                    if on { SymbolBadge(symbol: "checkmark", size: 20).transition(.scale) }
-                                }
-                                Text(c.displayName)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(on ? Ink.text : Ink.dim)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(4)
-            }
-            .frame(maxHeight: 220)
-        }
     }
 }
 
@@ -178,8 +152,11 @@ enum Burn {
 /// you; both sides are anonymous, and the chat is wiped from both when the time runs out.
 private struct ChatLinkForm: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.theme) private var theme
     var back: () -> Void
     var opened: (Conversation.ID) -> Void
+    /// Off where the screen around it has its own Back.
+    var showsBack = true
 
     @State private var lifetime: TimeInterval = 3600
     @State private var link: ChatLink?
@@ -194,20 +171,21 @@ private struct ChatLinkForm: View {
     var body: some View {
         VStack(spacing: 18) {
             if let link {
-                QRCode(text: link.link, size: 170)
+                QRCode(text: WebLinks.chat(link), size: 170)
                     .transition(.scale.combined(with: .opacity))
                 VStack(spacing: 4) {
                     if let code {
                         Text("Or have them type this code")
                             .font(.system(size: 12)).foregroundStyle(Ink.faint)
                         Text(code.display)
-                            .font(.system(size: 24, weight: .semibold, design: .monospaced)).foregroundStyle(Ink.text)
+                            .font(.system(size: 22, weight: .semibold, design: .monospaced)).foregroundStyle(Ink.text)
+                            .lineLimit(1).minimumScaleFactor(0.5)
                             .textSelection(.enabled)
                     } else if codeFailed {
-                        Text("Couldn't reach the relay to make a code. The QR code and link still work.")
+                        Text("Couldn't make a code without a connection. The QR code and link still work.")
                             .font(.system(size: 12)).foregroundStyle(Ink.faint).multilineTextAlignment(.center)
                         Button("Try again") { makeCode(for: link) }
-                            .font(.system(size: 13, weight: .semibold)).buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                            .font(.system(size: 13, weight: .semibold)).buttonStyle(.plain).foregroundStyle(theme.accent)
                     } else {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
@@ -219,18 +197,14 @@ private struct ChatLinkForm: View {
                 Text("Works once. The chat is deleted for both of you \(link.endsAt.formatted(.relative(presentation: .named))).")
                     .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
                 HStack(spacing: 10) {
-                    Button {
-                        copyToClipboard(link.link)
-                        withAnimation(.snappy) { copied = true }
-                    } label: {
+                    SharedLinkButtons(target: link.text, onCopied: { withAnimation(.snappy) { copied = true } }, copyLabel: {
                         Label(copied ? "Copied" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc")
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    ShareLink(item: link.link) { Label("Share", systemImage: "square.and.arrow.up") }
-                        .buttonStyle(PrimaryButtonStyle())
+                    }, shareLabel: {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }, copyStyle: AnyButtonStyle(SecondaryButtonStyle()), shareStyle: AnyButtonStyle(PrimaryButtonStyle()))
                 }
             } else {
-                Text("Anyone who opens the link can chat with you until it runs out. Neither of you sees the other's account, and the chat disappears for both of you at the end.")
+                Text("Anyone with the link can chat with you until it runs out. The chat is deleted for both of you at the end.")
                     .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
@@ -255,6 +229,7 @@ private struct ChatLinkForm: View {
 
                 HStack(spacing: 8) {
                     TextField("", text: $theirLink, prompt: Text("Have a link or code? Enter it here").foregroundStyle(Ink.faint))
+                        .autocorrectionDisabled()
                         .textFieldStyle(PulseFieldStyle())
                         .font(.system(size: 12, design: .monospaced))
                         .onSubmit(join)
@@ -267,13 +242,16 @@ private struct ChatLinkForm: View {
                         .disabled(theirLink.isEmpty || joining)
                 }
                 if let problem {
-                    Text(branded: problem).font(.system(size: 12, weight: .medium)).foregroundStyle(.orange)
+                    ProblemText(problem)
                 }
             }
 
-            Button(action: back) { Image(systemName: "chevron.left") }
-                .buttonStyle(IconButtonStyle(size: 40))
+            if showsBack {
+                Button(action: back) { Image(systemName: "chevron.left") }
+                    .buttonStyle(IconButtonStyle(size: 40))
+            }
         }
+        .frame(maxWidth: .infinity)
         .animation(.snappy, value: link)
     }
 
@@ -286,7 +264,7 @@ private struct ChatLinkForm: View {
                 joining = false
                 switch result {
                 case let .success(id): opened(id)
-                case .failure(.unreachable): fail("Can't reach the relay. Try again in a moment.")
+                case .failure(.unreachable): fail("Can't connect right now. Check your internet and try again.")
                 case .failure(.expired): fail("This chat has run out.")
                 case .failure(.unknown): fail("No chat has that code, or someone already used it.")
                 }
@@ -294,12 +272,14 @@ private struct ChatLinkForm: View {
             return
         }
         guard let parsed = ChatLink(theirLink) else {
-            problem = "That isn't a one-time chat link or code."
+            problem = ChatCode.isOutdated(theirLink)
+                ? "That code is from an older version of PULSHADE. Ask them to update the app and make a new one."
+                : "That isn't a one-time chat link or code."
             withAnimation(.default) { shake += 1 }
             return
         }
         guard let id = model.joinChatLink(parsed) else {
-            problem = "This chat link has run out, or has already been used."
+            problem = "This chat link has run out or was already used. Ask them for a new one."
             withAnimation(.default) { shake += 1 }
             return
         }
