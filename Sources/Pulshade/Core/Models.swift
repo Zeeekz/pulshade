@@ -810,6 +810,10 @@ struct Message: Codable, Identifiable, Equatable {
     /// two ticks, but `status` stays where it is: only their app's own receipt says it could be opened, and until then it
     /// is still sent again when due.
     var reachedAt: Date? = nil
+    /// On one of your messages: when it was last sent again because no receipt came, and how far it has got in the
+    /// timetable for that (`AppModel.resendGaps`). Kept with the message, so a lock or a launch doesn't start the wait over.
+    var resentAt: Date? = nil
+    var resends: Int? = nil
     /// On a file of yours: true once it was all on the relay and its pointer went out (`AppModel.finishUpload`). Until
     /// then (false) there's nothing to send again: the pointer would name a file that isn't (all) there. Nil on files from
     /// before build 26, which count as uploaded: their pointers may already be waiting to go.
@@ -890,6 +894,8 @@ struct Message: Codable, Identifiable, Equatable {
         deliveredAt = try? c.decodeIfPresent(Date.self, forKey: .deliveredAt)
         readAt = try? c.decodeIfPresent(Date.self, forKey: .readAt)
         reachedAt = try? c.decodeIfPresent(Date.self, forKey: .reachedAt)
+        resentAt = try? c.decodeIfPresent(Date.self, forKey: .resentAt)
+        resends = try? c.decodeIfPresent(Int.self, forKey: .resends)
         fileUploaded = try? c.decodeIfPresent(Bool.self, forKey: .fileUploaded)
         readerTokens = try? c.decodeIfPresent([String: Data].self, forKey: .readerTokens)
         poll = try? c.decodeIfPresent(Poll.self, forKey: .poll)
@@ -1897,6 +1903,8 @@ struct AppData: Codable {
     /// (`hybridLinks`); and the newest reports mailbox seen and when this device last looked (`reportsIssued`,
     /// `reportsCheckedAt`). All optional. Also in 34, before it shipped: whether a new account's recovery code is still
     /// to be saved (`recoveryUnsaved`).
+    /// `Message.resentAt` and `resends` came without a bump on purpose: a build before them only loses its place in the
+    /// resend timetable, and a bump would lock out anyone who ends up back on that build.
     static let currentFormat = 34
     var profile = Profile()
     var contacts: [Contact] = []

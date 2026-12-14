@@ -1797,7 +1797,6 @@ final class AppModel {
         helperKnown = false
         recoveredSessions = [:]
         unreadable = [:]
-        resentAt = [:]
         identityCache = [:]
         deviceKeyCache = [:]
         DecodedImages.forget()
@@ -7422,6 +7421,8 @@ final class AppModel {
             if payload.isEphemeral, data.contacts[i].devices[d].session?.canSend != true {
                 data.contacts[i].devices[d].pending.removeAll { $0.payload.isEphemeral }
             }
+            // One copy sent again waits for keys at a time, however long they take.
+            if let resendOf { data.contacts[i].devices[d].pending.removeAll { $0.resendOf == resendOf } }
             data.contacts[i].devices[d].pending.append(PendingPayload(payload: payload, message: message, resendOf: resendOf))
             // A device whose spare key is being fetched gets its keys from that, and what waits goes then.
             if data.contacts[i].devices[d].session == nil && data.contacts[i].devices[d].handshake == nil
@@ -7729,12 +7730,13 @@ final class AppModel {
         let due = convo.messages.filter { message in
             message.isMine && !message.isVideo && message.status == .sent && message.date > cutoff
                 && (message.expiresAt.map { $0 > now } ?? true)
-                && (resentAt[message.id].map { now.timeIntervalSince($0.at) > 600 } ?? true)
+                && (message.resentAt.map { now.timeIntervalSince($0) > 600 } ?? true)
         }.suffix(Self.keyResendBatch)
         guard !due.isEmpty else { return }
         keyResendAt[key] = now
         for message in due {
-            resentAt[message.id] = (now, (resentAt[message.id]?.count ?? 0) + 1)
+            noteResent(message.id, in: convo.id, at: now)
+            data.contacts[i].devices[d].pending.removeAll { $0.resendOf == message.id }
             data.contacts[i].devices[d].pending.append(PendingPayload(payload: .message(wireForResend(message, in: convo, for: data.contacts[i])),
                                                                      message: nil, resendOf: message.id))
         }
@@ -7793,6 +7795,8 @@ final class AppModel {
         } else if let resendOf {
             outgoing.collapse = Self.resendTag(resendOf, sendID: sendID, from: deviceID(for: c.persona))
             outgoing.collapseKind = "resend"
+            // As on the relay: the newest copy takes the place of one that hasn't left this phone yet.
+            data.outbox.removeAll { $0.collapseKind == "resend" && $0.collapse == outgoing.collapse && !sendingIDs.contains($0.id) }
         }
         // Stamped so a Burn can take it back from the relay while it waits. Not signals, and not the Burn's own farewells.
         if !ephemeral && !burning {
@@ -7903,8 +7907,6 @@ final class AppModel {
     static let deferredMailLimit: TimeInterval = 10 * 60
     /// How long a message waits for its receipt before it is sent again, then again after the next wait, and so on.
     static var resendGaps: [TimeInterval] = [90, 300, 900, 2700, 7200, 21_600, 86_400]
-    /// When each of your messages was last sent again, and how many times, while the app is open.
-    @ObservationIgnored private var resentAt: [UUID: (at: Date, count: Int)] = [:]
     @ObservationIgnored private var lastDueCheck = Date.distantPast
     /// When invites to groups were last told about, so a flood of them makes a few banners an hour at most.
     @ObservationIgnored var offerNotices: [Date] = []
@@ -7919,28 +7921,40 @@ final class AppModel {
     let requestsFromSearchForTests = false
     #endif
 
-    private func resendIsDue(_ message: Message) -> Bool {
-        if resentAt[message.id] == nil {
-            // Older than a first resend could be while this app has been open: it was sent before this launch. Picked
-            // up where its timetable has got to, not started again from the top (which sent every unconfirmed message
-            // several more times each time the app was opened).
-            let age = Date().timeIntervalSince(message.date)
-            if Self.resendGaps[0] > 0, age > Self.resendGaps[0] * 2 {
-                var passed = 0, elapsed: TimeInterval = 0
-                // Bounded: a gap of nothing (as a test may set) would otherwise never end.
-                while passed < 64 {
-                    let gap = Self.resendGaps[min(passed, Self.resendGaps.count - 1)]
-                    guard gap > 0, elapsed + gap <= age else { break }
-                    elapsed += gap
-                    passed += 1
-                }
-                resentAt[message.id] = (Date(), passed)
-                return false
-            }
+    /// Whether a message has waited long enough since it was sent, or last sent again. What it has been through is kept
+    /// with it (`Message.resentAt`), so one whose turn came while Pulshade was closed goes as soon as it is opened. (It
+    /// used to be kept in memory only: each lock and launch started the wait over, and a day-long one never ran out.)
+    private func resendIsDue(_ message: Message, now: Date) -> Bool {
+        let waited = now.timeIntervalSince(message.resentAt ?? Self.leftAt(message))
+        // Noted in the future: this phone's clock has been put back since. Sent once, which notes it afresh.
+        return waited >= Self.resendGaps[min(max(message.resends ?? 0, 0), Self.resendGaps.count - 1)] || waited < -60
+    }
+
+    /// When the relay took a message, as far as is known: one that waited in the outbox for hours isn't overdue the
+    /// moment it goes.
+    private static func leftAt(_ message: Message) -> Date { max(message.date, message.sentAt ?? message.date) }
+
+    /// How many of the timetable's waits have run out for a message this old.
+    private static func resendStep(age: TimeInterval) -> Int {
+        var passed = 0, elapsed: TimeInterval = 0
+        // Bounded: a gap of nothing (as a test may set) would otherwise never end.
+        while passed < 64 {
+            let gap = resendGaps[min(passed, resendGaps.count - 1)]
+            guard gap > 0, elapsed + gap <= age else { break }
+            elapsed += gap
+            passed += 1
         }
-        let tried = resentAt[message.id]
-        let wait = Self.resendGaps[min(tried?.count ?? 0, Self.resendGaps.count - 1)]
-        return Date().timeIntervalSince(tried?.at ?? message.date) >= wait
+        return passed
+    }
+
+    /// Notes that a message is going again. Its next wait is the one for its age: a message days old isn't taken through
+    /// the short first waits because Pulshade was closed for them.
+    private func noteResent(_ id: UUID, in conversation: Conversation.ID, at now: Date) {
+        guard let c = data.conversations.firstIndex(where: { $0.id == conversation }),
+              let m = data.conversations[c].messages.firstIndex(where: { $0.id == id }) else { return }
+        let message = data.conversations[c].messages[m]
+        data.conversations[c].messages[m].resentAt = now
+        data.conversations[c].messages[m].resends = max((message.resends ?? 0) + 1, Self.resendStep(age: now.timeIntervalSince(Self.leftAt(message))))
     }
 
     /// The timed resend, looked at every few seconds at most: housekeeping runs more often than that.
@@ -8029,23 +8043,25 @@ final class AppModel {
     /// `dueOnly`: the timed kind, for messages that have waited long enough since they were sent (or sent again).
     /// A restart isn't the only way mail is lost (a phone that wasn't open to notice one, a crash, a reboot), so
     /// anything still unconfirmed is tried again, soon at first and then less often, until its receipt comes.
+    /// The newest `keyResendBatch` at a time: the rest are still due at the next look, seconds later.
     func resendUnconfirmedMessages(dueOnly: Bool = false) {
-        let cutoff = Date().addingTimeInterval(-Self.resendWindow)
-        if dueOnly { resentAt = resentAt.filter { $0.value.at > cutoff } }
+        let now = Date(), cutoff = now.addingTimeInterval(-Self.resendWindow)
+        var room = dueOnly ? Self.keyResendBatch : Int.max
         for i in data.conversations.indices {
+            guard room > 0 else { return }
             let convo = data.conversations[i]
             // Groups keep their own mail (see `KeptPost`); only a direct chat is sent again from here.
             guard convo.kind == .direct else { continue }
-            let now = Date()
             let lost = convo.messages.filter { message in
                 message.isMine && !message.isVideo && message.date > cutoff && (message.expiresAt.map { $0 > now } ?? true)
-                    && (!dueOnly || resendIsDue(message)) && message.status == .sent
-            }
+                    && message.status == .sent && (!dueOnly || resendIsDue(message, now: now))
+            }.suffix(room)
             guard !lost.isEmpty else { continue }
+            let missing = audience(convo)
+            guard !missing.isEmpty else { continue }
+            room -= lost.count
             for message in lost {
-                let missing = audience(convo)
-                guard !missing.isEmpty else { continue }
-                resentAt[message.id] = (Date(), (resentAt[message.id]?.count ?? 0) + 1)
+                noteResent(message.id, in: convo.id, at: now)
                 // Not marked queued: it stays "sent" until the receipt comes, which is what makes it worth sending again.
                 for member in missing { enqueue(.message(wireForResend(message, in: convo, for: member)), to: member, resendOf: message.id) }
             }
