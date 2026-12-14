@@ -418,14 +418,18 @@ extension AppModel {
             shared.catchUpAsked = now
             // Only a day or two before this device was away, not the moment: members shouldn't learn when it last read.
             ask = Calendar(identifier: .gregorian).startOfDay(for: since).addingTimeInterval(-86_400)
-        } else if shared.settings.kind == .group, let first = firstRefused(at: i),
-                  now.timeIntervalSince(shared.catchUpAsked ?? .distantPast) > max(3600, now.timeIntervalSince(first) / 2) {
+        } else if shared.settings.kind == .group {
             // Posts held here that their sender won't hand the chain for any more (this account was recovered on a new
             // phone while they were on their way): the members are asked to post what they said since again. From the start
             // of the hour of the first one: little of what this account had read before it was wiped comes back, and
-            // members don't learn the moment it stopped reading. Asked again less and less often until it's here or too old.
-            shared.catchUpAsked = now
-            ask = Date(timeIntervalSince1970: (first.timeIntervalSince1970 / 3600).rounded(.down) * 3600)
+            // members don't learn the moment it stopped reading. Asked again a
+            // few times at most, further and further apart (`refusedWaits`).
+            let (first, asks) = refusedDue(at: i, now: now)
+            shared.refusedAsks = asks
+            if let first {
+                shared.catchUpAsked = now
+                ask = Date(timeIntervalSince1970: (first.timeIntervalSince1970 / 3600).rounded(.down) * 3600)
+            }
         }
         data.conversations[i].shared = shared
         if let since = ask { post(.groupCatchUp(group: gid, since: since), at: i) }

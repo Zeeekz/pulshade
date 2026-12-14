@@ -291,6 +291,9 @@ struct SharedGroup: Codable, Equatable {
     /// Set when this device was away longer than the relay keeps mail: the time it last read, to ask members for what it missed.
     var catchUpSince: Date?
     var catchUpAsked: Date?
+    /// For each sender (key, as hex) with posts held here that won't open (`AppModel.refusedDue`): how many times the members were
+    /// asked to post again since, so a post that is never posted again (typing, a reaction) isn't asked for without end.
+    var refusedAsks: [String: Int]?
     /// Moves to new keys this device took (`GroupSettings.renewal`): whose old key, the key it moved to, and in which
     /// version. A later version from the same old key that gives the place to another key shows that two devices hold
     /// those old keys (`disputed`). The newest `RenewalMark.kept`.

@@ -4270,8 +4270,9 @@ final class AppModel {
             if case let .clipBlob(id, _) = payload { return id == messageID }
             return false
         }
-        var onItsWay = data.outbox.contains { ($0.message == messageID || $0.story == messageID) && sendingIDs.contains($0.id) }
+        var onItsWay = data.outbox.contains { ($0.message == messageID || $0.resendOf == messageID || $0.story == messageID) && sendingIDs.contains($0.id) }
         data.outbox.removeAll { ($0.message == messageID || $0.story == messageID) && !sendingIDs.contains($0.id) }
+        dropCopies { $0 == messageID }
         for c in data.contacts.indices {
             for d in data.contacts[c].devices.indices
             where data.contacts[c].devices[d].pending.contains(where: { $0.message == messageID || $0.resendOf == messageID || carries($0.payload) }) {
@@ -4285,6 +4286,21 @@ final class AppModel {
         return !onItsWay
     }
 
+    /// Takes copies of messages going again (`Outgoing.resendOf`) out of the outbox, except one being handed over right now.
+    /// They go last (`newFirst`), so one left there would reach them after the unsend and stay for good.
+    private func dropCopies(of gone: (UUID) -> Bool) {
+        let going = data.outbox.filter { $0.resendOf.map(gone) == true && !sendingIDs.contains($0.id) }
+        guard !going.isEmpty else { return }
+        let ids = Set(going.map(\.id))
+        data.outbox.removeAll { ids.contains($0.id) }
+        // One of them carried this account's post-quantum keys: the next thing to them carries those instead.
+        for copy in going where copy.introduces == true {
+            for c in data.contacts.indices where data.contacts[c].devices.contains(where: { $0.sendID == copy.sendID }) {
+                data.contacts[c].pqCardSent = nil
+            }
+        }
+    }
+
     /// Messages that are going from this phone (their chat was deleted, or their timer ran out) leave nothing behind in
     /// the queues: no copy still waiting for a device's keys, no envelope not yet handed to the relay, and no note of
     /// when they were sent. An envelope being handed over right now can't be called back.
@@ -4294,6 +4310,7 @@ final class AppModel {
         unsentMessages.subtract(ids)
         let waiting: (Outgoing) -> Bool = { item in item.message.map(ids.contains) == true && !self.sendingIDs.contains(item.id) }
         if data.outbox.contains(where: waiting) { data.outbox.removeAll(where: waiting) }
+        dropCopies(of: ids.contains)
         let queued: (PendingPayload) -> Bool = { item in
             if item.message.map(ids.contains) == true || item.resendOf.map(ids.contains) == true { return true }
             if case let .clipBlob(id, _) = item.payload { return ids.contains(id) }
@@ -4569,7 +4586,11 @@ final class AppModel {
         case .broadcast:
             break
         case .direct:
-            for member in audience(convo) { enqueue(.chatDeleted(conversation: nil), to: member) }
+            for member in audience(convo) {
+                // What was read here first, so their phone doesn't take it for a message still on its way and send it again.
+                sendReceiptsNow(to: member)
+                enqueue(.chatDeleted(conversation: nil), to: member)
+            }
         case .group, .channel:
             let signal: Payload = convo.amOwner ? .chatDeleted(conversation: convo.wireID) : .left(conversation: convo.wireID)
             if isFollower(convo) {
@@ -4664,6 +4685,8 @@ final class AppModel {
             data.conversations[i].pins = nil
             data.conversations[i].unread = 0
         }
+        // A reply of yours that stays keeps no copy of what it quoted.
+        blankQuotes(of: Set(going.map(\.id)), at: i, saying: "Message deleted")
     }
 
     /// Starts the timer of each received message in a chat that hasn't started yet: called when the chat is seen.
@@ -7735,6 +7758,8 @@ final class AppModel {
     @ObservationIgnored private var keyResendAt: [String: Date] = [:]
     /// The most messages sent again at once because of new keys, newest first; the timed resend covers older ones.
     static let keyResendBatch = 50
+    /// The most devices of one contact that happens for in ten minutes.
+    static let keyResendDevices = 3
 
     /// New keys with one of someone's devices: what of yours they haven't confirmed goes again now, to that device, on the
     /// new keys, rather than at the next timed try (which can be a day away). New keys usually mean the old ones had gone
@@ -7749,6 +7774,9 @@ final class AppModel {
         let key = sessionKey(contact: i, device: d)
         let now = Date(), cutoff = now.addingTimeInterval(-Self.resendWindow)
         guard now.timeIntervalSince(keyResendAt[key] ?? .distantPast) > 600 else { return }
+        // Nor by turning up as one new phone after another.
+        let all = key.dropLast(c.devices[d].id.hex.count)
+        guard keyResendAt.count(where: { $0.key.hasPrefix(all) && now.timeIntervalSince($0.value) < 600 }) < Self.keyResendDevices else { return }
         let due = convo.messages.filter { message in
             message.isMine && !message.isVideo && message.status == .sent && message.date > cutoff
                 && (message.expiresAt.map { $0 > now } ?? true)
@@ -7816,8 +7844,12 @@ final class AppModel {
         } else if let resendOf {
             outgoing.collapse = Self.resendTag(resendOf, sendID: sendID, from: deviceID(for: c.persona))
             outgoing.collapseKind = "resend"
-            // As on the relay: the newest copy takes the place of one that hasn't left this phone yet.
-            data.outbox.removeAll { $0.collapseKind == "resend" && $0.collapse == outgoing.collapse && !sendingIDs.contains($0.id) }
+            outgoing.resendOf = resendOf
+            // As on the relay: the newest copy takes the place of one that hasn't left this phone yet. Not of one carrying
+            // this account's post-quantum keys, which what follows it needs.
+            data.outbox.removeAll {
+                $0.collapseKind == "resend" && $0.collapse == outgoing.collapse && $0.introduces != true && !sendingIDs.contains($0.id)
+            }
         }
         // Stamped so a Burn can take it back from the relay while it waits. Not signals, and not the Burn's own farewells.
         if !ephemeral && !burning {
@@ -9926,10 +9958,13 @@ final class AppModel {
         return !saveHealth.lastWriteFailed
     }
 
-    /// The outbox with copies of old messages going again put last, so what was just written never waits behind them.
+    /// The outbox with copies of old messages going again put last, so what was just written never waits behind them. Only
+    /// copies that go with their message (`resendOf`), so an unsend can't get there before one; and not one carrying this
+    /// account's post-quantum keys.
     static func newFirst(_ outbox: [Outgoing]) -> [Outgoing] {
-        let again = outbox.filter { $0.collapseKind == "resend" }
-        return again.isEmpty ? outbox : outbox.filter { $0.collapseKind != "resend" } + again
+        let copy: (Outgoing) -> Bool = { $0.resendOf != nil && $0.introduces != true }
+        let again = outbox.filter(copy)
+        return again.isEmpty ? outbox : outbox.filter { !copy($0) } + again
     }
 
     /// Sends queued envelopes: the oldest waiting one of each mailbox (so what's written to one mailbox goes out in
@@ -10034,6 +10069,10 @@ final class AppModel {
                 if sendingBig.remove(item.id) != nil { sendingBigMail.remove(item.sendID) } else { sendingSmallMail.remove(item.sendID) }
                 guard identity?.fingerprint == owner else { aborted = true; group.cancelAll(); continue }
                 if let error {
+                    // A copy of a message that was unsent or cleared while this was on its way isn't tried again.
+                    if let of = item.resendOf, !data.conversations.contains(where: { $0.messages.contains { $0.id == of } }) {
+                        dropCopies { $0 == of }
+                    }
                     if error is RelayTooLarge {
                         // Too big for the relay, now and always: waiting would hold up everything behind it.
                         data.outbox.removeAll { $0.id == item.id }
@@ -11799,6 +11838,14 @@ final class AppModel {
     static let pushWindow: TimeInterval = 28
     static let receiptSendTime: TimeInterval = 8
 
+    /// Receipts for this contact that are waiting their few seconds go now.
+    private func sendReceiptsNow(to c: Contact) {
+        for i in pendingReceipts.indices where pendingReceipts[i].fingerprint == c.fingerprint && pendingReceipts[i].persona == c.persona {
+            pendingReceipts[i].due = .distantPast
+        }
+        sendDueReceipts()
+    }
+
     func sendDueReceipts() {
         let now = Date()
         let due = pendingReceipts.filter { $0.due <= now }
@@ -12403,6 +12450,7 @@ extension AppModel {
             c.shared?.lastFetch = nil
             c.shared?.catchUpSince = nil
             c.shared?.catchUpAsked = nil
+            c.shared?.refusedAsks = nil
             // Uploads still going belong with the outbox; fetches waiting are this device's own. Only finished uploads
             // stay (their erase secrets, without the settings themselves).
             let finished = c.shared?.settingsUploads?.filter(\.done).map { upload -> SettingsUpload in

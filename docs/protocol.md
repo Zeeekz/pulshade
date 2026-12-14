@@ -610,8 +610,10 @@ when every follower's app takes part (bit 6, see 7a-i below).
   housekeeping), up to 200 posts or 2 MB per group, in the device's own encrypted data.
 - **Catching up.** A member whose device was away longer than the relay keeps mail posts `groupCatchUp(since)`, where
   `since` is only the start of a day, a day or more before the device was away, so members don't learn when it last read.
+  An account recovered on a new phone asks too, for posts it was handed no chain for: there `since` is the start of the
+  hour of the first such post, and it asks four times at most.
   Members' devices post again what they said since then and still hold, newest first, and only what is still shown (not
-  unsent, not timed out). Only members can ask; a request that sat in the mailbox over an hour is not answered; a member
+  unsent, not timed out). Only members can ask; a request that sat in the mailbox over a day is not answered; a member
   is answered once an hour; a group's devices answer at most six requests an hour; one answer is at most 128 KB and one
   device gives at most 512 KB a day to a group, so nobody can make everyone post over and over or use up the relay's
   room for the mailbox (50 MiB a day). A request with nothing to answer uses up no allowance. Not in channels (a follower

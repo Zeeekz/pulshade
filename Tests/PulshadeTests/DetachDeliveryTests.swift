@@ -114,4 +114,67 @@ struct DetachDeliveryTests {
         await settle(bob)
         #expect(texts(bob) == ["on its way"])
     }
+
+    /// A copy of an old message goes after what was written since, so it must never be left behind by what removes the
+    /// message: it would get there after the unsend, or bring back a chat that was deleted.
+    @Test(arguments: [false, true]) func whatIsRemovedTakesItsWaitingCopyAlong(wholeChat: Bool) async throws {
+        let zee = try await makeUser("Zee"), bob = try await makeUser("Bob")
+        defer { for m in [zee, bob] { m.lock() } }
+        _ = try #require(bob.addContact(code: zee.makeInviteCode(), nickname: ""))
+        await settle(zee, bob)
+        let chat = bob.startConversation(kind: .direct, title: "", members: [try #require(zee.identity?.fingerprint)])
+        bob.send("stays", in: chat.id)
+        await settle(zee, bob)
+        bob.send("taken back", in: chat.id)
+        await settle(bob, rounds: 2)
+        let gaps = AppModel.resendGaps
+        AppModel.resendGaps = [0]
+        bob.resendUnconfirmedMessages(dueOnly: true)
+        AppModel.resendGaps = gaps
+        let id = try #require(bob.conversation(chat.id)?.messages.last?.id)
+        #expect(bob.data.outbox.contains { $0.resendOf == id }, "a copy is waiting to go")
+        if wholeChat { bob.delete(chat.id) } else { bob.unsend(id, in: chat.id) }
+        #expect(!bob.data.outbox.contains { $0.resendOf == id })
+        await settle(bob, zee)
+        #expect(texts(zee) == (wholeChat ? [] : ["stays"]))
+    }
+
+    /// Deleting a chat straight after reading it: their copy goes too, and their message doesn't come back.
+    @Test func deletingAChatTellsThemWhatArrivedFirst() async throws {
+        let zee = try await makeUser("Zee"), bob = try await makeUser("Bob")
+        defer { for m in [zee, bob] { m.lock() } }
+        _ = try #require(bob.addContact(code: zee.makeInviteCode(), nickname: ""))
+        await settle(zee, bob)
+        let chat = bob.startConversation(kind: .direct, title: "", members: [try #require(zee.identity?.fingerprint)])
+        bob.send("read and gone", in: chat.id)
+        await settle(bob, rounds: 2)
+        await zee.syncOnceFully()
+        let theirs = try #require(zee.data.conversations.first { $0.kind == .direct })
+        #expect(theirs.messages.map(\.text) == ["read and gone"])
+        zee.delete(theirs.id)
+        await settle(zee, bob)
+        #expect(texts(bob).isEmpty && texts(zee).isEmpty)
+    }
+
+    /// A reply still on its way stays when they clear the chat, but not its copy of the words it quoted.
+    @Test func aReplyThatStaysKeepsNothingOfWhatWasCleared() async throws {
+        let zee = try await makeUser("Zee"), bob = try await makeUser("Bob")
+        defer { for m in [zee, bob] { m.lock() } }
+        _ = try #require(bob.addContact(code: zee.makeInviteCode(), nickname: ""))
+        await settle(zee, bob)
+        let chat = zee.startConversation(kind: .direct, title: "", members: [try #require(bob.identity?.fingerprint)])
+        zee.send("a secret", in: chat.id)
+        await settle(zee, bob)
+        let b = try #require(bob.data.conversations.firstIndex { $0.kind == .direct })
+        let quoted = try #require(bob.data.conversations[b].messages.first)
+        bob.send("what?", in: bob.data.conversations[b].id)
+        await settle(bob, rounds: 1)
+        let m = try #require(bob.data.conversations[b].messages.indices.last)
+        bob.data.conversations[b].messages[m].reply = ReplyRef(id: quoted.id, author: quoted.sender, snippet: "a secret", picture: nil)
+        zee.delete(chat.id)
+        await settle(zee, bob, rounds: 2)
+        for message in bob.data.conversations.filter({ $0.kind == .direct }).flatMap(\.messages) {
+            #expect(message.reply?.snippet != "a secret")
+        }
+    }
 }

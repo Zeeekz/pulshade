@@ -1546,6 +1546,9 @@ struct Outgoing: Codable, Identifiable {
     var message: UUID?
     /// A signal that's worthless late (see `Payload.isEphemeral`): dropped if it can't be sent.
     var ephemeral: Bool?
+    /// The message this is a copy of, sent again because no receipt came, so it goes with the message (unsent, timed out,
+    /// its chat deleted). Nil for anything else, and for copies queued by builds from before.
+    var resendOf: UUID?
     /// The story this carries, so its upload can show progress.
     var story: UUID?
     /// The story whose view this carries, so a receipt waiting on an answer can be told from one already sent.

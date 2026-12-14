@@ -272,18 +272,32 @@ extension AppModel {
         }
     }
 
-    /// When the first of them was posted.
-    func firstRefused(at i: Int) -> Date? { refused(at: i).map(\.at).min() }
+    /// How long after the last ask the next one goes, by how many there have been. After these, no more.
+    static let refusedWaits: [TimeInterval] = [3600, 3600, 8 * 3600, 24 * 3600]
 
-    /// `sender` posted something it said earlier again, after this device asked (`groupCatchUp`): the posts of theirs held
-    /// here from then on are in what they post again (oldest first), so they needn't be held or asked for any more.
+    /// When the first of them was posted, if it's time to ask the members to post again, and the asks counted with this one
+    /// (`SharedGroup.refusedAsks`) for every sender with posts among them. Counted by sender, so posts of someone who comes
+    /// back days later are still asked for.
+    func refusedDue(at i: Int, now: Date) -> (first: Date?, asks: [String: Int]?) {
+        let refused = refused(at: i)
+        guard let shared = data.conversations[i].shared, !refused.isEmpty else { return (nil, nil) }
+        let asks = shared.refusedAsks ?? [:]
+        let since = now.timeIntervalSince(shared.catchUpAsked ?? .distantPast)
+        let senders = Set(refused.compactMap { $0.from?.hex })
+        let due = senders.filter { asks[$0, default: 0] < Self.refusedWaits.count && since > Self.refusedWaits[asks[$0, default: 0]] }
+        guard !due.isEmpty else { return (nil, shared.refusedAsks) }
+        return (refused.filter { $0.from.map { due.contains($0.hex) } == true }.map(\.at).min(),
+                Dictionary(uniqueKeysWithValues: senders.map { ($0, asks[$0, default: 0] + 1) }))
+    }
+
+    /// `sender` posted something it said earlier (`said`, by this device's clock) again, after this device asked
+    /// (`groupCatchUp`), and it's new here: the held post of theirs it stands for, the one from nearest that time, needn't
+    /// be held or asked for any more. One at a time: what they can't post again stays, and is said to be missing in the end.
     func noteCaughtUp(from sender: Data, said: Date, deposited: Date?, at i: Int) {
-        guard let asked = data.conversations[i].shared?.catchUpAsked, said < asked, let deposited, deposited > asked.addingTimeInterval(-60),
-              deposited.timeIntervalSince(said) > 1 else { return }
-        let here = Set(refused(at: i).filter { $0.from == sender && $0.at > said.addingTimeInterval(-120) && $0.at <= asked.addingTimeInterval(60) }
-            .map { "\($0.epoch)|\($0.seq)" })
-        guard !here.isEmpty else { return }
-        data.conversations[i].shared?.heldMail?.removeAll { here.contains("\($0.epoch)|\($0.seq)") }
+        guard let asked = data.conversations[i].shared?.catchUpAsked, said < asked, let deposited, deposited > asked.addingTimeInterval(-60) else { return }
+        func apart(_ m: HeldGroupMail) -> TimeInterval { abs(m.at.timeIntervalSince(said)) }
+        guard let here = refused(at: i).filter({ $0.from == sender && apart($0) < 120 }).min(by: { apart($0) < apart($1) }) else { return }
+        data.conversations[i].shared?.heldMail?.removeAll { $0.epoch == here.epoch && $0.seq == here.seq }
     }
 
     /// Held posts whose chain hasn't come: asked for again (each chain ten minutes apart), in one direct post.

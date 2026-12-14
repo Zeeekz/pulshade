@@ -250,9 +250,10 @@ extension AppModel {
             removeLocally(id)
         case let .message(wire):
             guard !ours, wire.conversation == gid, let sender = contact(fp, in: persona) else { return }
+            let known = data.conversations[i].messages.contains { $0.id == wire.id }
             deliver(wire, from: sender)
             if let signed = GroupSeal.signedPost(outer, epoch: number, messageKey: messageKey) { keepSigned(signed, of: payload, from: fp, at: i) }
-            noteCaughtUp(from: outer.sender, said: wire.date, deposited: mail.deposited, at: i)
+            if !known { noteCaughtUp(from: outer.sender, said: RelayClock.local(wire.date), deposited: mail.deposited, at: i) }
         case let .typing(conversation):
             // Group mail stays for days: typing read long after it was posted (coming back to a group) means nothing.
             guard !ours, conversation == gid, Self.isFreshSignal(deposited: mail.deposited) else { return }
@@ -588,6 +589,7 @@ extension AppModel {
         data.conversations[i].shared?.outbox = []
         data.conversations[i].shared?.kept = nil
         data.conversations[i].shared?.catchUpSince = nil
+        data.conversations[i].shared?.refusedAsks = nil
         // Nothing more is read: the group's keys and this device's chains go, so a later look at this device can't open
         // the group's old mail from a copy of the relay's traffic.
         data.conversations[i].shared?.epochs = []
