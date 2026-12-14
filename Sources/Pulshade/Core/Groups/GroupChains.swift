@@ -259,6 +259,33 @@ extension AppModel {
         return out
     }
 
+    /// Held posts whose sender device has handed over its chain only from a later post on: it won't hand it from further
+    /// back (see `handOverFrom`), so these never open as they are.
+    private func refused(at i: Int) -> [HeldGroupMail] {
+        guard let shared = data.conversations[i].shared, let held = shared.heldMail, !held.isEmpty else { return [] }
+        let gid = data.conversations[i].wireID
+        return held.filter { item in
+            guard item.chain == true, let epoch = shared.epoch(item.epoch),
+                  let outer = try? GroupSeal.outer(item.blob, group: gid, epoch: epoch), !outer.isDirect else { return false }
+            let id = GroupReader.id(epoch: item.epoch, sender: outer.sender, device: outer.device)
+            return shared.reader.unproven?.contains(id) != true && (shared.reader.starts?[id]).map { outer.index < $0 } == true
+        }
+    }
+
+    /// When the first of them was posted.
+    func firstRefused(at i: Int) -> Date? { refused(at: i).map(\.at).min() }
+
+    /// `sender` posted something it said earlier again, after this device asked (`groupCatchUp`): the posts of theirs held
+    /// here from then on are in what they post again (oldest first), so they needn't be held or asked for any more.
+    func noteCaughtUp(from sender: Data, said: Date, deposited: Date?, at i: Int) {
+        guard let asked = data.conversations[i].shared?.catchUpAsked, said < asked, let deposited, deposited > asked.addingTimeInterval(-60),
+              deposited.timeIntervalSince(said) > 1 else { return }
+        let here = Set(refused(at: i).filter { $0.from == sender && $0.at > said.addingTimeInterval(-120) && $0.at <= asked.addingTimeInterval(60) }
+            .map { "\($0.epoch)|\($0.seq)" })
+        guard !here.isEmpty else { return }
+        data.conversations[i].shared?.heldMail?.removeAll { here.contains("\($0.epoch)|\($0.seq)") }
+    }
+
     /// Held posts whose chain hasn't come: asked for again (each chain ten minutes apart), in one direct post.
     func askForHeldChains(at i: Int) {
         askForChains(heldWants(at: i).values.sorted { $0.chainID < $1.chainID }, at: i)

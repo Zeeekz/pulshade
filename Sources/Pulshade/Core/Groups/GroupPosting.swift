@@ -289,7 +289,8 @@ extension AppModel {
         let now = Date()
         let id = data.conversations[i].id
         // A request that sat in the mailbox is not answered later as if it were new, and its time must be sane.
-        guard deposited.map({ now.timeIntervalSince($0) < 3600 }) ?? true,
+        // A day, so a member whose phone was closed when it was asked still answers.
+        guard deposited.map({ now.timeIntervalSince($0) < 86_400 }) ?? true,
               since <= now.addingTimeInterval(300), since > now.addingTimeInterval(-KeptPost.keepFor - 2 * 86_400),
               now.timeIntervalSince(catchUpAnswered[sender.hex] ?? .distantPast) > 3600,
               let shared = data.conversations[i].shared, !shared.gone, !shared.joining, let kept = shared.kept else { return }
@@ -417,6 +418,14 @@ extension AppModel {
             shared.catchUpAsked = now
             // Only a day or two before this device was away, not the moment: members shouldn't learn when it last read.
             ask = Calendar(identifier: .gregorian).startOfDay(for: since).addingTimeInterval(-86_400)
+        } else if shared.settings.kind == .group, let first = firstRefused(at: i),
+                  now.timeIntervalSince(shared.catchUpAsked ?? .distantPast) > max(3600, now.timeIntervalSince(first) / 2) {
+            // Posts held here that their sender won't hand the chain for any more (this account was recovered on a new
+            // phone while they were on their way): the members are asked to post what they said since again. From the start
+            // of the hour of the first one: little of what this account had read before it was wiped comes back, and
+            // members don't learn the moment it stopped reading. Asked again less and less often until it's here or too old.
+            shared.catchUpAsked = now
+            ask = Date(timeIntervalSince1970: (first.timeIntervalSince1970 / 3600).rounded(.down) * 3600)
         }
         data.conversations[i].shared = shared
         if let since = ask { post(.groupCatchUp(group: gid, since: since), at: i) }

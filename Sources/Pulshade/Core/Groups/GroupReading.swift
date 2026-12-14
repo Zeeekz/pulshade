@@ -252,6 +252,7 @@ extension AppModel {
             guard !ours, wire.conversation == gid, let sender = contact(fp, in: persona) else { return }
             deliver(wire, from: sender)
             if let signed = GroupSeal.signedPost(outer, epoch: number, messageKey: messageKey) { keepSigned(signed, of: payload, from: fp, at: i) }
+            noteCaughtUp(from: outer.sender, said: wire.date, deposited: mail.deposited, at: i)
         case let .typing(conversation):
             // Group mail stays for days: typing read long after it was posted (coming back to a group) means nothing.
             guard !ours, conversation == gid, Self.isFreshSignal(deposited: mail.deposited) else { return }

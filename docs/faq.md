@@ -214,7 +214,11 @@ last month keeps the account once they've updated, and the others are signed out
 
 **What happens to my chats if I Detach?**
 The people you chat with are told to clear their one-to-one chat with you (they keep you as a contact). If you are
-offline, they are told when the account is next recovered.
+offline, they are told when the account is next recovered. A message of theirs that hadn't reached you yet stays on
+their phone and is sent again once you've recovered your account.
+
+In a group, what others said while you were gone comes back too, and sometimes up to an hour from before. It needs their
+Pulshade to have been open.
 
 **Can I message everyone straight away after I log back in?**
 Your contacts and groups are there at once, but each chat starts with fresh keys. A friend's Pulshade has to be open

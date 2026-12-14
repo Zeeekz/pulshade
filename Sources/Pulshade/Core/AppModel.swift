@@ -4644,6 +4644,28 @@ final class AppModel {
         withAnimation(.snappy) { data.conversations.removeAll { $0.id == id } }
     }
 
+    /// They cleared the chat (deleted it, detached, or got their account back on a new phone): it goes here too, except
+    /// what you wrote that hasn't reached them yet. That isn't part of what they cleared, and once gone from this phone
+    /// nothing could send it again; it stays until it arrives, like any other message on its way.
+    private func clearForThem(_ id: Conversation.ID) {
+        guard let i = index(of: id) else { return }
+        let cutoff = Date().addingTimeInterval(-Self.resendWindow)
+        let unreached: (Message) -> Bool = { $0.isMine && ($0.status == .queued || ($0.status == .sent && $0.date > cutoff)) }
+        let staying = data.conversations[i].messages.filter(unreached)
+        guard !staying.isEmpty else { return removeLocally(id) }
+        let going = data.conversations[i].messages.filter { !unreached($0) }
+        dropQueued(Set(going.filter(\.isMine).map(\.id)))
+        eraseFiles(in: going)
+        deleteStoredMedia(in: going)
+        typing[id] = nil
+        Notifier.shared.clear(id)
+        withAnimation(.snappy) {
+            data.conversations[i].messages = staying
+            data.conversations[i].pins = nil
+            data.conversations[i].unread = 0
+        }
+    }
+
     /// Starts the timer of each received message in a chat that hasn't started yet: called when the chat is seen.
     /// True when any did.
     @discardableResult
@@ -7717,9 +7739,9 @@ final class AppModel {
     /// New keys with one of someone's devices: what of yours they haven't confirmed goes again now, to that device, on the
     /// new keys, rather than at the next timed try (which can be a day away). New keys usually mean the old ones had gone
     /// out of step, and what was written on them couldn't be opened on their side; they drop a copy they already have.
-    /// At most once every ten minutes per device, the newest `keyResendBatch` messages, none sent again in the last ten
-    /// minutes: a contact asking for new keys over and over can't make this phone upload its history each time. Groups
-    /// keep their own mail.
+    /// At most once every ten minutes per device, the newest `keyResendBatch` messages: a contact asking for new keys over
+    /// and over can't make this phone upload its history each time. One sent again by the timer moments ago goes too: that
+    /// copy was written on the keys these replace. Groups keep their own mail.
     private func resendUnconfirmed(contact i: Int, device d: Int) {
         let c = data.contacts[i]
         guard !c.isSelf, !c.hidden, c.devices.indices.contains(d),
@@ -7730,7 +7752,6 @@ final class AppModel {
         let due = convo.messages.filter { message in
             message.isMine && !message.isVideo && message.status == .sent && message.date > cutoff
                 && (message.expiresAt.map { $0 > now } ?? true)
-                && (message.resentAt.map { now.timeIntervalSince($0) > 600 } ?? true)
         }.suffix(Self.keyResendBatch)
         guard !due.isEmpty else { return }
         keyResendAt[key] = now
@@ -11214,7 +11235,7 @@ final class AppModel {
         case let .chatDeleted(shared):
             // Only a direct chat is deleted this way. A group's owner deletes it in the group's own mailbox.
             guard shared == nil, let i = conversationIndex(nil, from: sender) else { break }
-            removeLocally(data.conversations[i].id)
+            clearForThem(data.conversations[i].id)
         case let .mailbox(sendID):
             // That device of theirs reads us on a new mailbox now (`tendMailboxes` on their side). Only the device the session
             // is with can say so, so it isn't a new device and nothing is held.
