@@ -9905,6 +9905,12 @@ final class AppModel {
         return !saveHealth.lastWriteFailed
     }
 
+    /// The outbox with copies of old messages going again put last, so what was just written never waits behind them.
+    static func newFirst(_ outbox: [Outgoing]) -> [Outgoing] {
+        let again = outbox.filter { $0.collapseKind == "resend" }
+        return again.isEmpty ? outbox : outbox.filter { $0.collapseKind != "resend" } + again
+    }
+
     /// Sends queued envelopes: the oldest waiting one of each mailbox (so what's written to one mailbox goes out in
     /// order), the smallest first, and a new one is started the moment another finishes. A story to thirty people
     /// doesn't go out one slow round trip after another, and a short message never waits behind its photos.
@@ -9935,7 +9941,7 @@ final class AppModel {
             let now = Date()
             var best: (item: Outgoing, lane: String)?
             var seenSmall: Set<Data> = [], seenBig: Set<Data> = []
-            for item in data.outbox where !tried.contains(item.id) && !sendingIDs.contains(item.id) {
+            for item in Self.newFirst(data.outbox) where !tried.contains(item.id) && !sendingIDs.contains(item.id) {
                 let relay = item.relay ?? data.relay
                 // A mailbox that just said it was full is left alone until its short backoff ends. A relay
                 // that's unreachable is not backed off: retry as soon as it's back.
