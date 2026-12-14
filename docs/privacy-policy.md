@@ -228,6 +228,11 @@ no accounts, can't tell who is a child. If you think a child is using Pulshade, 
 If we change this policy we'll update the date above, add a line to the list below and tell people in the app's
 announcements. The code and documentation show what the app does at any time.
 
+- **Build 29 (1.1.2):** when someone clears a chat with you, or gets their account back on a new phone, messages of yours
+  that haven't reached them stay on your phone and are sent again, instead of being cleared with the rest. A recovered
+  account asks its groups for what was said since the first post it can't open, to the hour, so the members' phones learn
+  roughly when that was. On iOS 27 the system leaves location and captions out of a photo or video before the app is
+  given it; the app still takes them out of what it sends.
 - **Build 28 (1.1.1):** at sign-up, Fast is the connection chosen already and Tor is one tap away. On Fast the server
   sees your IP address; with Tor it doesn't. You can switch at any time in Settings. Abuse reports and requests to
   join a group by link are sealed to two keys together (X25519 and ML-KEM-768). Pinned messages and polls travel like
