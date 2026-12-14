@@ -4,6 +4,15 @@ import AVFoundation
 #if canImport(PulshadeShared)
 import PulshadeShared
 #endif
+
+/// A part of a big screen, drawn on its own. Built straight into the screen, all the parts make one value, and SwiftUI
+/// copies it about while it draws: the chat screen took two thirds of the iPhone's 1 MB stack that way. A message that came
+/// in with the chat open redraws it from deep inside the receiving code, which needed the rest, and Pulshade crashed.
+private struct ScreenPart<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    var body: some View { content() }
+}
+
 struct ConversationView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
@@ -97,14 +106,15 @@ struct ConversationView: View {
         // is active, or what you write would go out as someone you don't think you are.
         if let c = model.conversation(id), model.belongsHere(c) {
             VStack(spacing: 0) {
-                header(c)
-                pinnedBar(c)
-                if finding { findBar(c) }
-                strangerBar(c)
-                verifyPrompt(c)
-                messages(c)
+                // Each part is a view of its own (`ScreenPart`), so this screen never takes more than a little of the stack.
+                ScreenPart { header(c) }
+                ScreenPart { pinnedBar(c) }
+                if finding { ScreenPart { findBar(c) }.transition(.move(edge: .top).combined(with: .opacity)) }
+                ScreenPart { strangerBar(c) }
+                ScreenPart { verifyPrompt(c) }
+                ScreenPart { messages(c) }
                 if model.canPost(in: c) {
-                    composer(c)
+                    ScreenPart { composer(c) }
                 } else if c.isOldFormat || c.shared?.gone == true || model.peerNeedingUpdate(in: c) != nil {
                     // Only when something is wrong. Someone who just can't post here (a follower, a member while only
                     // admins post, or someone still being added) sees the chat with no bar, as in other apps.
@@ -883,6 +893,75 @@ struct ConversationView: View {
         picks.append((contact.fingerprint, contact.displayName))
     }
 
+    /// The text box with its buttons: attach on the left, the microphone or send on the right.
+    private func writingBar(_ c: Conversation) -> some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            // Camera, files and pinned items behind one pulse button, so the text box gets the room.
+            // Pinned only shows when there's something pinned to send.
+            AttachMenu(hasPinned: !(model.activeProfile.links ?? []).isEmpty || !(model.activeProfile.notes ?? []).isEmpty,
+                       camera: { takingPhoto = true },
+                       library: chooseMedia,
+                       file: { choosingFile = true },
+                       poll: model.canPoll(in: c) ? { focused = false; makingPoll = true } : nil,
+                       pinned: { quickSending = true })
+
+            TextField("", text: $draft, prompt: Text(placeholder(c)).foregroundStyle(Ink.faint), axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: Bubble.textSize))
+                .lineLimit(1...6)
+                // Autocorrect learns what you type and keeps it outside Pulshade's encryption.
+                .autocorrectionDisabled()
+                .focused($focused)
+                .padding(.leading, 16)
+                .padding(.trailing, 16)
+                .padding(.vertical, 9)
+                .frame(minHeight: Self.barHeight)
+                // Round ends, like other messengers: a pill on one line, softly rounded as it grows.
+                .background(Ink.raised, in: .rect(cornerRadius: Self.barHeight / 2, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Self.barHeight / 2, style: .continuous)
+                        .strokeBorder(focused ? theme.accent.opacity(0.45) : Ink.line)
+                }
+                .animation(.easeOut(duration: 0.15), value: focused)
+                .onSubmit(send)
+                #if os(iOS)
+                // Pasted text keeps its paragraphs and lists (PastedText).
+                .onChange(of: focused, initial: true) { _, now in if now { ShapedPaste.attachToFocusedField() } }
+                #endif
+                .onChange(of: draft) { old, new in
+                    if !new.isEmpty { model.noteTyping(in: id) }
+                    refreshPreview(for: new, pasted: new.count - old.count >= 8)
+                }
+
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && videoDraft == nil {
+                Button {
+                    anonymise = false
+                    Task { _ = await recorder.start() }
+                } label: { Image(systemName: "mic") }
+                    .buttonStyle(BarButtonStyle(size: Self.barHeight))
+                    .help("Record a voice message")
+                    .accessibilityLabel("Record voice note")
+                    .transition(.opacity)
+            } else {
+                Button(action: send) { Image(systemName: "arrow.up") }
+                    .buttonStyle(BarButtonStyle(prominent: true, size: Self.barHeight))
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("Send")
+                    // Held: a plain text message can be set to go later.
+                    .contextMenu {
+                        if canSchedule {
+                            Button { focused = false; scheduling = true } label: { Label("Send later…", systemImage: "clock") }
+                        }
+                    }
+                    // A video still being made ready can't go yet.
+                    .disabled(videoDraft?.preparing == true)
+                    .opacity(videoDraft?.preparing == true ? 0.4 : 1)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: draft.isEmpty && attachments.isEmpty && videoDraft == nil)
+    }
+
     private func composer(_ c: Conversation) -> some View {
         VStack(spacing: 8) {
             ScheduledBar(conversation: id)
@@ -975,71 +1054,7 @@ struct ConversationView: View {
                 }
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             } else {
-                HStack(alignment: .bottom, spacing: 8) {
-                    // Camera, files and pinned items behind one pulse button, so the text box gets the room.
-                    // Pinned only shows when there's something pinned to send.
-                    AttachMenu(hasPinned: !(model.activeProfile.links ?? []).isEmpty || !(model.activeProfile.notes ?? []).isEmpty,
-                               camera: { takingPhoto = true },
-                               library: chooseMedia,
-                               file: { choosingFile = true },
-                               poll: model.canPoll(in: c) ? { focused = false; makingPoll = true } : nil,
-                               pinned: { quickSending = true })
-
-                    TextField("", text: $draft, prompt: Text(placeholder(c)).foregroundStyle(Ink.faint), axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: Bubble.textSize))
-                        .lineLimit(1...6)
-                        // Autocorrect learns what you type and keeps it outside Pulshade's encryption.
-                        .autocorrectionDisabled()
-                        .focused($focused)
-                        .padding(.leading, 16)
-                        .padding(.trailing, 16)
-                        .padding(.vertical, 9)
-                        .frame(minHeight: Self.barHeight)
-                        // Round ends, like other messengers: a pill on one line, softly rounded as it grows.
-                        .background(Ink.raised, in: .rect(cornerRadius: Self.barHeight / 2, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: Self.barHeight / 2, style: .continuous)
-                                .strokeBorder(focused ? theme.accent.opacity(0.45) : Ink.line)
-                        }
-                        .animation(.easeOut(duration: 0.15), value: focused)
-                        .onSubmit(send)
-                        #if os(iOS)
-                        // Pasted text keeps its paragraphs and lists (PastedText).
-                        .onChange(of: focused, initial: true) { _, now in if now { ShapedPaste.attachToFocusedField() } }
-                        #endif
-                        .onChange(of: draft) { old, new in
-                            if !new.isEmpty { model.noteTyping(in: id) }
-                            refreshPreview(for: new, pasted: new.count - old.count >= 8)
-                        }
-
-                    if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && videoDraft == nil {
-                        Button {
-                            anonymise = false
-                            Task { _ = await recorder.start() }
-                        } label: { Image(systemName: "mic") }
-                            .buttonStyle(BarButtonStyle(size: Self.barHeight))
-                            .help("Record a voice message")
-                            .accessibilityLabel("Record voice note")
-                            .transition(.opacity)
-                    } else {
-                        Button(action: send) { Image(systemName: "arrow.up") }
-                            .buttonStyle(BarButtonStyle(prominent: true, size: Self.barHeight))
-                            .keyboardShortcut(.return, modifiers: .command)
-                            .accessibilityLabel("Send")
-                            // Held: a plain text message can be set to go later.
-                            .contextMenu {
-                                if canSchedule {
-                                    Button { focused = false; scheduling = true } label: { Label("Send later…", systemImage: "clock") }
-                                }
-                            }
-                            // A video still being made ready can't go yet.
-                            .disabled(videoDraft?.preparing == true)
-                            .opacity(videoDraft?.preparing == true ? 0.4 : 1)
-                            .transition(.opacity)
-                    }
-                }
-                .animation(.snappy(duration: 0.2), value: draft.isEmpty && attachments.isEmpty && videoDraft == nil)
+                ScreenPart { writingBar(c) }
             }
         }
         .padding(.horizontal, 10)
