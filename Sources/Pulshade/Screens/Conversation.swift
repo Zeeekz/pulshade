@@ -1647,31 +1647,33 @@ fileprivate struct Bubble: View, Equatable {
         }
         if let quote = message.reply {
             Button { jump(quote.id) } label: {
-                HStack(spacing: 8) {
-                    Rectangle().fill(mine ? Ink.onAccent.opacity(0.35) : tint).frame(width: 2).clipShape(.capsule)
-                    if let data = quote.picture, let img = DecodedImages.image(data, fit: 200) {
-                        // A story's quote is tall, like the story; a photo's is a small square.
-                        let tall = img.size.height > img.size.width * 1.5
-                        Image(platformImage: img).resizable().scaledToFill()
-                            .frame(width: tall ? 36 : 44, height: tall ? 64 : 44)
-                            .clipShape(.rect(cornerRadius: 5))
-                            .accessibilityHidden(true)
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        if let quoteAuthor, !quoteAuthor.isEmpty {
-                            Text(quoteAuthor)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(mine ? Ink.onAccent.opacity(0.7) : tint)
+                // As wide as its words up to 320 points, and never wider than the bubble: a long quote wraps (two lines,
+                // then …) instead of asking for its whole length on one line, which pushed the row off the screen.
+                WidthLimit(limit: 320) {
+                    HStack(spacing: 8) {
+                        Rectangle().fill(mine ? Ink.onAccent.opacity(0.35) : tint).frame(width: 2).clipShape(.capsule)
+                        if let data = quote.picture, let img = DecodedImages.image(data, fit: 200) {
+                            // A story's quote is tall, like the story; a photo's is a small square.
+                            let tall = img.size.height > img.size.width * 1.5
+                            Image(platformImage: img).resizable().scaledToFill()
+                                .frame(width: tall ? 36 : 44, height: tall ? 64 : 44)
+                                .clipShape(.rect(cornerRadius: 5))
+                                .accessibilityHidden(true)
                         }
-                        Text(quote.snippet)
-                            .font(.system(size: 13))
-                            .foregroundStyle(mine ? Ink.onAccent.opacity(0.6) : Ink.dim)
-                            .lineLimit(2)
+                        VStack(alignment: .leading, spacing: 1) {
+                            if let quoteAuthor, !quoteAuthor.isEmpty {
+                                Text(quoteAuthor)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(mine ? Ink.onAccent.opacity(0.7) : tint)
+                            }
+                            Text(quote.snippet)
+                                .font(.system(size: 13))
+                                .foregroundStyle(mine ? Ink.onAccent.opacity(0.6) : Ink.dim)
+                                .lineLimit(2)
+                        }
                     }
+                    .padding(.vertical, 4).padding(.horizontal, 6)
                 }
-                .padding(.vertical, 4).padding(.horizontal, 6)
-                .frame(maxWidth: 320, alignment: .leading)
-                .fixedSize(horizontal: true, vertical: false)
                 .background(mine ? Ink.onAccent.opacity(0.08) : Ink.surface, in: .rect(cornerRadius: 6))
             }
             .buttonStyle(.plain)

@@ -89,7 +89,7 @@ struct StoryTextItem: View {
 
 /// Lets its content be as wide as it wants up to a limit, and no wider: text that fits hugs itself, and longer text
 /// wraps at the limit.
-private struct WidthLimit: Layout {
+struct WidthLimit: Layout {
     var limit: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
