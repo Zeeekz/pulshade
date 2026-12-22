@@ -264,17 +264,19 @@ extension AppModel {
             for message in convo.messages where message.isMine && message.attachment == nil && message.date > cutoff
                 && message.expiresAt.map({ $0 > now }) != false && groupUploads[message.id] == nil {
                 let unsent = message.status == .queued && !waiting.contains(message.id)
-                let clip = message.video.flatMap { $0.isEmpty || unsent ? nil : $0 }
-                guard clip != nil || (unsent && convo.kind == .channel && !message.isVideo) else { continue }
+                let missesClip = !unsent && message.isVideo && hasVideo(for: message)
+                guard missesClip || (unsent && convo.kind == .channel && !message.isVideo) else { continue }
                 guard groupUploads.count < 2 else { return }
                 let before = groupUploadRetries[message.id]
                 let tries = before?.count ?? 0
                 guard tries < Self.groupUploadTries, now.timeIntervalSince(before?.at ?? .distantPast) >= min(3600, 60 * pow(2, Double(tries))) else { continue }
+                // Its sealed file can't be read now: another time, and this doesn't count as a try.
+                let clip = missesClip ? videoData(for: message) : nil
+                guard missesClip ? clip != nil : mediaIsReadable(message) else { continue }
                 groupUploadRetries[message.id] = (tries + 1, now)
                 if let clip {
                     sendGroupClip(clip, id: message.id, in: convo.id)
-                } else {
-                    let wire = wireForResend(message, in: convo)
+                } else if let wire = wireForResend(message, in: convo) {
                     if let light = lightened(wire) {
                         postLightened(light, full: wire, in: convo.id, message: message.id)
                     } else {

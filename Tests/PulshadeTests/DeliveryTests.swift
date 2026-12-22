@@ -296,7 +296,7 @@ import CryptoKit
         message.attachment = attachment
         let convo = Conversation(kind: .direct, title: "Them", members: ["them"])
 
-        let wire = model.wireForResend(message, in: convo)
+        let wire = try #require(model.wireForResend(message, in: convo))
         #expect(wire.attachment == attachment, "the retry still points at the file")
         #expect(wire.conversation == nil)
         #expect(wire.text == "")

@@ -24,7 +24,11 @@ final class AppModel {
     /// Which passcode slot is open. 0 is the real identity; decoys never see decoy settings.
     private(set) var slot = 0
     var isPrimary: Bool { slot == 0 }
-    var data = AppData()
+    var data = AppData() { didSet { dataChanges &+= 1 } }
+    /// How many times `data` has been written to since the app started, and that count in the newest state handed to
+    /// `save`. The same, and there is nothing to save (`hasUnsavedChanges`).
+    @ObservationIgnored private var dataChanges = 0
+    @ObservationIgnored private var changesSaved = -1
     /// Stories taken back, as "author|id" ("me" for your own) with when. A story that turns up after its removal
     /// (the two arriving out of order, or sent again) is dropped instead of coming back. Kept for three days,
     /// longer than any story lasts. Held in memory only: saving it would change what's saved, and builds that
@@ -1546,7 +1550,8 @@ final class AppModel {
                   let convo = directConversation(with: data.contacts[i].fingerprint, persona: data.contacts[i].persona),
                   let message = convo.messages.first(where: { $0.id == id && $0.isMine && !$0.isVideo }),
                   !data.contacts[i].devices[d].pending.contains(where: { $0.message == id }) else { continue }
-            data.contacts[i].devices[d].pending.append(PendingPayload(payload: .message(wireForResend(message, in: convo, for: data.contacts[i])), message: id))
+            guard let wire = wireForResend(message, in: convo, for: data.contacts[i]) else { continue }
+            data.contacts[i].devices[d].pending.append(PendingPayload(payload: .message(wire), message: id))
         }
         for i in data.contacts.indices where !data.contacts[i].awaitingAcceptance {
             for d in data.contacts[i].devices.indices {
@@ -1874,6 +1879,9 @@ final class AppModel {
         mediaRequested = []
         pendingMediaNames = []
         trackedMedia = nil
+        mediaReleaseOwed = false
+        sentMediaMoved = false
+        sentMediaRetryAt = .distantPast
         storageNotice = nil
         mediaLimitNoted = false
         // An upload for the account that was open must not carry on behind the lock for whoever opens next.
@@ -1951,6 +1959,12 @@ final class AppModel {
     @ObservationIgnored private var pendingMediaNames: Set<String> = []
     /// The media files the open account's data named at its last save (see `releaseDroppedMedia`), and whose account.
     @ObservationIgnored private var trackedMedia: (account: String, names: Set<String>)?
+    /// A dropped media file couldn't be overwritten at the last save: tried again at the next beat (`saveIfChanged`).
+    @ObservationIgnored private var mediaReleaseOwed = false
+    /// None of your own media is left inside the vault, and until when a move that failed isn't tried again
+    /// (`tendSentMedia`).
+    @ObservationIgnored private var sentMediaMoved = false
+    @ObservationIgnored private var sentMediaRetryAt = Date.distantPast
     /// Tests can lower the ceiling and turn eviction off; production uses the 512 MiB pool budget.
     @ObservationIgnored var mediaSoftLimitForTests: Int?
     @ObservationIgnored var mediaHardLimitForTests: Int?
@@ -2009,6 +2023,7 @@ final class AppModel {
         if let pending = unsaved, pending.identity.storageKey.bytes != identity.storageKey.bytes { flushSave() }
         unsaved = (data, identity)
         sealsSaved = sealsMade
+        changesSaved = dataChanges
         if saveTimer == nil {
             saveTimer = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(400))
@@ -2023,6 +2038,20 @@ final class AppModel {
                                        muted: conversation(Conversation.announcementsID)?.muted ?? false))
     }
 
+    /// Whether anything changed since the newest state handed to `save`, or that state didn't reach the disk whole (or
+    /// left the key of the file before it behind). Every write to `data` counts, whoever made it, so what changes without a save of its own (housekeeping, most of what sending
+    /// notes) is still written at the end of the next `flush`, and an account nothing happens in isn't written at all.
+    var hasUnsavedChanges: Bool {
+        dataChanges != changesSaved || sealsMade != sealsSaved || saveHealth.lastWriteFailed || saveHealth.oldKeyLeft
+    }
+
+    /// Saves only what changed: this runs at every beat of the upkeep, and a save encrypts and writes the whole account.
+    private func saveIfChanged() {
+        // Media still to be wiped is tried again here; one that goes changes `data`, which saves.
+        if mediaReleaseOwed, !diskWiped, let identity { releaseDroppedMedia(account: identity.fingerprint) }
+        if hasUnsavedChanges { save() } else { scheduleBackup() }
+    }
+
     /// Whether the last write of the vault failed, set by the save queue itself so a reader on the main actor sees the
     /// outcome of every write that has finished, not only the ones whose follow-up has had its turn. While it's set,
     /// nothing sealed under the ratchet leaves the device (see `flush`).
@@ -2031,7 +2060,11 @@ final class AppModel {
         private var failed = false
         private var writing = 0
         var lastWriteFailed: Bool { lock.withLock { failed } }
-        func record(failed value: Bool) { lock.withLock { failed = value } }
+        /// The last write landed, but the key of the file it replaced couldn't be dropped yet: that file, with whatever was
+        /// deleted since, could still be opened from a copy. The next save drops it.
+        private var oldKeyKept = false
+        var oldKeyLeft: Bool { lock.withLock { oldKeyKept } }
+        func record(failed value: Bool, oldKeyLeft left: Bool = false) { lock.withLock { failed = value; oldKeyKept = left } }
         /// Writes handed to the save queue and not finished yet.
         var writesInFlight: Int { lock.withLock { writing } }
         /// How many writes have been handed over, and how many have finished, since the app started. They run one at a
@@ -2060,6 +2093,8 @@ final class AppModel {
 
     /// Tests: make the next writes fail or succeed.
     @ObservationIgnored var failSavesForTesting = false
+    /// Tests: the next writes land without the old file's key going.
+    @ObservationIgnored var keepOldKeyForTesting = false
 
     /// Starts writing whatever is waiting, in the background.
     private func flushSave() {
@@ -2072,7 +2107,7 @@ final class AppModel {
         let generation = saveGeneration
         let vault = vault
         let health = saveHealth
-        let failing = failSavesForTesting
+        let failing = failSavesForTesting, keeping = keepOldKeyForTesting
         let delay = saveDelayForTesting
         health.started()
         Self.saveQueue.async { [weak self] in
@@ -2080,8 +2115,8 @@ final class AppModel {
             if delay > 0 { Thread.sleep(forTimeInterval: delay) }
             do {
                 if failing { throw VaultError.corrupt }
-                try vault.save(data, with: identity)
-                health.record(failed: false)
+                let dropped = try vault.save(data, with: identity)
+                health.record(failed: false, oldKeyLeft: !dropped || keeping)
             } catch {
                 health.record(failed: true)
                 // A failed write keeps the waiting copy so a later save retries it, rather than losing every
@@ -2121,6 +2156,7 @@ final class AppModel {
         saveTimer?.cancel()
         saveTimer = nil
         unsaved = nil
+        changesSaved = -1
         saveGeneration += 1
         Self.saveQueue.sync {}
     }
@@ -2520,6 +2556,9 @@ final class AppModel {
               poll: PollCard? = nil, in id: Conversation.ID) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || image != nil || voice != nil || note != nil, let i = index(of: id) else { return false }
+        // A forwarded voice note comes with its sound: where the first copy is kept is that copy's alone, and never sent.
+        var voice = voice
+        voice?.audioFile = nil
         let convo = data.conversations[i]
         guard canPost(in: convo) else { return false }
 
@@ -2539,6 +2578,7 @@ final class AppModel {
         // Only people of this group that are your contacts can be mentioned.
         let allowed = Set(mentionable(in: convo).map(\.fingerprint))
         message.mentions = Mention.locate(picks.filter { allowed.contains($0.fingerprint) }, in: trimmed)
+        message = keptInPool(message)
         withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
 
         var wire = WireMessage(id: message.id, conversation: sharedID(convo), kind: convo.kind == .broadcast ? .direct : convo.kind,
@@ -3529,6 +3569,7 @@ final class AppModel {
         message.clipSeconds = seconds
         message.noForward = noForwardFlag(for: convo)
         message.forwarded = forwarded ? true : nil
+        message = keptInPool(message)
         withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
         var wire = WireMessage(id: message.id, conversation: sharedID(convo), kind: convo.kind == .broadcast ? .direct : convo.kind,
                                text: words, image: poster, voice: nil, date: RelayClock.relay(now), expiresIn: convo.disappearAfter,
@@ -3570,18 +3611,23 @@ final class AppModel {
             let isSelf = data.contacts.contains { $0.fingerprint == author && $0.isSelf }
             for c in data.conversations.indices where persona.map({ data.conversations[c].persona == $0 }) ?? true {
                 if let m = data.conversations[c].messages.lastIndex(where: {
-                    $0.id == id && ($0.sender == author || (isSelf && $0.isMine))
-                        && ($0.isVideo || $0.awaiting != nil || $0.image != nil || $0.voice != nil)
+                    $0.id == id && ($0.sender == author || (isSelf && $0.isMine)) && Self.carriesMedia($0)
                 }) { return (c, m) }
             }
         }
         // One device can hold the same group message twice (two personas in one group): the persona says which.
         for c in data.conversations.indices where persona.map({ data.conversations[c].persona == $0 }) ?? true {
             if let m = data.conversations[c].messages.lastIndex(where: {
-                $0.id == id && ($0.isVideo || $0.awaiting != nil || $0.image != nil || $0.voice != nil)
+                $0.id == id && Self.carriesMedia($0)
             }) { return (c, m) }
         }
         return nil
+    }
+
+    /// Whether a message is one a clip, photo or voice note on its own can belong to, or that yours can be asked for again.
+    private static func carriesMedia(_ message: Message) -> Bool {
+        message.isVideo || message.awaiting != nil || message.image != nil || message.voice != nil
+            || (message.isMine && message.imageFile != nil)
     }
 
     /// A message whose video, photo or voice note hasn't arrived yet.
@@ -3590,11 +3636,34 @@ final class AppModel {
     }
 
     /// The bytes of yours that someone can ask for again: a video's clip, a photo, a voice note's sound.
-    private static func sentMedia(_ message: Message) -> (bytes: Data, kind: Attachment.Kind)? {
-        if let clip = message.video { return clip.isEmpty ? nil : (clip, .video) }
-        if let image = message.image, message.voice == nil { return (image, .photo) }
-        if let voice = message.voice, message.image == nil, !voice.audio.isEmpty { return (voice.audio, .voice) }
-        return nil
+    /// Nil when there are none, or their sealed file can't be read now.
+    private func sentMedia(_ message: Message) -> (bytes: Data, kind: Attachment.Kind)? {
+        if message.isVideo { return videoData(for: message).map { ($0, .video) } }
+        let hasImage = message.image != nil || message.imageFile != nil
+        if message.voice == nil { return imageData(for: message).map { ($0, .photo) } }
+        return hasImage ? nil : voiceAudio(for: message).map { ($0, .voice) }
+    }
+
+    /// Whether what a message carries is here to send: false when its sealed file is named and can't be read, on an iPhone
+    /// that has locked, say. Sent then, it would reach them as an empty bubble.
+    func mediaIsReadable(_ message: Message) -> Bool {
+        (message.imageFile == nil || imageData(for: message) != nil)
+            && (message.voice?.audioFile == nil || voiceAudio(for: message) != nil)
+    }
+
+    func mediaIsReadable(_ story: Story) -> Bool { story.mediaFile == nil || storyData(for: story) != nil }
+
+    /// A story of yours with its picture or clip in hand, to send. Nil when its sealed file can't be read now.
+    private func inHand(_ story: Story) -> Story? {
+        guard story.mediaFile != nil else { return story }
+        guard let bytes = storyData(for: story) else { return nil }
+        var story = story
+        switch story.style {
+        case let .image(_, caption): story.style = .image(bytes, caption: caption)
+        case let .video(_, caption): story.style = .video(bytes, caption: caption)
+        case .text: break
+        }
+        return story
     }
 
     /// What is stored right now, counted from the data rather than trusted from an old total, so deletions of
@@ -3665,6 +3734,7 @@ final class AppModel {
         defer {
             trackedMedia = (account, now.union(failed))
             pendingMediaNames = []
+            mediaReleaseOwed = !failed.isEmpty
         }
         guard let tracked = trackedMedia, tracked.account == account else { return }
         let own = Set(data.mediaFillers ?? [])
@@ -3681,7 +3751,8 @@ final class AppModel {
     /// Keeps the filler files this account made, so it can reuse them and nothing else (see `MediaPool`).
     private func keepFillers(of pool: MediaPool) {
         let fillers = pool.ownFillers.sorted()
-        data.mediaFillers = fillers.isEmpty ? nil : fillers
+        // Only when they changed: any write to the data has it saved.
+        if fillers != data.mediaFillers ?? [] { data.mediaFillers = fillers.isEmpty ? nil : fillers }
     }
 
     /// Items that couldn't be read a moment ago. A screen that redraws asks again for each one on every pass, and a
@@ -3720,7 +3791,8 @@ final class AppModel {
     }
 
     func storeReceivedMedia(_ plain: Data) -> MediaFileRef? {
-        guard !plain.isEmpty else { return nil }
+        // Never once a leaving device's files are gone: a new pool would be left behind.
+        guard !plain.isEmpty, !diskWiped else { return nil }
         let pool = mediaPool()
         guard let ref = try? pool.store(plain, growLater: true) else {
             // It may have made a filler before it failed (an iPhone that has locked): kept as this account's all the same,
@@ -3861,7 +3933,108 @@ final class AppModel {
         save()
     }
 
-    /// The received photo's bytes, inline (old vaults) or from the sealed pool.
+    // MARK: Your own photos, clips and voice notes
+
+    /// The bytes of your own media still inside a message or a story, rather than in the pool.
+    private static func inlineBytes(_ message: Message) -> Int {
+        guard message.isMine, message.awaiting == nil else { return 0 }
+        return (message.image?.count ?? 0) + (message.video?.count ?? 0) + (message.voice?.audio.count ?? 0)
+    }
+    private static func inlineBytes(_ story: Story) -> Int { story.author == "me" ? mediaBytes(story.style) : 0 }
+
+    /// A message of yours as it is kept: its photo, clip and voice note in the sealed media pool like received ones, so
+    /// saving the account doesn't encrypt and write them all again each time. What can't be put there now (an iPhone that
+    /// has just locked) stays inside the encrypted vault and is moved later (`tendSentMedia`), never to the disk in the
+    /// clear. Bytes still inside always get a file of their own, even beside a reference: a voice note forwarded by a build
+    /// before 30 names the file of the message it was copied from.
+    private func keptInPool(_ message: Message) -> Message {
+        var message = message
+        if let image = message.image, !image.isEmpty, let ref = storeReceivedMedia(image) {
+            message.image = nil
+            message.imageFile = ref
+        }
+        if let video = message.video, !video.isEmpty, let ref = storeReceivedMedia(video) {
+            message.video = nil
+            message.videoFile = ref
+        }
+        if let voice = message.voice, !voice.audio.isEmpty, let ref = storeReceivedMedia(voice.audio) {
+            message.voice?.audio = Data()
+            message.voice?.audioFile = ref
+        }
+        if Self.inlineBytes(message) > 0 { leftInVault() }
+        return message
+    }
+
+    private func keptInPool(_ story: Story) -> Story {
+        var story = story
+        switch story.style {
+        case let .image(data, caption):
+            guard !data.isEmpty, let ref = storeReceivedMedia(data) else { break }
+            story.style = .image(Data(), caption: caption)
+            story.mediaFile = ref
+        case let .video(data, caption):
+            guard !data.isEmpty, let ref = storeReceivedMedia(data) else { break }
+            story.style = .video(Data(), caption: caption)
+            story.mediaFile = ref
+        case .text: break
+        }
+        if Self.inlineBytes(story) > 0 { leftInVault() }
+        return story
+    }
+
+    private func leftInVault() {
+        sentMediaMoved = false
+        sentMediaRetryAt = Date().addingTimeInterval(60)
+    }
+
+    /// About how much of your own media is moved out of the vault at one beat of the upkeep.
+    static let sentMediaPerBeat = 2_000_000
+
+    /// Moves your own media still inside the vault (sent with a build before 30, or when the pool couldn't be written) into
+    /// the pool. A little at each beat, not all at the unlock: a long history would hold up the app while it was sealed,
+    /// and the pool grows as it fills. Each item is moved on its own and stays whole in the vault until the save that names
+    /// its file, so closing the app at any moment loses nothing.
+    func tendSentMedia(now: Date = Date()) {
+        guard phase == .unlocked, !diskWiped, !sentMediaMoved, now >= sentMediaRetryAt else { return }
+        var room = Self.sentMediaPerBeat
+        var moved = false
+        defer { if moved { save() } }
+        for c in data.conversations.indices {
+            for m in data.conversations[c].messages.indices {
+                let bytes = Self.inlineBytes(data.conversations[c].messages[m])
+                guard bytes > 0 else { continue }
+                guard room > 0 else { return }
+                let kept = keptInPool(data.conversations[c].messages[m])
+                for ref in [kept.imageFile, kept.videoFile, kept.voice?.audioFile] { forgetCached(ref) }
+                let left = Self.inlineBytes(kept)
+                if left < bytes {
+                    data.conversations[c].messages[m] = kept
+                    moved = true
+                }
+                guard left == 0 else { return }
+                room -= bytes
+            }
+        }
+        for s in data.stories.indices {
+            let bytes = Self.inlineBytes(data.stories[s])
+            guard bytes > 0 else { continue }
+            guard room > 0 else { return }
+            let kept = keptInPool(data.stories[s])
+            forgetCached(kept.mediaFile)
+            guard Self.inlineBytes(kept) == 0 else { return }
+            data.stories[s] = kept
+            moved = true
+            room -= bytes
+        }
+        sentMediaMoved = true
+    }
+
+    /// Old media being moved isn't on screen: it isn't held in memory as if it had just been looked at.
+    private func forgetCached(_ ref: MediaFileRef?) {
+        if let ref { Self.mediaCache.removeObject(forKey: ref.name as NSString) }
+    }
+
+    /// A photo's bytes, inline (old vaults) or from the sealed pool.
     func imageData(for message: Message) -> Data? {
         if let image = message.image, !image.isEmpty { return image }
         return loadMedia(message.imageFile)
@@ -4898,6 +5071,9 @@ final class AppModel {
     /// Sends a story to one contact. A video goes as the story with an empty clip, then (for people who don't
     /// have the clip yet) the clip in pieces that each fit one relay message.
     private func sendStory(_ story: Story, to contact: Contact, withClip: Bool) {
+        // Read from the pool, except for a video whose clip doesn't go along.
+        let wordsOnly = if case .video = story.style { !withClip } else { false }
+        guard let story = wordsOnly ? story : inHand(story) else { return }
         if sendStoryPhotoApart(story, to: contact, withPhoto: withClip) { return }
         guard case let .video(clip, caption) = story.style else { enqueue(storyPayload(story), to: contact); return }
         enqueue(.story(id: story.id, style: .video(Data(), caption: caption), date: RelayClock.relay(story.date),
@@ -4916,6 +5092,7 @@ final class AppModel {
     /// Sends a story again to someone whose copy stalled: the story itself (in case that was what went
     /// missing), then the pieces of its clip they asked for, or all of them.
     private func resendStory(_ story: Story, to contact: Contact, pieces wanted: [Int]?) {
+        guard let story = inHand(story) else { return }
         if sendStoryPhotoApart(story, to: contact, withPhoto: true, only: wanted) { return }
         guard case let .video(clip, caption) = story.style, !clip.isEmpty else { enqueue(storyPayload(story), to: contact); return }
         enqueue(.story(id: story.id, style: .video(Data(), caption: caption), date: RelayClock.relay(story.date),
@@ -5133,6 +5310,8 @@ final class AppModel {
                   now.timeIntervalSince(delivery.last ?? story.date) >= Self.storyRetry[delivery.resends] else { continue }
             // Still going out for the first time (or again): sending it again would only double the load.
             guard outboxCopies(of: story.id) == 0, storyBacklog[story.id] == nil else { continue }
+            // Not a try used up while its picture or clip can't be read.
+            guard mediaIsReadable(story) else { continue }
             let waiting = audience(of: story).filter { !delivery.confirmed.contains($0.fingerprint) }
             delivery.last = now
             // Everyone has it: nothing left to do for this one.
@@ -5153,6 +5332,7 @@ final class AppModel {
         if case .video = style, loops { story.loops = true }
         story.delivery = StoryDelivery()
         data.storyChoices[choiceKey(activePersona)] = StoryChoice(audience: audience, lifetime: lifetime)
+        story = keptInPool(story)
         withAnimation(.snappy) { data.stories.insert(story, at: 0) }
         fanOut(story, to: self.audience(of: story).map { ($0, true) })
         trackUpload(of: story.id)
@@ -5366,6 +5546,8 @@ final class AppModel {
                 storyBacklog[id] = nil
                 continue
             }
+            // Its picture or clip is here but can't be read now (an iPhone that has locked): nobody is passed over for it.
+            if !mediaIsReadable(story), hasMedia(story.mediaFile) { continue }
             while let target = entry.targets.first, outboxCopies(of: id) < Self.storyOutboxLimit {
                 entry.targets.removeFirst()
                 guard let i = contactIndex(target.fingerprint, target.persona) else { continue }
@@ -7898,15 +8080,15 @@ final class AppModel {
         guard keyResendAt.count(where: { $0.key.hasPrefix(all) && now.timeIntervalSince($0.value) < 600 }) < Self.keyResendDevices else { return }
         let due = convo.messages.filter { message in
             message.isMine && !message.isVideo && message.status == .sent && message.date > cutoff
-                && (message.expiresAt.map { $0 > now } ?? true)
+                && (message.expiresAt.map { $0 > now } ?? true) && mediaIsReadable(message)
         }.suffix(Self.keyResendBatch)
         guard !due.isEmpty else { return }
         keyResendAt[key] = now
         for message in due {
+            guard let wire = wireForResend(message, in: convo, for: c) else { continue }
             noteResent(message.id, in: convo.id, at: now)
             data.contacts[i].devices[d].pending.removeAll { $0.resendOf == message.id }
-            data.contacts[i].devices[d].pending.append(PendingPayload(payload: .message(wireForResend(message, in: convo, for: data.contacts[i])),
-                                                                     message: nil, resendOf: message.id))
+            data.contacts[i].devices[d].pending.append(PendingPayload(payload: .message(wire), message: nil, resendOf: message.id))
         }
         sendPending(contact: i)
     }
@@ -8227,7 +8409,7 @@ final class AppModel {
             guard convo.kind == .direct else { continue }
             let lost = convo.messages.filter { message in
                 message.isMine && !message.isVideo && message.date > cutoff && (message.expiresAt.map { $0 > now } ?? true)
-                    && message.status == .sent && (!dueOnly || resendIsDue(message, now: now))
+                    && message.status == .sent && (!dueOnly || resendIsDue(message, now: now)) && mediaIsReadable(message)
             }.suffix(room)
             guard !lost.isEmpty else { continue }
             let missing = audience(convo)
@@ -8236,7 +8418,9 @@ final class AppModel {
             for message in lost {
                 noteResent(message.id, in: convo.id, at: now)
                 // Not marked queued: it stays "sent" until the receipt comes, which is what makes it worth sending again.
-                for member in missing { enqueue(.message(wireForResend(message, in: convo, for: member)), to: member, resendOf: message.id) }
+                for member in missing {
+                    if let wire = wireForResend(message, in: convo, for: member) { enqueue(.message(wire), to: member, resendOf: message.id) }
+                }
             }
         }
     }
@@ -8441,7 +8625,9 @@ final class AppModel {
         guard let convo = self.conversation(conversation), convo.kind != .channel,
               let message = convo.messages.first(where: { $0.id == id && $0.isMine && !$0.isVideo }),
               // A file still going up (or cut short) has nothing to send yet: its own card shows how it's doing.
-              !message.fileNotUp else { return }
+              !message.fileNotUp,
+              // What it carries can't be read now: whatever is still waiting stays as it is.
+              mediaIsReadable(message) else { return }
         data.outbox.removeAll { $0.message == id && !sendingIDs.contains($0.id) }
         for i in data.contacts.indices {
             for d in data.contacts[i].devices.indices where data.contacts[i].devices[d].pending.contains(where: { $0.message == id }) {
@@ -8455,10 +8641,13 @@ final class AppModel {
             groupUploads[id]?.cancel()
             groupUploads[id] = nil
             // Still waiting to go in the outbox: it goes from there. Otherwise posted again (members ignore a repeat).
-            let wire = wireForResend(message, in: convo)
-            if !(convo.shared?.outbox.contains { $0.message == id } ?? false) { postIfGroup(.message(wire), in: conversation, message: id) }
+            if let wire = wireForResend(message, in: convo), !(convo.shared?.outbox.contains(where: { $0.message == id }) ?? false) {
+                postIfGroup(.message(wire), in: conversation, message: id)
+            }
         } else if !convo.isOldFormat {
-            for member in audience(convo) { enqueue(.message(wireForResend(message, in: convo, for: member)), to: member, message: id) }
+            for member in audience(convo) {
+                if let wire = wireForResend(message, in: convo, for: member) { enqueue(.message(wire), to: member, message: id) }
+            }
         }
         save()
         kick()
@@ -8619,7 +8808,13 @@ final class AppModel {
         return a
     }
 
-    func wireForResend(_ message: Message, in convo: Conversation, for member: Contact? = nil) -> WireMessage {
+    /// Nil when what it carries can't be read from the media pool now: it goes another time, never as an empty bubble.
+    func wireForResend(_ message: Message, in convo: Conversation, for member: Contact? = nil) -> WireMessage? {
+        guard mediaIsReadable(message) else { return nil }
+        // The sound itself goes, never where it is kept here.
+        var voice = message.voice
+        if let sound = voiceAudio(for: message) { voice?.audio = sound }
+        voice?.audioFile = nil
         let mine = me(convo.persona)?.fingerprint
         let reply = message.reply.map {
             ReplyRef(id: $0.id, author: $0.author == "me" ? (mine ?? "") : $0.author,
@@ -8627,7 +8822,7 @@ final class AppModel {
         }
         var wire = WireMessage(id: message.id, conversation: sharedID(convo),
                            kind: convo.kind == .broadcast ? .direct : convo.kind,
-                           text: message.text, image: message.image, voice: message.voice,
+                           text: message.text, image: imageData(for: message), voice: voice,
                            date: RelayClock.relay(message.date),
                            // The message's own timer, not the chat's now: it may have been changed since.
                            expiresIn: message.expiresAt.map { max(1, $0.timeIntervalSince(message.date)) },
@@ -9442,6 +9637,7 @@ final class AppModel {
         tendJoinLinks()
         tendPublicNamesNow()
         tendStoryUpload()
+        tendSentMedia()
         refreshPush()
         watchTor()
         watchStall()
@@ -10328,7 +10524,7 @@ final class AppModel {
         let waiting = Set(data.outbox.map(\.id))
         if sendHolds.keys.contains(where: { !waiting.contains($0) }) { sendHolds = sendHolds.filter { waiting.contains($0.key) } }
         refusals = refusals.filter { waiting.contains($0.key) }
-        save()
+        saveIfChanged()
         // What was sealed while this went on and wasn't its to send. The tests send and then look, so there it is waited for.
         guard sealedSince(ready) else { return }
         if trafficShaping { kick() } else { await flush() }
@@ -11361,7 +11557,7 @@ final class AppModel {
             // A video, photo or voice note you sent them in a chat they're in: again.
             if let at = mediaMessage(id, persona: .some(persona)), data.conversations[at.convo].messages[at.message].isMine,
                data.conversations[at.convo].persona == persona, data.conversations[at.convo].members.contains(fp),
-               let sent = Self.sentMedia(data.conversations[at.convo].messages[at.message]),
+               let sent = sentMedia(data.conversations[at.convo].messages[at.message]),
                !sender.isSelf, !data.blocked.contains(fp) {
                 let key = "\(fp)|\(id)"
                 if let last = clipResent[key], Date().timeIntervalSince(last) < clipQuiet { break }

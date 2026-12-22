@@ -252,11 +252,12 @@ import Foundation
         let now = Date()
         let message = Message(sender: "me", text: "brief", date: now, expiresAt: now.addingTimeInterval(3600))
         model.data.conversations[i].disappearAfter = nil
-        let wire = model.wireForResend(message, in: model.data.conversations[i])
+        let wire = try #require(model.wireForResend(message, in: model.data.conversations[i]))
         #expect(wire.expiresIn.map { abs($0 - 3600) < 1 } == true)
         let lasting = Message(sender: "me", text: "kept", date: now)
         model.data.conversations[i].disappearAfter = 3600
-        #expect(model.wireForResend(lasting, in: model.data.conversations[i]).expiresIn == nil)
+        let untimed = try #require(model.wireForResend(lasting, in: model.data.conversations[i]))
+        #expect(untimed.expiresIn == nil)
     }
 
     /// Timer changes that cross or arrive late settle on the same one on both phones.

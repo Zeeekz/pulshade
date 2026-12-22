@@ -247,7 +247,11 @@ import Foundation
         model.data.outbox.append(Outgoing(sendID: Data(count: 32), blob: Data(count: 8)))
         model.save()
         // Past the debounce: the write has started (and is held), nothing is left waiting in memory.
-        for _ in 0..<100 where model.saveWritesInFlight == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        for n in 0..<100 where model.saveWritesInFlight == 0 {
+            // On a busy machine that write can come and go between two looks, and nothing else starts one by itself.
+            if n % 20 == 19 { model.save() }
+            try await Task.sleep(for: .milliseconds(50))
+        }
         #expect(model.saveWritesInFlight == 1, "the write is under way")
         // Something is waiting to be sent (a background pass may have taken the first one by now).
         if model.data.outbox.isEmpty { model.data.outbox.append(Outgoing(sendID: Data(count: 32), blob: Data(count: 8))) }

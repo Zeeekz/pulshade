@@ -49,11 +49,12 @@ import CryptoKit
         model.sendDirect(.receipt(ids: [UUID()]), to: second)
         let late = Set(model.data.outbox.map(\.id)).subtracting(early)
         #expect(!late.isEmpty)
+        // Looked at here, before anything else runs: the upkeep may be sending it itself a moment later.
+        #expect(model.sealedSince(early), "and waiting for the next pass")
         let ready = try #require(await answer)
         #expect(model.saveWritesBegun > begun, "a write was started for it")
         #expect(early.isSubset(of: ready))
         #expect(ready.isDisjoint(with: late), "sealed after the state was taken")
-        #expect(model.sealedSince([]), "and waiting for the next pass")
     }
 
     @Test func nothingSealedMayLeaveWhenItCantBeWritten() async throws {

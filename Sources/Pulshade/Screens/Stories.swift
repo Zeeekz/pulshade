@@ -418,10 +418,18 @@ struct StoryComposer: View {
     private var canFilter: Bool { editing == nil && (image != nil || clip != nil) }
 
     private var preview: Story {
-        if let editing, case let .video(clip, _) = editing.style {
-            return Story(id: editing.id, author: "me", style: .video(clip, caption: text))
+        // A posted story keeps its picture or clip, wherever that is kept.
+        if let editing {
+            var shown = Story(id: editing.id, author: "me", style: .text(text.isEmpty ? "✦" : text, palette: palette))
+            shown.mediaFile = editing.mediaFile
+            switch editing.style {
+            case let .image(photo, _): shown.style = .image(photo, caption: text)
+            case let .video(clip, _): shown.style = .video(clip, caption: text)
+            case .text: break
+            }
+            return shown
         }
-        return Story(id: editing?.id ?? UUID(), author: "me",
+        return Story(id: UUID(), author: "me",
                      style: (looked ?? image).map { .image($0, caption: text) } ?? .text(text.isEmpty ? "✦" : text, palette: palette))
     }
 

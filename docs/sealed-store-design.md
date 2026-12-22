@@ -425,7 +425,7 @@ memory). A code comment in the relay says deposits are refused (507) at the cap,
 
 ## 10. As built: the phone's media pool (build 21)
 
-- Received photos, voice notes, clips and story media go into `media/` beside the vault, each sealed with its own random
+- Photos, voice notes, clips and story media, received and (from build 30) your own, go into `media/` beside the vault, each sealed with its own random
   AES-GCM key that lives only in the encrypted vault. A file opens only with its key, size and SHA-256 all matching.
 - Real files and filler share random 32-hex names, padded sizes and one shared date. Filler copies the sizes of the
   account's own items. The pool grows in doubling steps to at least twice the item count and never shrinks.
@@ -433,7 +433,11 @@ memory). A code comment in the relay says deposits are refused (507) at the cap,
   decoy and the real account can share the pool.
 - A deleted item is overwritten in place and kept as filler. Every way a message or story can go is caught at the next
   save (`releaseDroppedMedia`).
-- The budget counts each item at its padded size on disk, so tiny items can't grow the pool past it.
+- The budget counts each received item at its padded size on disk, so tiny items can't grow the pool past it. Your own
+  don't count against it.
+- What you sent with a build before 30 was kept inside the vault. It moves over about 2 MB at a time after an unlock
+  (`tendSentMedia`), each item staying whole in the vault until the save that names its file. A build before 30 would send
+  such messages again without their picture or sound, so the saved-data format went up to 35 and it refuses the data.
 - Burn, Detach and a panic unlock remove the whole pool after its keys are gone. The panic landing account starts empty.
   A panic unlock moves the pool aside under a random name and overwrites it in the background, so the panic passcode
   doesn't open slower than the real one; one left part-way is finished the next time the pool is used.
@@ -445,8 +449,8 @@ memory). A code comment in the relay says deposits are refused (507) at the cap,
   which says the pool grew then, not what it holds.
 - **Deleting really deletes (stage 1, built in build 21).** Every `data-*.vault` is sealed with a key derived (HKDF) from
   the identity's storage key and a Keychain key of its own (`FileKeys`, named by the file), which is replaced on every
-  save: the new key is added, the file written and read back under it, then the old keys dropped (a failed drop is
-  retried by the next save). An old copy of the data file in free space or a snapshot, still holding a deleted item's
+  save: the new key is added, the file written and read back under it, then the old keys dropped (a failed drop
+  counts as something to save, so the next beat of the upkeep retries it). Nothing is written while nothing changes. An old copy of the data file in free space or a snapshot, still holding a deleted item's
   key, then opens with nothing, passcode included. Filler data files have Keychain keys too, refreshed with them by the
   main account, so the Keychain's item count doesn't say how many accounts are real. A file from before opens once with
   the storage key alone, only while no Keychain key was ever made for it, and is wrapped by its next save. Only the key that

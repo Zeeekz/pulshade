@@ -746,7 +746,7 @@ struct Message: Codable, Identifiable, Equatable {
     var sender: String
     var text: String
     var image: Data?
-    /// Where a received photo lives in the sealed media pool; `image` is then empty.
+    /// Where a photo lives in the sealed media pool; `image` is then empty.
     var imageFile: MediaFileRef? = nil
     var voice: VoiceNote?
     var date = Date()
@@ -764,7 +764,7 @@ struct Message: Codable, Identifiable, Equatable {
     var reply: ReplyRef?
     var preview: LinkPreview?
     /// A video's clip. Nil when the message isn't a video; empty while its pieces are still arriving (`image` is a
-    /// still from it meanwhile). A received completed clip may live in the pool and leave `video` empty with a
+    /// still from it meanwhile). A whole clip lives in the pool and leaves `video` empty with a
     /// `videoFile` reference.
     var video: Data?
     var videoFile: MediaFileRef? = nil
@@ -1467,7 +1467,7 @@ struct Story: Codable, Identifiable, Equatable {
     var clipBlob: Attachment?
     /// A video story only: when it ends it plays again from the start, until the viewer moves on. Nil is no.
     var loops: Bool?
-    /// Where a received story's picture or clip lives in the sealed media pool; the style's `Data` is then empty.
+    /// Where a story's picture or clip lives in the sealed media pool; the style's `Data` is then empty.
     var mediaFile: MediaFileRef? = nil
     /// Received media that was not stored because this device is holding too much already.
     var mediaDropped: Bool? = nil
@@ -1906,9 +1906,12 @@ struct AppData: Codable {
     /// (`hybridLinks`); and the newest reports mailbox seen and when this device last looked (`reportsIssued`,
     /// `reportsCheckedAt`). All optional. Also in 34, before it shipped: whether a new account's recovery code is still
     /// to be saved (`recoveryUnsaved`).
+    /// 35: your own photos, clips, voice notes and stories are kept in the sealed media pool, where only received ones were
+    /// (`Message.imageFile`, `videoFile`, `VoiceNote.audioFile`, `Story.mediaFile`). No new fields, but a build before shows
+    /// them and then sends them again without their picture or sound, so it has to refuse the data.
     /// `Message.resentAt` and `resends` came without a bump on purpose: a build before them only loses its place in the
     /// resend timetable, and a bump would lock out anyone who ends up back on that build.
-    static let currentFormat = 34
+    static let currentFormat = 35
     var profile = Profile()
     var contacts: [Contact] = []
     var invites: [OpenInvite] = []

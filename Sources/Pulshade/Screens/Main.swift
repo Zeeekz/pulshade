@@ -1388,7 +1388,7 @@ struct ChatRow: View {
                             .foregroundStyle(Ink.faint)
                             .lineLimit(1)
                     } else if let last = c.messages.last {
-                        if last.isVideo || last.image != nil { Image(systemName: last.isVideo ? "video" : "photo").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
+                        if last.isVideo || last.image != nil || last.imageFile != nil { Image(systemName: last.isVideo ? "video" : "photo").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
                         if last.voice != nil { Image(systemName: "waveform").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
                         if last.hasTimer || c.disappearAfter != nil {
                             Image(systemName: "timer").font(.system(size: 10)).foregroundStyle(Ink.faint)

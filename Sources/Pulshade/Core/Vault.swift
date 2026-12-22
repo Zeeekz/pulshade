@@ -1166,7 +1166,9 @@ struct Vault {
     /// Seals under a brand-new Keychain key. The new key is added before the file is written; the old ones are dropped
     /// only once the new file has been read back and opens, so whatever is on disk always has its key, and a save that
     /// failed part-way never strands the account. Old keys a failed drop left behind go with the next save.
-    func save(_ data: AppData, with identity: Identity) throws {
+    /// Says whether the key of the file it replaced is gone too: if not, the next save drops it.
+    @discardableResult
+    func save(_ data: AppData, with identity: Identity) throws -> Bool {
         let plain = try JSONEncoder.pulshade.encode(data)
         let url = dataURL(for: identity)
         let keys = dataKeys(url)
@@ -1210,16 +1212,17 @@ struct Vault {
         #endif
         // Read back before the old key goes. A file that can't be read back yet (an iPhone that locked: the file is
         // written, but can't be opened again until it unlocks) isn't a failure: the old key stays until the next save.
-        guard let back = try? Data(contentsOf: url) else { return }
+        guard let back = try? Data(contentsOf: url) else { return false }
         guard let box = try? AES.GCM.SealedBox(combined: back),
               (try? AES.GCM.open(box, using: Self.dataKey(identity, fresh))) != nil else { throw VaultError.corrupt }
-        try? keys.storePadded([fresh])
+        let dropped = (try? keys.storePadded([fresh])) != nil
         // The file opens with a key the item holds, so a spare copy still beside it has nothing left to give. It is
         // only removed here, never read: an older key can't come back over the new one.
         keys.clearSpare()
         // An item made just now would be the one with a creation date of its own: every data file's is made anew
         // together, so none stands out.
         if firstKey { evenOutDataKeys() }
+        return dropped
     }
 
     /// Data files come in a few sizes only: 64 KB, then doubling. An empty decoy and a filler file look
