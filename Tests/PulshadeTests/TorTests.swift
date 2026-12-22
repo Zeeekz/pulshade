@@ -185,6 +185,22 @@ struct BridgeNetworkTests {
         let bridgeHosts = Set((Bridges.builtIn[mode] ?? []).compactMap { $0.split(separator: " ").dropFirst().first?.split(separator: ":").first.map(String.init) })
         let hops = try #require(Tor.circuits().first { $0.lane.hasPrefix("bridge-test") }?.hops)
         #expect(bridgeHosts.contains(hops.first ?? ""), "first hop \(hops.first ?? "?") should be a bridge")
+
+        // And nothing Tor wrote names them: a private bridge is worth hiding (tor/vendor, marked "Pulshade:"). Both files
+        // that used to are written by now.
+        let folder = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["PULSHADE_TEST_DIR"]))
+        let secrets = (Bridges.builtIn[mode] ?? []).flatMap { line in
+            line.split(separator: " ").filter { $0.count == 40 || $0.hasPrefix("url=") }.map { $0.replacingOccurrences(of: "url=", with: "").lowercased() }
+        }
+        #expect(!secrets.isEmpty)
+        var read = 0
+        for case let file as URL in FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil) ?? .init() {
+            guard file.path.contains("/tor/"), let bytes = try? Data(contentsOf: file) else { continue }
+            read += 1
+            let text = String(decoding: bytes, as: UTF8.self).lowercased()
+            for secret in secrets { #expect(!text.contains(secret), "\(file.lastPathComponent) names a bridge") }
+        }
+        #expect(read >= 2, "Tor's files were looked at")
     }
 }
 

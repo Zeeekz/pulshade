@@ -7,6 +7,14 @@ cd "$(dirname "$0")/../tor"
 
 targets=(aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim)
 installed=$(rustup target list --installed)
+
+# The changed copies in vendor/ keep bridges off the disk. Cargo only warns when a copy's version no longer matches and then
+# builds the original, so this stops instead: after moving to another Arti, carry the changes over ("Pulshade:" in vendor/).
+for crate in tor-dirmgr tor-guardmgr sysinfo; do
+    if [[ $(grep -c "^name = \"$crate\"\$" Cargo.lock) != 1 ]] || grep -A2 "^name = \"$crate\"\$" Cargo.lock | grep -q '^source'; then
+        echo "Cargo.lock doesn't use vendor/$crate: carry its changes over to the version Arti wants first."; exit 1
+    fi
+done
 for target in $targets; do
     [[ $installed == *$target* ]] || rustup target add $target
 done

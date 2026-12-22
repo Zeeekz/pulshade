@@ -129,7 +129,8 @@ Pulshade is locked (how the last opened account wants notifications shown, and w
 shown), in `announcements.sealed`, sealed the same way and readable once the iPhone has been unlocked since it
 started; and Tor's own state and cache of server lists,
 in `Application Support/Pulshade/tor` and `Caches/Pulshade/tor`, so later launches connect faster and keep the same
-guard. Detach and Burn remove all of them, the Keychain items included; a panic passcode removes the announcements
+guard. Those say that Tor was used and which guards, but not which bridges: from build 30 the Tor library keeps a
+bridge's line, address and settings in memory only, and removes what earlier builds left there. Detach and Burn remove all of them, the Keychain items included; a panic passcode removes the announcements
 file. Only a device signed out because its account moved to another one keeps the network ones, since it still has
 to reach the server. The system's temporary folder, where iOS puts a photo you share, a file you save or a video you
 pick, is emptied when Pulshade starts and when it locks (after a share, save or pick still under way has finished; anything put there in the last minute goes a minute later, or at the next lock or start). What is there is removed without being overwritten, since the system moves files through that folder on their way elsewhere; Pulshade's own files never pass through it. When Pulshade deletes a file of its own it overwrites it first, but on an SSD that only helps a
