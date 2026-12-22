@@ -49,7 +49,7 @@ is next recovered.
   @handle is retired (unclaimable for three months, and tied to no one), the server's backup and waiting messages are gone, and this device keeps
   nothing of the account (not even a revoked Keychain key). The recovery code can't bring it back. What a Burn doesn't
   take back: posts already waiting in a group's mailbox (they run out within 7 days), the public record of name changes
-  (hashes, kept for good), anything a friend's phone has already collected if their app doesn't honour the request, and
+  (hashes, kept for good), the operator's own list of what happened to handles (by name, not whose; 90 days), anything a friend's phone has already collected if their app doesn't honour the request, and
   Apple's push token for this copy of the app. Until the server confirms, a sealed burn order stays on the phone (30
   days at most), which shows that a Burn happened.
 
@@ -62,7 +62,9 @@ bytes it had when the file was first read, so a file changed before an upload is
 type and an erase secret travel only inside the ordinary end-to-end encrypted message. The server seals each file a
 second time with its own random key for that file, keeps the pieces on its disk and the key in a sealed index, and
 can't open either layer. The receiving app fetches the pieces into memory, opens and checks them there, and shows the
-file; it never writes it to disk unless the person taps "Save a copy". Deleting the message sends the erase secret
+file; it never writes it to disk unless the person taps "Save a copy". In a one-to-one chat the server erases a file once its reader list is used up: the receiving phone spends its place when it
+has the file, and the sending phone spends the made-up places, which keep the server from counting readers, at random
+moments in the six hours after sending, or when Pulshade is next open. Deleting the message sends the erase secret
 (whose hash is all the server holds) and the server overwrites the pieces, removes them and destroys the file's key; an
 erase that can't be sent is remembered and tried again. Anything left is erased after 30 days (7 in groups). The server can see that a
 file of about that size was uploaded and collected, and when.
@@ -182,7 +184,8 @@ and anything sent outside a ratchet session (introductions, erasing) is stamped 
 replayed. The server sees random blobs and send ids, and none of what's inside; each deposit also carries a few plain
 headers the server acts on (whether to wake the phone, a replace tag, a recall stamp: see `protocol.md`).
 
-Big things (photos, pieces of a video) travel inside the seals as raw bytes after a short description, a "frame",
+Photos and voice notes over about 48 KB go the way files do, once every device they're for can take them so: the message
+carries a tiny preview and a pointer. What does go inside a message (small photos, or anything big for an app from before) travels inside the seals as raw bytes after a short description, a "frame",
 rather than as text within text, which used to make a 1 MB piece of video take 3 MiB. Every envelope says, inside
 its seal, that its sender's app reads frames; an app only sends them to a device that has said so, and anything for
 an older app goes the earlier way. A video story is cut into pieces that each fill one 2 MiB message.
@@ -219,7 +222,7 @@ apps the next time they check.
 **Collectibles.** Numbered items (a Snow Globe, a Padlock, an Eclipse and others), each in a run of a fixed size from
 3 to 500, in six rarities. Pulshade gives them out from Pulshade Admin, to one account or as a drop (everyone who opens
 the app in a window of time gets one, once). A new copy gets a number picked at random from the ones nobody holds, so a
-good number is luck; a number let go of waits a week before it can be drawn again, so it can't be rolled for. The app marks the wanted ones from the number alone: #1, the top
+good number is luck; a number let go of waits 15 days before it can be drawn again, so it can't be rolled for. The app marks the wanted ones from the number alone: #1, the top
 ten, lucky 7s, repeated digits, runs like 123, round numbers, the top twenty-five and the last of the run.
 
 The list of items (names, a line of words, rarity, run, whether it can be passed on, and each picture's SHA-256) is
@@ -262,6 +265,8 @@ the same key, so someone who knows both handles can still tell they are one pers
 the same profile and has its own request mailbox, and each has a switch: off, it leaves the directory and is held.
 A handle belongs to the identity whose key claimed it, so it can't be moved from one persona to another.
 A burned account's handles stay unclaimable for the three months too, but the server no longer knows whose they were.
+The server also keeps, for its operator, what happened to each handle in the last 90 days: the name, the change and the
+time (for a burn, the day), never whose key.
 Letting go of a held handle early frees its spot at once, but the name then cools off for 30 days, tied to nobody,
 before anyone may claim it. If a handle you look up belongs to a different account than a contact who went by it, the
 app says so.
@@ -319,7 +324,7 @@ quote shows what was answered. Something pinned to your profile (a link, a walle
 a chat with one tap; it goes as an ordinary message.
 
 **Profiles and stories.** A profile has a picture and a 3:1 banner, sent to contacts like your name; a public
-@handle shows them too. A story is a photo (framed to 9:16, with an optional caption) or text. Photos are redrawn
+@handle shows them too. A story is a photo (framed to 9:16, with an optional caption), a short video or text. Photos are redrawn
 before use, which drops their location and other metadata. Each story goes to all your contacts, only the ones you
 pick, or all but the ones you pick, and lasts 6, 12, 24 or 48 hours; the next story offers the same choices again.
 A story can be edited after posting (its words, who sees it, how long it lasts, but not its photo): people taken
@@ -400,7 +405,7 @@ or friend request that names any other server is refused, and the app never conn
 said. Every code you scan or open asks before it does anything. The app's code is open, so anyone can check what the app
 does (the server's code is not published); a build someone makes themselves uses its own server, and isn't Pulshade.
 
-**The server (server).** A small Rust program. No accounts and no request logs (it prints only start-up and error lines, and a count when it is short of room, none naming an address or a mailbox). A waiting envelope is written to the server's disk before the sender is told it was taken, sealed, in a segment file with a key of its own (the keys are kept in an index sealed by the server's storage key), and the server keeps no copy beside it in memory (a message collected a moment after it lands is read back from the disk). It is deleted on pickup or after 30 days; their ids are random, so they don't reveal how busy it is. How much can wait is limited by the mail's share of the disk (2 GiB unless set otherwise) and, per mailbox, by a byte cap; a full share turns new mail away (the sender keeps it and tries again) and never drops mail that is already waiting. Wake-up registrations (which device token to wake for which mailbox, only for phones with notifications on) are kept the same way, in a sealed file that is rewritten within seconds of a change and drops a phone as soon as it turns notifications off. Waiting envelopes survive a restart, a crash and a reboot. When a phone has collected an envelope it is marked gone; a segment with nothing left waiting in it has its key forgotten and its file overwritten with random bytes and deleted at once (within a fraction of a second), and one kept alive by a single slow reader is rewritten without the collected mail once at least half of it is collected mail, and after a burn or a recall straight away. On a disk that writes new blocks elsewhere overwriting only helps; what makes old bytes unreadable is that they are sealed, the segment's key is forgotten, and the storage key is held only in memory. The handle directory, held handles, moderation
+**The server.** A small Rust program. No accounts and no request logs (it prints only start-up and error lines, and a count when it is short of room, none naming an address or a mailbox). A waiting envelope is written to the server's disk before the sender is told it was taken, sealed, in a segment file with a key of its own (the keys are kept in an index sealed by the server's storage key), and the server keeps no copy beside it in memory (a message collected a moment after it lands is read back from the disk). It is deleted on pickup or after 30 days (2 days in a mailbox no phone has ever collected from, or half a day when such mailboxes are filling their share); their ids are random, so they don't reveal how busy it is. How much can wait is limited by the mail's share of the disk (2 GiB unless set otherwise) and, per mailbox, by a byte cap; when the share is over nine tenths full, mail that has waited more than a week makes way, oldest first; a full share turns new mail away (the sender keeps it and tries again) and never drops younger mail for it. Wake-up registrations (which device token to wake for which mailbox, only for phones with notifications on) are kept the same way, in a sealed file that is rewritten within seconds of a change and drops a phone as soon as it turns notifications off. Waiting envelopes survive a restart, a crash and a reboot. When a phone has collected an envelope it is marked gone; a segment with nothing left waiting in it has its key forgotten and its file overwritten with random bytes and deleted at once (within a fraction of a second), and one kept alive by a single slow reader is rewritten without the collected mail once at least half of it is collected mail, and after a burn or a recall straight away. On a disk that writes new blocks elsewhere overwriting only helps; what makes old bytes unreadable is that they are sealed, the segment's key is forgotten, and the storage key is held only in memory. The handle directory, held handles, moderation
 lists and accounts' encrypted backups (no chats) are saved to disk too, the first three sealed with the same storage
 key, as are the push key and the onion service's key (Arti's own keystore is kept in memory, and
 the server hands it the unsealed key at start), and so are the backups' side files. On the Linux server that key is kept off the disk once the operator moves it there (a new server's install writes

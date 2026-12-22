@@ -44,6 +44,8 @@ final class AppModel {
     @ObservationIgnored var leavingForAnotherDevice = false
     @ObservationIgnored let burnStore: BurnOrderStore
     @ObservationIgnored private var burnTask: Task<Void, Never>?
+    /// Moves on when a new Burn takes over what an earlier one still had to do: tries from before then write nothing.
+    @ObservationIgnored private var burnRound = 0
     /// How far a file's upload or download has got (0...1), by message. In memory only: a phone keeps no file.
     var fileProgress: [UUID: Double] = [:]
     /// Files that couldn't be sent or fetched, by message, with the reason in words.
@@ -54,6 +56,16 @@ final class AppModel {
     /// Clips being uploaded to the relay (by story or message id), and who is to be sent a pointer once each is there.
     @ObservationIgnored private var clipUploads: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var clipWaiting: [UUID: [Contact]] = [:]
+    /// Photos, voice notes and videos of groups and channels going up now, by message (`uploadForGroup`).
+    @ObservationIgnored var groupUploads: [UUID: Task<Void, Never>] = [:]
+    /// Those started again because they never got there (`tendGroupUploads`): how often, and when last. Memory only.
+    @ObservationIgnored var groupUploadRetries: [UUID: (count: Int, at: Date)] = [:]
+    @ObservationIgnored var groupUploadsChecked = Date.distantPast
+    /// Group posts being handed to the relay right now: too late to take back.
+    @ObservationIgnored var groupPostsGoing: Set<UUID> = []
+    /// Messages unsent for everyone while a copy was being handed over: the unsend goes to that person again once it's done,
+    /// or a photo slower than the unsend would stay with them. Memory only.
+    @ObservationIgnored private var unsentWhileGoing: Set<UUID> = []
     /// Clips being fetched from the relay, so a pointer sent twice is only fetched once.
     /// Media being fetched from the relay, by who sent the pointer and what it's for: someone else sending a pointer under
     /// the same id can't hold up the real one.
@@ -76,8 +88,19 @@ final class AppModel {
     static let autoJoinsPerDay = 3
     /// When each newcomer to a channel was handed its earlier posts with full media, by channel. Memory only.
     @ObservationIgnored var historyWithMedia: [Conversation.ID: [Date]] = [:]
+    /// Whether the Keychain could be asked for the saved count when this started (`recountAttempts`).
+    @ObservationIgnored private var attemptsKnown = FileKeys.attemptsReadable
     var failedAttempts = FileKeys.savedAttempts() {
         didSet { if failedAttempts != oldValue { FileKeys.saveAttempts(failedAttempts) } }
+    }
+
+    /// Started before the iPhone's first unlock since it was switched on (a call push can do that), the Keychain doesn't
+    /// answer yet and the count of wrong guesses looks like none. It is read again once it can be: taken for none, the
+    /// waiting and the wipe would start over, and a right passcode would leave the old count behind for the next launch.
+    private func recountAttempts() {
+        guard !attemptsKnown, FileKeys.attemptsReadable else { return }
+        attemptsKnown = true
+        failedAttempts = max(failedAttempts, FileKeys.savedAttempts())
     }
     /// The passcode was right but the account's data wouldn't open, so nothing was opened (or touched).
     private(set) var dataUnreadable = false
@@ -136,6 +159,8 @@ final class AppModel {
     var openedKeyCheck: String?
     /// The call ringing or in progress, if any. One at a time.
     var call: ActiveCall?
+    /// Why a call couldn't be made or answered, said once on the main screen.
+    var callProblem: String?
     private var callMedia: CallMedia?
     private var callTimeout: Task<Void, Never>?
     /// Off in tests, which have no microphone: calls then carry only what the test sends.
@@ -255,7 +280,10 @@ final class AppModel {
         // The Keychain answers again: lock settings an older build left in preferences can move now.
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil,
                                                queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.moveLockSettingsIntoVault() }
+            Task { @MainActor in
+                self?.moveLockSettingsIntoVault()
+                self?.recountAttempts()
+            }
         }
         #endif
         // Tor takes a moment to connect: start it now, in the background, so it's ready by the first request.
@@ -342,7 +370,8 @@ final class AppModel {
         settleSaves()
         refreshDisguises()
         #if os(iOS)
-        AnnouncementWatch.schedule()
+        // With no account here there is nothing to be told, and nothing connects until its owner has chosen how.
+        if phase != .welcome { AnnouncementWatch.schedule() }
         tendStoryUpload()
         // Not while a story is going out with iOS's leave to carry on (see `BackgroundUpload`): then the app keeps
         // running, and its connections with it.
@@ -359,12 +388,13 @@ final class AppModel {
         }
     }
 
-    /// Whether anything that matters is still waiting to leave this device: a message, a receipt or a post, not a
-    /// signal (typing, presence), which isn't worth sending late. False once Pulshade has closed (a full lock): the
-    /// outbox is shut away with everything else then.
+    /// Whether anything that matters is still waiting to leave this device: a message, a receipt or a post, or a photo,
+    /// voice note, video or file still going up, not a signal (typing, presence), which isn't worth sending late. False
+    /// once Pulshade has closed (a full lock): the outbox is shut away with everything else then.
     var owesMail: Bool {
         guard phase == .unlocked else { return false }
         return data.outbox.contains { $0.ephemeral != true } || !pendingReceipts.isEmpty
+            || !clipUploads.isEmpty || !fileTasks.isEmpty || !groupUploads.isEmpty
             || data.conversations.contains { !($0.shared?.outbox.isEmpty ?? true) }
     }
 
@@ -550,7 +580,7 @@ final class AppModel {
 
     /// What was chosen before sign-up (Tor or a direct connection) is what this device's account uses, whatever
     /// another device or a backup said.
-    private func adoptConnectionChoice(fresh: Bool = false) {
+    private func adoptConnectionChoice(in data: inout AppData, fresh: Bool = false) {
         let on = Tor.enabled
         if fresh {
             data.security.tor = on
@@ -565,21 +595,35 @@ final class AppModel {
 
     func create(identity: Identity, profile: Profile, passcode: String) async throws {
         guard passcode.count >= LockStyle.minimumLength else { throw PasscodeSetupError.tooShort }
-        let vault = vault
         let settings = newLockSettings
-        try await Task.detached { try vault.create(identity, passcode: passcode, settings: settings) }.value
+        var first = AppData()
+        first.bornAt = Date()
+        first.profile = profile
+        // Sign-up no longer stops to show the recovery code: the chats list asks for it to be saved.
+        first.recoveryUnsaved = true
+        adoptConnectionChoice(in: &first, fresh: true)
+        if let chosen = PendingPrivacy.chosen { first.security.adopt(chosen) }
+        try await makeVault(for: identity, passcode: passcode, settings: settings, holding: first)
         pendingLockStyle = nil
         openedWithShortDigits = LockStyle.isShortDigits(passcode)
         self.identity = identity
         slot = 0
-        data = AppData()
-        data.bornAt = Date()
-        data.profile = profile
-        // Sign-up no longer stops to show the recovery code: the chats list asks for it to be saved.
-        data.recoveryUnsaved = true
-        adoptConnectionChoice(fresh: true)
-        if let chosen = PendingPrivacy.chosen { data.security.adopt(chosen) }
+        data = first
         didUnlock()
+    }
+
+    /// Makes the vault of an account new to this device, its data first and the lock file last. The lock file is what
+    /// says there is an account here: made first, an app killed before the data was saved opened next time as an empty
+    /// account, and its empty backup then went over the good one on the server. Killed between the two now, Pulshade
+    /// is still at its first screen, and the data file left behind is one more that nobody can tell from filler: the next
+    /// try writes over it, and another account's treats it as filler.
+    private func makeVault(for identity: Identity, passcode: String, settings: Vault.LockSettings, holding first: AppData) async throws {
+        let vault = vault
+        try await Task.detached {
+            guard !vault.exists else { throw VaultError.alreadyExists }
+            try vault.save(first, with: identity)
+            try vault.create(identity, passcode: passcode, settings: settings)
+        }.value
     }
 
     /// Opens the account on this device from its recovery code. With the backup a log out left behind,
@@ -587,30 +631,31 @@ final class AppModel {
     func restore(seed: Data, passcode: String, from backup: AppData? = nil) async throws {
         guard passcode.count >= LockStyle.minimumLength else { throw PasscodeSetupError.tooShort }
         let identity = try Identity(seed: seed)
-        let vault = vault
         let stored = backup == nil ? try storedData(identity) : AppData()
         let settings = newLockSettings
-        try await Task.detached { try vault.create(identity, passcode: passcode, settings: settings) }.value
+        var first: AppData
+        if let backup {
+            first = backup
+            // The passcodes behind these were on the old device only.
+            first.decoySeed = nil
+            first.panicSeed = nil
+            first.relay = data.relay
+        } else {
+            first = stored
+            // A brand-new account (no earlier data on this device) gets what was chosen on the sign-up screen.
+            if stored.bornAt == nil, let chosen = PendingPrivacy.chosen { first.security.adopt(chosen) }
+        }
+        // Recovering is a choice made now, so an order from before it isn't for this account.
+        if first.bornAt == nil { first.bornAt = Date() }
+        // Whoever got in with the recovery code has it.
+        first.recoveryUnsaved = nil
+        adoptConnectionChoice(in: &first)
+        try await makeVault(for: identity, passcode: passcode, settings: settings, holding: first)
         pendingLockStyle = nil
         openedWithShortDigits = LockStyle.isShortDigits(passcode)
         self.identity = identity
         slot = 0
-        if var backup {
-            // The passcodes behind these were on the old device only.
-            backup.decoySeed = nil
-            backup.panicSeed = nil
-            backup.relay = data.relay
-            data = backup
-        } else {
-            data = stored
-            // A brand-new account (no earlier data on this device) gets what was chosen on the sign-up screen.
-            if stored.bornAt == nil, let chosen = PendingPrivacy.chosen { data.security.adopt(chosen) }
-        }
-        // Recovering is a choice made now, so an order from before it isn't for this account.
-        if data.bornAt == nil { data.bornAt = Date() }
-        // Whoever got in with the recovery code has it.
-        data.recoveryUnsaved = nil
-        adoptConnectionChoice()
+        data = first
         didUnlock()
         // The keys for each chat in a backup are as they were when it was saved, and chat went on after that: they are
         // behind the ones every contact holds, so neither side could read the other's messages, and nothing said so.
@@ -789,7 +834,7 @@ final class AppModel {
     }
 
     /// Devices whose spare key is being fetched, by `sessionKey`. Memory only: the chat says keys are on their way.
-    @ObservationIgnored private var sparesFetching: Set<String> = []
+    @ObservationIgnored private(set) var sparesFetching: Set<String> = []
     /// The keys a chat was on when its friend's spare began to be fetched (`openKeys`), by `sessionKey`: back in place
     /// if there turns out to be no spare. Memory only.
     @ObservationIgnored private var keptWhileFetching: [String: Ratchet] = [:]
@@ -923,11 +968,12 @@ final class AppModel {
             Task { try? await spare.client.deleteBackup(key: dkey, sig: dsig, ts: dts) }
         }
         for (index, target) in targets.enumerated() {
-            guard let i = contactIndex(target.fingerprint, target.persona),
-                  let d = data.contacts[i].devices.firstIndex(where: { $0.id == target.device }) else { continue }
-            let key = sessionKey(contact: i, device: d)
+            // Before looking the contact up: one gone meanwhile (or an account locked) must not leave its mark behind.
+            let key = "\(target.persona?.uuidString ?? "main")|\(target.fingerprint)|\(target.device.hex)"
             sparesFetching.remove(key)
             let kept = keptWhileFetching.removeValue(forKey: key)
+            guard let i = contactIndex(target.fingerprint, target.persona),
+                  let d = data.contacts[i].devices.firstIndex(where: { $0.id == target.device }) else { continue }
             // Something else opened keys with them meanwhile (their own ask arrived): that's kept.
             guard data.contacts[i].devices[d].session == nil, data.contacts[i].devices[d].handshake == nil else {
                 data.contacts[i].devices[d].needsKeys = nil
@@ -1236,6 +1282,7 @@ final class AppModel {
 
     func unlock(passcode: String) async -> Bool {
         moveLockSettingsIntoVault()
+        recountAttempts()
         // Each wrong guess makes the next one wait longer.
         if failedAttempts > 2 {
             try? await Task.sleep(for: .seconds(min(30, 1 << min(failedAttempts - 2, 5))))
@@ -1571,6 +1618,7 @@ final class AppModel {
     /// Hides everything but keeps receiving, so messages still arrive and delivery receipts still go out.
     private func cover() {
         dismissBanner()
+        VoicePlayer.shared.stop()
         if call != nil { hangUp() }
         typing = [:]
         lastTypingSent = [:]
@@ -1602,6 +1650,7 @@ final class AppModel {
         if covered { return }
         if keepingKeys, canCover { cover(); return }
         dismissBanner()
+        leaveChatsBehind()
         connecting = false
         relayUnreachable = false
         relayFailures = 0
@@ -1614,6 +1663,10 @@ final class AppModel {
         online = [:]
         presenceDue = [:]
         data.outbox.removeAll { $0.ephemeral == true }
+        // Receipts still waiting their moment go into the outbox, saved with it: dropped here, a friend whose message was
+        // read just before the lock never saw that it was. They leave the next time Pulshade is opened.
+        for i in pendingReceipts.indices { pendingReceipts[i].due = .distantPast }
+        sendDueReceipts()
         pendingReceipts = []
         duplicateReceipts = [:]
         laneResumeAt = [:]
@@ -1656,6 +1709,7 @@ final class AppModel {
     func destroyEverything(leavingNoTrace: Bool = false, keepingBurnOrder: Bool = false) {
         // A wipe the app is killed in the middle of is finished at the next launch (`finishCutShortWipe`).
         Self.markWipeDue(burnStore, keepingSettings: !leavingNoTrace)
+        leaveChatsBehind()
         if call != nil { hangUp() }
         covered = false
         Notifier.shared.clearAll()
@@ -1826,6 +1880,15 @@ final class AppModel {
         for task in clipUploads.values { task.cancel() }
         clipUploads = [:]
         clipWaiting = [:]
+        for task in groupUploads.values { task.cancel() }
+        groupUploads = [:]
+        groupUploadRetries = [:]
+        groupUploadsChecked = .distantPast
+        unsentWhileGoing = []
+        // A spare key still being fetched is looked for again at the next unlock (`resumeKeyFetch`). Left marked as under
+        // way, that device was never asked for keys again until Pulshade was closed, and nothing could be sent to it.
+        sparesFetching = []
+        keptWhileFetching = [:]
         lastMend = [:]
         requestNotes = [:]
         mailboxBackoff = [:]
@@ -1925,6 +1988,11 @@ final class AppModel {
 
     /// The newest state waiting to be written, with the account it belongs to.
     @ObservationIgnored private var unsaved: (data: AppData, identity: Identity)?
+    /// How many times a chat's or a group's keys have moved on to seal something since the app started, and how many of
+    /// those the newest state handed to `save` has in it. Apart, something sealed isn't in any save yet, and must be before it
+    /// leaves (`stateIsOnDiskBeforeSending`): a receipt or a typing signal is sealed with no save of its own.
+    @ObservationIgnored var sealsMade = 0
+    @ObservationIgnored private var sealsSaved = 0
     /// Bumped for every write that starts and whenever waiting writes are dropped, so a failed write can tell
     /// whether anything newer has been queued before it puts its own copy back.
     @ObservationIgnored private var saveGeneration = 0
@@ -1940,6 +2008,7 @@ final class AppModel {
         releaseDroppedMedia(account: identity.fingerprint)
         if let pending = unsaved, pending.identity.storageKey.bytes != identity.storageKey.bytes { flushSave() }
         unsaved = (data, identity)
+        sealsSaved = sealsMade
         if saveTimer == nil {
             saveTimer = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(400))
@@ -2279,8 +2348,9 @@ final class AppModel {
         return contact
     }
 
-    func rename(_ fingerprint: String, to nickname: String) {
-        guard let i = data.contacts.firstIndex(where: { $0.fingerprint == fingerprint }) else { return }
+    /// `persona`: whose record of them it is. Two of your personas can know the same person, each under a name of its own.
+    func rename(_ fingerprint: String, to nickname: String, persona: UUID?) {
+        guard let i = contactIndex(fingerprint, persona) else { return }
         data.contacts[i].nickname = nickname
         refreshDirectTitle(fingerprint)
         save()
@@ -2402,8 +2472,8 @@ final class AppModel {
         return Signature.color(chosen, seed: seed)
     }
 
-    func setVerified(_ fingerprint: String, _ verified: Bool) {
-        guard let i = data.contacts.firstIndex(where: { $0.fingerprint == fingerprint }) else { return }
+    func setVerified(_ fingerprint: String, _ verified: Bool, persona: UUID?) {
+        guard let i = contactIndex(fingerprint, persona) else { return }
         withAnimation(.snappy) { data.contacts[i].verified = verified }
         save()
     }
@@ -2411,7 +2481,7 @@ final class AppModel {
     private func refreshDirectTitle(_ fingerprint: String) {
         for i in data.conversations.indices where data.conversations[i].kind == .direct
             && data.conversations[i].members == [fingerprint] {
-            data.conversations[i].title = displayName(fingerprint)
+            data.conversations[i].title = contact(fingerprint, in: data.conversations[i].persona)?.displayName ?? displayName(fingerprint)
         }
     }
 
@@ -2634,7 +2704,7 @@ final class AppModel {
 
     /// What goes to people whose app takes a message's photo or voice note on its own: the message with a tiny preview
     /// of the photo, or the voice note without its sound, and the bytes that follow. Nil when nothing in it is worth it.
-    private func lightened(_ wire: WireMessage) -> (wire: WireMessage, bytes: Data, kind: Attachment.Kind)? {
+    func lightened(_ wire: WireMessage) -> (wire: WireMessage, bytes: Data, kind: Attachment.Kind)? {
         guard wire.clip == nil, wire.attachment == nil, wire.mediaFollows == nil else { return nil }
         var light = wire
         if let image = wire.image, wire.voice == nil, image.count > Self.mediaInline, image.count <= Self.maxMediaBytes {
@@ -3248,9 +3318,12 @@ final class AppModel {
         startUpload(prepared, message: message.id, in: id)
     }
 
+    /// What to do about a file that didn't go up: the prepared file is gone, so it has to be picked again.
+    private static let removeAndResend = "Tap to remove it, then send the file again."
+
     /// (Re)starts an upload for a message of yours whose file is still where it was.
     private func startUpload(_ prepared: BlobTransfer.Prepared, message messageID: UUID, in id: Conversation.ID) {
-        guard let client = blobClient() else { fileFailed[messageID] = "No connection."; return }
+        guard let client = blobClient() else { fileFailed[messageID] = "No connection. " + Self.removeAndResend; return }
         fileFailed[messageID] = nil
         fileTasks[messageID]?.cancel()
         let report: @Sendable (Double) -> Void = { [weak self] value in
@@ -3265,7 +3338,7 @@ final class AppModel {
             } catch {
                 await MainActor.run {
                     self?.fileProgress[messageID] = nil
-                    self?.fileFailed[messageID] = (error as? BlobError)?.words ?? "Couldn't upload the file. Check your connection and try again."
+                    self?.fileFailed[messageID] = ((error as? BlobError)?.words ?? "Couldn't upload the file.") + " " + Self.removeAndResend
                 }
             }
             await MainActor.run { self?.fileTasks[messageID] = nil }
@@ -3649,7 +3722,13 @@ final class AppModel {
     func storeReceivedMedia(_ plain: Data) -> MediaFileRef? {
         guard !plain.isEmpty else { return nil }
         let pool = mediaPool()
-        guard let ref = try? pool.store(plain, growLater: true) else { return nil }
+        guard let ref = try? pool.store(plain, growLater: true) else {
+            // It may have made a filler before it failed (an iPhone that has locked): kept as this account's all the same,
+            // or nothing would ever use it again. Only added to the list, never taken from it.
+            let made = pool.ownFillers.subtracting(data.mediaFillers ?? [])
+            if !made.isEmpty { data.mediaFillers = Set(data.mediaFillers ?? []).union(made).sorted() }
+            return nil
+        }
         keepFillers(of: pool)
         if pool.wantsGrowth { growMediaSoon(after: ref) }
         pendingMediaNames.insert(ref.name)
@@ -4232,7 +4311,9 @@ final class AppModel {
         guard let message = convo.messages.first(where: { $0.id == messageID && $0.isMine }) else { return }
         giftMessageRemoved(messageID)
         // Whatever of it hasn't left yet (copies waiting to go, a file or photo still uploading) is stopped first.
-        let neverLeft = withdrawOutgoing(messageID) && message.status == .queued && convo.shared == nil
+        let stopped = withdrawOutgoing(messageID)
+        let neverLeft = stopped && message.status == .queued && convo.shared == nil
+        if !stopped, convo.shared == nil { unsentWhileGoing.insert(messageID) }
         eraseFiles(in: [message])
         withAnimation(.easeOut(duration: 0.38)) { data.conversations[i].messages.removeAll { $0.id == messageID } }
         forgetPins(at: i)
@@ -4264,6 +4345,9 @@ final class AppModel {
         clipUploads[messageID]?.cancel()
         clipUploads[messageID] = nil
         clipWaiting[messageID] = nil
+        // A group's: what reached the relay of it is erased once the upload has stopped (`uploadForGroup`).
+        groupUploads[messageID]?.cancel()
+        groupUploads[messageID] = nil
         unsentMessages.remove(messageID)
         let carries: (Payload) -> Bool = { payload in
             if payload.storyID == messageID { return true }
@@ -4279,17 +4363,16 @@ final class AppModel {
                 data.contacts[c].devices[d].pending.removeAll { $0.message == messageID || $0.resendOf == messageID || carries($0.payload) }
             }
         }
-        for c in data.conversations.indices where data.conversations[c].shared?.outbox.contains(where: { $0.message == messageID }) == true {
-            // A group post already handed over can't be called back; one still waiting is just dropped.
-            onItsWay = true
-        }
+        // A group post already handed over can't be called back; one still waiting is just dropped.
+        if dropGroupPosts(about: [messageID]) { onItsWay = true }
         return !onItsWay
     }
 
-    /// Takes copies of messages going again (`Outgoing.resendOf`) out of the outbox, except one being handed over right now.
-    /// They go last (`newFirst`), so one left there would reach them after the unsend and stay for good.
+    /// Takes messages, and copies of them going again (`Outgoing.resendOf`), out of the outbox, except one being handed over
+    /// right now. Copies go last (`newFirst`) and photos on a lane of their own, so one left there would reach them after
+    /// the unsend and stay for good.
     private func dropCopies(of gone: (UUID) -> Bool) {
-        let going = data.outbox.filter { $0.resendOf.map(gone) == true && !sendingIDs.contains($0.id) }
+        let going = data.outbox.filter { ($0.resendOf ?? $0.message).map(gone) == true && !sendingIDs.contains($0.id) }
         guard !going.isEmpty else { return }
         let ids = Set(going.map(\.id))
         data.outbox.removeAll { ids.contains($0.id) }
@@ -4306,7 +4389,8 @@ final class AppModel {
     /// when they were sent. An envelope being handed over right now can't be called back.
     func dropQueued(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
-        for id in ids where fileTasks[id] != nil || clipUploads[id] != nil { withdrawOutgoing(id) }
+        for id in ids where fileTasks[id] != nil || clipUploads[id] != nil || groupUploads[id] != nil { withdrawOutgoing(id) }
+        dropGroupPosts(about: ids)
         unsentMessages.subtract(ids)
         let waiting: (Outgoing) -> Bool = { item in item.message.map(ids.contains) == true && !self.sendingIDs.contains(item.id) }
         if data.outbox.contains(where: waiting) { data.outbox.removeAll(where: waiting) }
@@ -4622,20 +4706,26 @@ final class AppModel {
     static let partingPostsKept = 200
     static let partingPostsKeepFor: TimeInterval = 7 * 86_400
 
-    /// Posts what deleted or left groups still have to say (`AppData.partingPosts`), oldest first. One that can't go yet
-    /// stops the rest until the next pass; past a week they're dropped.
-    func flushPartingPosts() async {
+    /// Posts what deleted or left groups still have to say (`AppData.partingPosts`), oldest first, of what this pass may send
+    /// (`ready`). A mailbox that refuses one (it's full, say) holds up only its own; with the relay out of reach the rest
+    /// wait for the next pass. Past a week they're dropped.
+    func flushPartingPosts(_ ready: Set<UUID>) async {
         guard !partingFlushing else { return }
         partingFlushing = true
         defer { partingFlushing = false }
         let cutoff = Date().addingTimeInterval(-Self.partingPostsKeepFor)
         if data.partingPosts.contains(where: { $0.post.queued < cutoff }) { data.partingPosts.removeAll { $0.post.queued < cutoff } }
-        while let next = data.partingPosts.first {
+        var stuck = Set<Data>()
+        while let next = data.partingPosts.first(where: {
+            ready.contains($0.post.id) && !stuck.contains($0.post.sendID) && (groupBoxFull[$0.post.sendID] ?? .distantPast) <= Date()
+        }) {
             // Each on a lane of its own, used once: a group's last word says nothing about the persona's other groups.
             let lane = Lanes.once("parting")
             guard let client = client(nil, lane: lane) else { break }
             defer { RelayClient.retire(lane: lane) }
             let post = next.post
+            groupPostsGoing.insert(post.id)
+            defer { groupPostsGoing.remove(post.id) }
             do {
                 do {
                     try await client.depositGroup(post.blob, to: post.sendID, days: post.days, wake: post.wake, prove: !next.known)
@@ -4645,6 +4735,13 @@ final class AppModel {
                 }
             } catch is RelayTooLarge {
                 // Never going to fit: dropped.
+            } catch is RelayMailboxFull {
+                groupBoxFull[post.sendID] = Date().addingTimeInterval(Self.fullMailboxPause)
+                stuck.insert(post.sendID)
+                continue
+            } catch let refused as RelayRefused where (400..<500).contains(refused.status) && refused.status != 429 {
+                stuck.insert(post.sendID)
+                continue
             } catch {
                 break
             }
@@ -4659,6 +4756,11 @@ final class AppModel {
             eraseFiles(in: convo.messages)
             deleteStoredMedia(in: convo.messages)
         }
+        // What was written to go out in it later has nowhere to go, and mustn't sit in the vault until its time.
+        if data.scheduled?.contains(where: { $0.conversation == id }) == true {
+            data.scheduled?.removeAll { $0.conversation == id }
+            if data.scheduled?.isEmpty == true { data.scheduled = nil }
+        }
         if openConversation == id { openConversation = nil }
         typing[id] = nil
         Notifier.shared.clear(id)
@@ -4667,13 +4769,14 @@ final class AppModel {
 
     /// They cleared the chat (deleted it, detached, or got their account back on a new phone): it goes here too, except
     /// what you wrote that hasn't reached them yet. That isn't part of what they cleared, and once gone from this phone
-    /// nothing could send it again; it stays until it arrives, like any other message on its way.
+    /// nothing could send it again; it stays until it arrives, like any other message on its way. So does what you set to go
+    /// out later (`ScheduledMessage`), and the chat with it: gone with the chat, it was never sent and nothing said so.
     private func clearForThem(_ id: Conversation.ID) {
         guard let i = index(of: id) else { return }
         let cutoff = Date().addingTimeInterval(-Self.resendWindow)
         let unreached: (Message) -> Bool = { $0.isMine && ($0.status == .queued || ($0.status == .sent && $0.date > cutoff)) }
         let staying = data.conversations[i].messages.filter(unreached)
-        guard !staying.isEmpty else { return removeLocally(id) }
+        guard !staying.isEmpty || !scheduled(in: id).isEmpty else { return removeLocally(id) }
         let going = data.conversations[i].messages.filter { !unreached($0) }
         dropQueued(Set(going.filter(\.isMine).map(\.id)))
         eraseFiles(in: going)
@@ -7226,8 +7329,16 @@ final class AppModel {
         decoyData.theme = data.theme
         decoyData.relay = data.relay
         try await Task.detached { try vault.setSlot(1, identity: decoy, passcode: passcode) }.value
-        try vault.save(decoyData, with: decoy)
-        guard identity?.fingerprint == main.fingerprint else { return }
+        do {
+            // Locked meanwhile (the stretching takes a while): this account can't note the decoy any more.
+            guard identity?.fingerprint == main.fingerprint else { throw CancellationError() }
+            try vault.save(decoyData, with: decoy)
+        } catch {
+            // A passcode that works but that the account doesn't know of would leave Face ID on, and its file would be
+            // taken for filler: it's taken away again, and the person is told it wasn't saved.
+            try? vault.clearSlot(1, identity: decoy)
+            throw error
+        }
         data.decoySeed = decoy.seed
         vault.disableBiometrics()
         // A decoy means no helper: the real account's envelope keys must not stay in the shared Keychain, where
@@ -7368,8 +7479,15 @@ final class AppModel {
         // What the landing account needs to take the real account's relay backup away after the panic passcode.
         landingData.pendingBackupForget = backupProof("pulshade.backup.get.v1", main).key
         try await Task.detached { try vault.setSlot(2, identity: landing, passcode: passcode, panic: true) }.value
-        try vault.save(landingData, with: landing)
-        guard identity?.fingerprint == main.fingerprint else { return }
+        do {
+            guard identity?.fingerprint == main.fingerprint else { throw CancellationError() }
+            try vault.save(landingData, with: landing)
+        } catch {
+            // As with a decoy: never a panic passcode the account doesn't know of (it would wipe the account and then
+            // have nothing it could open).
+            try? vault.clearSlot(2, identity: landing)
+            throw error
+        }
         data.panicSeed = landing.seed
         // The next backup carries the token's hash to the relay.
         data.backupDigest = nil
@@ -7418,6 +7536,7 @@ final class AppModel {
         self.identity = identity
         self.slot = slot
         data = stored
+        recountAttempts()
         failedAttempts = 0
         didUnlock()
         return true
@@ -7858,6 +7977,7 @@ final class AppModel {
             outgoing.recallHash = stamp.hash
         }
         data.outbox.append(outgoing)
+        sealsMade += 1
         #if DEBUG
         sealTap?(outgoing)
         #endif
@@ -8191,11 +8311,19 @@ final class AppModel {
     static let awaitingKeysMax = 200
 
     /// Keeps an envelope from a friend until what it waits for arrives (`AppData.awaitingKeys`).
-    private func holdForKeys(_ envelope: RelayEnvelope) {
+    func holdForKeys(_ envelope: RelayEnvelope) {
         var held = data.awaitingKeys ?? []
         guard !held.contains(where: { $0.blob == envelope.blob }) else { return }
         held.append(HeldMail(receiveKey: envelope.receiveKey, blob: envelope.blob, at: envelope.deposited ?? Date()))
         if held.count > Self.awaitingKeysMax { held.removeFirst(held.count - Self.awaitingKeysMax) }
+        // And only so many bytes, as with mail from a device you haven't allowed: a count alone let anyone who may write to this
+        // account fill the vault with the biggest envelopes there are. The oldest go, from the mailbox holding the most, so
+        // one person can't push out what waits for the others.
+        while held.count > 1, held.reduce(0, { $0 + $1.blob.count }) > Self.maxHeldMailBytes {
+            let sizes = held.reduce(into: [Data: Int]()) { $0[$1.receiveKey, default: 0] += $1.blob.count }
+            guard let most = sizes.max(by: { $0.value < $1.value })?.key, let oldest = held.firstIndex(where: { $0.receiveKey == most }) else { break }
+            held.remove(at: oldest)
+        }
         data.awaitingKeys = held
     }
 
@@ -8276,9 +8404,10 @@ final class AppModel {
     /// When each message was last tried again by hand, so the wait starts over from then. Memory only.
     @ObservationIgnored private var retriedAt: [UUID: Date] = [:]
 
-    /// Message ids something is still trying to send: an envelope in the outbox, or one waiting for a session.
+    /// Message ids something is still trying to send: an envelope in the outbox, one waiting for a session, or a group's
+    /// photo still going up.
     private var stillGoing: Set<UUID> {
-        var ids = Set(data.outbox.compactMap(\.message))
+        var ids = Set(data.outbox.compactMap(\.message)).union(groupUploads.keys)
         for c in data.contacts { for d in c.devices { for p in d.pending { if let m = p.message { ids.insert(m) } } } }
         for convo in data.conversations { for item in convo.shared?.outbox ?? [] { if let m = item.message { ids.insert(m) } } }
         return ids
@@ -8322,6 +8451,9 @@ final class AppModel {
         retriedAt[id] = Date()
         unsentMessages.remove(id)
         if convo.shared != nil {
+            // An upload that got nowhere in all this time makes way: the whole message goes into the mailbox instead.
+            groupUploads[id]?.cancel()
+            groupUploads[id] = nil
             // Still waiting to go in the outbox: it goes from there. Otherwise posted again (members ignore a repeat).
             let wire = wireForResend(message, in: convo)
             if !(convo.shared?.outbox.contains { $0.message == id } ?? false) { postIfGroup(.message(wire), in: conversation, message: id) }
@@ -8389,14 +8521,12 @@ final class AppModel {
         guard Date().timeIntervalSince(collectedAsked) >= Self.collectedWait(sinceNewest: Date().timeIntervalSince(newest)) else { return }
         // Those with nothing left to learn go first: delivered another way, gone, or older than the relay remembers.
         let cutoff = Date().addingTimeInterval(-Self.collectedWatchFor)
-        var mine: [UUID: (rank: Int, direct: Bool)] = [:]
-        for c in data.conversations {
-            for m in c.messages where m.isMine { mine[m.id] = (m.shownStatus.rank, c.kind == .direct || c.kind == .broadcast) }
+        let asked = Set(watch.values.map(\.message))
+        var open: Set<UUID> = []
+        for c in data.conversations where c.kind == .direct || c.kind == .broadcast {
+            for m in c.messages where m.isMine && m.shownStatus.rank < MessageStatus.delivered.rank && asked.contains(m.id) { open.insert(m.id) }
         }
-        let live = watch.filter { entry in
-            guard entry.value.at > cutoff, let m = mine[entry.value.message] else { return false }
-            return m.direct && m.rank < MessageStatus.delivered.rank
-        }
+        let live = watch.filter { $0.value.at > cutoff && open.contains($0.value.message) }
         if live.count != watch.count { data.collectWatch = live.isEmpty ? nil : live }
         guard !live.isEmpty else { dropCollectedLane(); return }
         collectedAsked = Date()
@@ -9307,6 +9437,7 @@ final class AppModel {
         drainHelperInbox()
         retryAwaitingKeys()
         tendGroups()
+        tendGroupUploads()
         tendSettingsTransfers()
         tendJoinLinks()
         tendPublicNamesNow()
@@ -9632,6 +9763,10 @@ final class AppModel {
     /// A device token to take off the relay as soon as Apple hands this launch one, after a wipe, a panic passcode
     /// or a decoy, where there's no account to say whose mailboxes they were.
     private var pushForgetPending = false
+    /// The token being taken off the relay, kept until the relay has said it's gone, and when it may be asked again.
+    @ObservationIgnored private var pushForgetToken: String?
+    @ObservationIgnored private var pushForgetRetryAt: Date?
+    @ObservationIgnored private var pushForgetting = false
 
     /// The mailboxes wake-ups cover: the main identity's, without those of people you've blocked or whose chat you've
     /// muted. Anyone who knows a mailbox can write to it, so a banner for it would otherwise be theirs to ring.
@@ -9732,19 +9867,39 @@ final class AppModel {
             pushTold = nil
         }
         if pushForgetPending {
-            if let token = Push.token {
-                pushForgetPending = false
-                Task { try? await client(nil, lane: "push")?.forgetPush(token: token) }
-                UIApplication.shared.unregisterForRemoteNotifications()
-                Push.token = nil
-                pushAsked = false
+            if let token = pushForgetToken ?? Push.token {
+                if pushForgetToken == nil {
+                    pushForgetToken = token
+                    UIApplication.shared.unregisterForRemoteNotifications()
+                    Push.token = nil
+                    pushAsked = false
+                }
+                guard !pushForgetting, pushForgetRetryAt.map({ Date() >= $0 }) ?? true else { return }
+                pushForgetting = true
+                Task {
+                    defer { pushForgetting = false }
+                    // Asked again until the relay has answered: given up after one try with no connection, the account
+                    // open now registered the same token, and the real one's mail went on ringing here.
+                    guard let client = client(nil, lane: "push"), (try? await client.forgetPush(token: token)) != nil else {
+                        pushForgetRetryAt = Date().addingTimeInterval(Self.pushRetryWait(refused: false))
+                        return
+                    }
+                    pushForgetPending = false
+                    pushForgetToken = nil
+                    pushForgetRetryAt = nil
+                    // The relay has none of this account's mailboxes now, whatever it took earlier.
+                    if phase == .unlocked, data.pushConfirmed != nil { data.pushConfirmed = nil; save() }
+                }
             } else if !pushAsked {
                 pushAsked = true
                 UIApplication.shared.registerForRemoteNotifications()
             }
             return
         }
-        guard phase == .unlocked, !pushBusy, pushWanted || pushTold != nil || turningOff else {
+        // The last: turned off while a round was under way, and the round then failed part-way. What it had registered went on
+        // waking this phone. (Only with the token at hand: without it, a group's mailbox would be let go of for every member.)
+        guard phase == .unlocked, !pushBusy,
+              pushWanted || pushTold != nil || turningOff || (data.pushConfirmed != nil && Push.token != nil) else {
             if !pushWanted { pushStatus = data.security.notifications ? "Off" : "Turn notifications on first" }
             return
         }
@@ -9882,6 +10037,7 @@ final class AppModel {
         #if os(iOS)
         pushTold = nil
         pushForgetPending = true
+        pushForgetRetryAt = nil
         refreshPush()
         #endif
     }
@@ -9947,15 +10103,34 @@ final class AppModel {
     /// be under way, and its outcome isn't known until it ends). If the last write failed, this writes again now with
     /// everything as it stands, and if it still isn't on the disk it says no: the envelopes stay queued and go on a later
     /// pass, once a write has landed. The write itself happens off the main thread; this only waits for it.
-    func stateIsOnDiskBeforeSending() async -> Bool {
+    ///
+    /// Says which may go: what was waiting when that write's state was taken. Anything sealed after that moved the keys on
+    /// past what is on the disk, so it isn't among them and goes on a pass of its own (`sealedSince`). Nil: nothing may.
+    func stateIsOnDiskBeforeSending() async -> Set<UUID>? {
+        let ready = waitingToLeave
         // Leaving: nothing of the account is on the disk any more, so nothing can be rolled back and sealed again.
-        if diskWiped { return true }
-        let waiting = !data.outbox.isEmpty || !data.partingPosts.isEmpty
-            || data.conversations.contains { !($0.shared?.outbox.isEmpty ?? true) }
-        guard waiting else { return true }
-        if saveHealth.lastWriteFailed { save() }
+        if diskWiped || ready.isEmpty { return ready }
+        // What is on the disk, or on its way there, may be from before the last of these was sealed.
+        if sealsMade != sealsSaved || saveHealth.lastWriteFailed { save() }
         await settleSavesAsync()
-        return !saveHealth.lastWriteFailed
+        return saveHealth.lastWriteFailed ? nil : ready
+    }
+
+    /// Everything sealed that is waiting to leave: envelopes, group posts and the last posts of groups that are gone.
+    private var waitingToLeave: Set<UUID> {
+        var ids = Set(data.outbox.map(\.id))
+        ids.formUnion(data.partingPosts.map(\.post.id))
+        for convo in data.conversations { if let posts = convo.shared?.outbox, !posts.isEmpty { ids.formUnion(posts.map(\.id)) } }
+        return ids
+    }
+
+    /// Whether something was sealed since a pass was told what it may send (`ready`), and nothing is sending it. Each pass
+    /// starts with everything waiting by then, so a pass started for this never finds the same thing again: something held
+    /// back, or a server out of reach, can't start one after another.
+    func sealedSince(_ ready: Set<UUID>) -> Bool {
+        data.outbox.contains { !ready.contains($0.id) && !sendingIDs.contains($0.id) }
+            || data.partingPosts.contains { !ready.contains($0.post.id) && !groupPostsGoing.contains($0.post.id) }
+            || data.conversations.contains { $0.shared?.outbox.contains { !ready.contains($0.id) && !groupPostsGoing.contains($0.id) } == true }
     }
 
     /// The outbox with copies of old messages going again put last, so what was just written never waits behind them. Only
@@ -9973,9 +10148,9 @@ final class AppModel {
     /// One that fails holds up only its own mailbox, and a relay that's down only its own envelopes. A large one
     /// that fails (a slow upload, not a relay that's gone) doesn't stop the small ones behind it.
     private func flush() async {
-        guard await stateIsOnDiskBeforeSending() else { return }
-        await flushGroups()
-        await flushPartingPosts()
+        guard let ready = await stateIsOnDiskBeforeSending() else { return }
+        await flushGroups(ready)
+        await flushPartingPosts(ready)
         let owner = identity?.fingerprint
         var down: Set<String> = []
         // Mailboxes that are full this time: what's written to them waits, nothing else does. And those a big upload
@@ -9997,7 +10172,7 @@ final class AppModel {
             let now = Date()
             var best: (item: Outgoing, lane: String)?
             var seenSmall: Set<Data> = [], seenBig: Set<Data> = []
-            for item in Self.newFirst(data.outbox) where !tried.contains(item.id) && !sendingIDs.contains(item.id) {
+            for item in Self.newFirst(data.outbox) where ready.contains(item.id) && !tried.contains(item.id) && !sendingIDs.contains(item.id) {
                 let relay = item.relay ?? data.relay
                 // A mailbox that just said it was full is left alone until its short backoff ends. A relay
                 // that's unreachable is not backed off: retry as soon as it's back.
@@ -10068,9 +10243,13 @@ final class AppModel {
                 sendingIDs.remove(item.id)
                 if sendingBig.remove(item.id) != nil { sendingBigMail.remove(item.sendID) } else { sendingSmallMail.remove(item.sendID) }
                 guard identity?.fingerprint == owner else { aborted = true; group.cancelAll(); continue }
+                // Something sealed meanwhile may have been waiting for this very mailbox or for room, and isn't this pass's to
+                // send: it gets its pass now, not at the next beat.
+                if sealedSince(ready) { kick() }
+                if let of = item.resendOf ?? item.message { unsendAgain(of, after: item) }
                 if let error {
-                    // A copy of a message that was unsent or cleared while this was on its way isn't tried again.
-                    if let of = item.resendOf, !data.conversations.contains(where: { $0.messages.contains { $0.id == of } }) {
+                    // A message that was unsent or cleared while this was on its way isn't tried again.
+                    if let of = item.resendOf ?? item.message, !data.conversations.contains(where: { $0.messages.contains { $0.id == of } }) {
                         dropCopies { $0 == of }
                     }
                     if error is RelayTooLarge {
@@ -10150,6 +10329,21 @@ final class AppModel {
         if sendHolds.keys.contains(where: { !waiting.contains($0) }) { sendHolds = sendHolds.filter { waiting.contains($0.key) } }
         refusals = refusals.filter { waiting.contains($0.key) }
         save()
+        // What was sealed while this went on and wasn't its to send. The tests send and then look, so there it is waited for.
+        guard sealedSince(ready) else { return }
+        if trafficShaping { kick() } else { await flush() }
+    }
+
+    /// A message unsent for everyone while this big copy of it (a photo) was being handed over: its unsend, being small, may
+    /// have got there first, and the copy would stay with them for good. So it is unsent once more, now that the copy is
+    /// there (or may be: a send that failed can still have arrived).
+    private func unsendAgain(_ message: UUID, after item: Outgoing) {
+        guard unsentWhileGoing.contains(message) else { return }
+        if item.isBulk, let to = data.contacts.first(where: { $0.devices.contains { $0.sendID == item.sendID } }) {
+            enqueue(.unsend(ids: [message]), to: to)
+        }
+        // Copies for other people, or another of theirs, may still be going.
+        if !data.outbox.contains(where: { ($0.resendOf ?? $0.message) == message && sendingIDs.contains($0.id) }) { unsentWhileGoing.remove(message) }
     }
 
     /// Outbox items being sent right now by any flush, so two never send the same one, or write to one mailbox
@@ -10367,7 +10561,14 @@ final class AppModel {
             // Only someone actually kept (there was room): one turned away uses none of the hour's places.
             if let channelID = invite.channel, let c = index(of: channelID), data.conversations[c].shared != nil,
                contact(fp, in: invite.persona) != nil {
-                admitFromCode([fp], at: c)
+                if data.conversations[c].shared?.chatInEpoch == true, !hasReadThrough(at: c) {
+                    // Letting them in would start a new epoch on settings that may be days behind: they wait with those past
+                    // the hourly limit until the channel has been read (`tendGroups`).
+                    let waiting = data.conversations[c].shared?.joinWaiting ?? []
+                    if !waiting.contains(fp), waiting.count < GroupRoster.Body.maxEntries { data.conversations[c].shared?.joinWaiting = waiting + [fp] }
+                } else {
+                    admitFromCode([fp], at: c)
+                }
                 save()
             }
             return .handled
@@ -10950,7 +11151,9 @@ final class AppModel {
             // An older profile arriving after a newer one (sent again, or delivered out of order) is ignored: it could
             // bring back a note taken away or an old wallet.
             if let stamp, let held = sender.profileStamp, stamp <= held { break }
-            if let stamp { sender.profileStamp = stamp }
+            // Kept no more than a day ahead of this phone's clock: one sent while their clock was set wrong, far ahead, would
+            // otherwise have every later profile of theirs ignored until that day came.
+            if let stamp { sender.profileStamp = min(stamp, Self.latestTimerStamp()) }
             sender.name = ProfileText.name(name)
             sender.bio = ProfileText.bio(bio)
             // Never trust what arrives: keep only entries that pass the same checks as ours.
@@ -11376,7 +11579,7 @@ final class AppModel {
             if crossed, let me = me(persona), myHandshakeWins(me: me.fingerprint, persona: persona, them: fp, theirDevice: device) {
                 data.contacts[i].pq = pq
                 data.contacts[i].name = ProfileText.name(card.name)
-                data.contacts[i].avatar = card.avatar
+                data.contacts[i].avatar = card.avatar.flatMap { $0.count <= Self.maxAvatarBytes ? $0 : nil }
                 data.contacts[i].color = card.color
                 data.invites.removeAll { $0.receiveKey == invite.receiveKey }
                 save()
@@ -12105,7 +12308,12 @@ extension AppModel {
             burnNotice = "This device is wiped. Your account is still on the server."
             return .deviceOnly
         }
-        guard let identity else { throw LeaveError.offline }
+        // An earlier Burn on this phone may still be finishing on the server (an account made since is being burned now). Its
+        // tries stop here, since each writes its own order down as it goes, and what it has left joins this one's below.
+        // Not waited for: a Burn never waits on the network, and what an old try still finds out it no longer writes.
+        burnTask?.cancel()
+        burnRound += 1
+        guard let identity else { resumeBurnCleanup(); throw LeaveError.offline }
         // No upload may land after the delete.
         data.security.keepBackup = false
         backupTask?.cancel()
@@ -12122,15 +12330,17 @@ extension AppModel {
         // Groups' and channels' public names are let go of while their keys are still in memory: once they're gone, nobody
         // could. A release has to be signed at the moment it's sent, so it can't wait in the burn order.
         for name in data.publicNames { dropPublicName(of: name.conversation) }
-        let order = makeBurnOrder(identity: identity, outboxBefore: outboxBefore)
+        var order = makeBurnOrder(identity: identity, outboxBefore: outboxBefore)
+        if let earlier = burnStore.load(), !earlier.isTooOld { order.take(unfinishedOf: earlier) }
         // Marked first, so a wipe cut short (the app killed, the battery gone) is finished at the next launch.
         // The device is marked as due a wipe and the order is kept before anything is sent: if the app is killed from
         // here on, the next launch wipes the phone before anything can open it, and the relay side still finishes.
         // If either can't be written, nothing goes further: a Burn that would silently skip the server is refused.
-        guard Self.markWipeDue(burnStore) else { burning = false; throw LeaveError.burnNotSaved }
+        guard Self.markWipeDue(burnStore) else { burning = false; resumeBurnCleanup(); throw LeaveError.burnNotSaved }
         guard burnStore.save(order) else {
             try? FileManager.default.removeItem(at: Self.wipeDueFile(burnStore))
             burning = false
+            resumeBurnCleanup()
             throw LeaveError.burnNotSaved
         }
         // The phone's files go before anything is sent: everything the relay side needs is in the sealed order or in
@@ -12248,6 +12458,7 @@ extension AppModel {
             return true
         }
         guard let base = URL(string: order.relay) else { burnStore.delete(); burnPending = false; return true }
+        let round = burnRound
         if var parts = order.parts {
             // Each part on a connection of its own, in a random order, a random few seconds apart.
             var first = true
@@ -12265,6 +12476,7 @@ extension AppModel {
                     sent = false
                 }
                 RelayClient.retire(lane: lane)
+                guard round == burnRound else { return false }
                 guard sent else { continue }
                 parts[k].done = true
                 order.parts = parts
@@ -12272,7 +12484,7 @@ extension AppModel {
             }
         } else {
             let client = RelayClient(base: base, lane: Lanes.once("burn"))
-            if !order.serverDone, let body = try? order.requestBody(), (try? await client.burn(body)) != nil {
+            if !order.serverDone, let body = try? order.requestBody(), (try? await client.burn(body)) != nil, round == burnRound {
                 order.serverDone = true
                 burnStore.save(order)
             }
@@ -12280,32 +12492,20 @@ extension AppModel {
         }
         // The farewells, a few at a time, each on a connection of its own (sharing one would tie those contacts together);
         // each that is taken is crossed off.
-        var left = order.farewells
-        while !left.isEmpty, !Task.isCancelled {
-            let batch = Array(left.prefix(6))
-            let sent = await withTaskGroup(of: (BurnOrder.Farewell, Bool).self) { group in
-                for farewell in batch {
-                    group.addTask {
-                        guard let url = URL(string: farewell.relay) else { return (farewell, true) }
-                        let lane = Lanes.once("farewell")
-                        defer { RelayClient.retire(lane: lane) }
-                        do { try await RelayClient(base: url, lane: lane).deposit(farewell.blob, to: farewell.sendID); return (farewell, true) }
-                        catch is RelayTooLarge { return (farewell, true) }
-                        catch { return (farewell, false) }
-                    }
-                }
-                var done: [BurnOrder.Farewell] = []
-                for await (farewell, ok) in group where ok { done.append(farewell) }
-                return done
-            }
-            left.removeAll { sent.contains($0) }
-            if sent.count < batch.count { break }
+        let left = await BurnOrder.drop(order.farewells) { farewell in
+            guard let url = URL(string: farewell.relay) else { return true }
+            let lane = Lanes.once("farewell")
+            defer { RelayClient.retire(lane: lane) }
+            do { try await RelayClient(base: url, lane: lane).deposit(farewell.blob, to: farewell.sendID); return true }
+            catch is RelayTooLarge { return true }
+            catch { return false }
         }
+        guard round == burnRound else { return false }
         if left != order.farewells { order.farewells = left; burnStore.save(order) }
         guard order.isFinished else { return false }
         burnStore.delete()
         burnPending = false
-        burnNotice = "Burn complete. Everything is erased from the server and from this device."
+        burnNotice = "Burn complete. This iPhone is wiped, and the server has done its part."
         return true
     }
 
@@ -12434,7 +12634,7 @@ extension AppModel {
         return zip(a, b).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
-    static func withoutChats(_ data: AppData, keepingDevices: Bool) -> AppData {
+    nonisolated static func withoutChats(_ data: AppData, keepingDevices: Bool) -> AppData {
         var kept = data
         kept.conversations = data.conversations.filter { $0.kind != .direct }.map {
             var c = $0
@@ -12563,7 +12763,7 @@ extension AppModel {
     }
 
     /// What goes in a backup: everything but chats, and not the two fields that track the backup itself.
-    static func backupContents(of data: AppData) -> AppData {
+    nonisolated static func backupContents(of data: AppData) -> AppData {
         var kept = withoutChats(data, keepingDevices: false)
         kept.backupSavedAt = nil
         kept.backupDigest = nil
@@ -12628,7 +12828,7 @@ extension AppModel {
 
     /// Pads to a power of two (at least 64 KB) behind a marker and the real length, so the relay learns a rough size
     /// class and not how many contacts there are. The old, unpadded form starts with `{`, never with the marker.
-    static func padded(_ plain: Data) -> Data {
+    nonisolated static func padded(_ plain: Data) -> Data {
         var size = 64 * 1024
         while size < plain.count + 5 { size *= 2 }
         var out = Data([0x01])
@@ -12651,7 +12851,7 @@ extension AppModel {
     }
 
     /// What a backup holds, with its stamp: inside the seal, so the relay can't change its count or date.
-    static func stamped(_ contents: AppData, _ stamp: BackupStamp) -> AppData {
+    nonisolated static func stamped(_ contents: AppData, _ stamp: BackupStamp) -> AppData {
         var out = contents
         out.backupStamp = stamp
         return out
@@ -12679,7 +12879,7 @@ extension AppModel {
     /// one. A recovery from a backup made before a move still works: the recovered account opens fresh sessions, and the
     /// hello that opens each names the mailbox it reads (`DeviceCard.sendID`), which the friend's device then writes to.
     /// What was waiting in a mailbox moved to since is not read.
-    static func backupChangeDigest(of data: AppData) -> Data? {
+    nonisolated static func backupChangeDigest(of data: AppData) -> Data? {
         var kept = backupContents(of: data)
         for c in kept.contacts.indices {
             kept.contacts[c].spare = nil
@@ -12705,17 +12905,28 @@ extension AppModel {
     @discardableResult
     func saveBackup() async -> Bool {
         guard data.security.keepBackup, isPrimary, phase == .unlocked, let identity, let client = client(nil, lane: "backup") else { return false }
-        // Keys in a fixed order, so the same account always encodes to the same bytes and an unchanged one is
-        // never uploaded again.
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .secondsSince1970
-        encoder.outputFormatting = .sortedKeys
         let stamp = BackupStamp.next(after: data.backupStamp)
-        guard let plain = try? encoder.encode(Self.stamped(Self.backupContents(of: data), stamp)) else { return false }
-        guard let digest = Self.backupChangeDigest(of: data) else { return false }
         let week = data.backupSavedAt.map { Date().timeIntervalSince($0) > 7 * 24 * 3600 } ?? true
-        if digest == data.backupDigest, !week { return true }
-        guard let sealed = try? AES.GCM.seal(Self.padded(plain), using: identity.backupKey).combined else { return false }
+        // Put together off the main thread, from the account as it is now: with everyone's pictures in it that takes long
+        // enough to be felt.
+        let snapshot = data, last = week ? nil : data.backupDigest, backupKey = identity.backupKey
+        let made = await Task.detached(priority: .utility) { () -> (digest: Data, sealed: Data?)? in
+            guard let digest = AppModel.backupChangeDigest(of: snapshot) else { return nil }
+            if digest == last { return (digest, nil) }
+            // Keys in a fixed order, so the same account always encodes to the same bytes and an unchanged one is
+            // never uploaded again.
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .secondsSince1970
+            encoder.outputFormatting = .sortedKeys
+            guard let plain = try? encoder.encode(AppModel.stamped(AppModel.backupContents(of: snapshot), stamp)),
+                  let sealed = try? AES.GCM.seal(AppModel.padded(plain), using: backupKey).combined else { return nil }
+            return (digest, sealed)
+        }.value
+        // Locked, wiped, burning, or backups turned off meanwhile: nothing goes up any more.
+        guard let made, phase == .unlocked, !diskWiped, isPrimary, data.security.keepBackup,
+              self.identity?.fingerprint == identity.fingerprint else { return false }
+        guard let sealed = made.sealed else { return true }
+        let digest = made.digest
         let (key, sig, ts) = backupProof("pulshade.backup.put.v1", identity, body: sealed)
         do { try await client.putBackup(sealed, key: key, sig: sig, ts: ts, forgetHash: forgetHash(for: identity)) } catch {
             // Try again in a while.
@@ -12919,6 +13130,8 @@ extension AppModel {
     /// Rings someone. Their devices all ring; the first to pick up gets the call.
     func startCall(with fingerprint: String, persona: UUID?) {
         guard call == nil, let contact = contact(fingerprint, in: persona), !contact.hidden else { return }
+        guard !microphoneRefused else { callProblem = Self.microphoneOff; return }
+        VoicePlayer.shared.stop()
         let invite = CallInvite(id: UUID(), room: .random(32), key: .random(32))
         call = ActiveCall(invite: invite, peer: fingerprint, persona: persona, outgoing: true, phase: .ringing,
                           speaker: true)
@@ -12936,9 +13149,12 @@ extension AppModel {
     func answerCall() {
         guard var current = call, !current.outgoing, current.phase == .ringing,
               let contact = contact(current.peer, in: current.persona) else { return }
+        // Without the microphone they would hear nothing: the call is turned down, and why is said.
+        guard !microphoneRefused else { declineCall(); callProblem = Self.microphoneOff; return }
+        VoicePlayer.shared.stop()
         current.phase = .connecting
         call = current
-        callTimeout?.cancel()
+        connectWithin(seconds: 60)
         #if os(iOS)
         CallRinger.shared.answeredInApp()
         #endif
@@ -13020,8 +13236,9 @@ extension AppModel {
         if data.security.notifications && !onCallScreen {
             Notifier.shared.post((name, "Incoming call"), conversation: UUID(), sound: data.security.notificationSound, hidden: data.security.notificationContent == .hidden)
         }
-        // The caller's own timer decides first; this only covers a caller who never says they've gone.
-        ringFor(seconds: 120, else: "Missed call")
+        // The caller's own timer decides first; this only covers a caller who never says they've gone. Not for a call
+        // already answered on the system's screen, which has the timer of one being connected.
+        if call?.phase == .ringing { ringFor(seconds: 120, else: "Missed call") }
     }
 
     fileprivate func callAnswered(_ id: UUID, accepted: Bool, by sender: Contact) {
@@ -13035,7 +13252,12 @@ extension AppModel {
         callMedia?.setRinging(false)
         current.phase = .connecting
         call = current
+        connectWithin(seconds: 60)
     }
+
+    /// Whether Pulshade has been refused the microphone (not merely never asked).
+    private var microphoneRefused: Bool { callAudio && AVAudioApplication.shared.recordPermission == .denied }
+    private static let microphoneOff = "PULSHADE isn't allowed to use the microphone, so they wouldn't hear you. Allow it in Settings, then call again."
 
     /// Opens the room on the relay. The call goes live when the other side is first heard.
     private func connectCall() {
@@ -13062,7 +13284,12 @@ extension AppModel {
         let wait = trafficShaping ? Double.random(in: 0.5...2.5) : 0
         Task {
             // Ask for the microphone first: without it the call would carry silence.
-            if self.callAudio { _ = await AVAudioApplication.requestRecordPermission() }
+            if self.callAudio, !(await AVAudioApplication.requestRecordPermission()) {
+                guard self.callMedia === media, self.call?.invite.id == current.invite.id else { return }
+                self.endCall(note: "Call failed", tell: true)
+                self.callProblem = Self.microphoneOff
+                return
+            }
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             guard self.callMedia === media else { return }
             media?.start()
@@ -13076,6 +13303,18 @@ extension AppModel {
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled, let self, let current = self.call, current.invite.id == id, current.phase == .ringing else { return }
             self.endCall(note: note, tell: current.outgoing)
+        }
+    }
+
+    /// Answered: how long the two sides have to hear each other. Without a limit, a phone that died between answering and
+    /// joining left this one on "Connecting…" for good, with the microphone on and the auto-lock held off.
+    private func connectWithin(seconds: Int) {
+        callTimeout?.cancel()
+        let id = call?.invite.id
+        callTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self, let current = self.call, current.invite.id == id, current.phase == .connecting else { return }
+            self.endCall(note: "Call failed", tell: true)
         }
     }
 

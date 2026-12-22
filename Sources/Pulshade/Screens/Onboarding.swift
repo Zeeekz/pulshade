@@ -480,7 +480,9 @@ struct RestoreFlow: View {
 
     private var entry: some View {
         OnboardingPage(title: "Restore your account",
-                       subtitle: "Enter your recovery code, then choose a new PIN or passcode for this device.", back: back) {
+                       subtitle: "Enter your recovery code, then choose a new PIN or passcode for this device.",
+                       // Going back stops the search, or it could still log in to the account that was backed away from.
+                       back: { cancelLookUp(); back() }) {
             VStack(spacing: 12) {
                 ZStack(alignment: .topTrailing) {
                     TextField("", text: $code, prompt: Text("Recovery code").foregroundStyle(Ink.faint), axis: .vertical)
@@ -562,9 +564,10 @@ struct RestoreFlow: View {
                     }
                     .buttonStyle(.plain)
                 }
+                if let problem { ProblemText(problem).multilineTextAlignment(.center) }
             }
         } actions: {
-            Button { finish(keeping: choices.first { $0.handle == chosen }) } label: {
+            Button { problem = nil; finish(keeping: choices.first { $0.handle == chosen }) } label: {
                 WorkingLabel(title: "Continue", working: working)
             }
             .buttonStyle(PrimaryButtonStyle())
@@ -607,9 +610,8 @@ struct RestoreFlow: View {
                 lookup = nil
                 working = false
                 withAnimation(.snappy) {
-                    problem = "The backup that came back is older than the one this iPhone last saved, so it wasn't used. Try again in a few minutes."
-                        + (date.map { " (it's from \($0.formatted(date: .abbreviated, time: .shortened)))" } ?? "")
-                        + ", so it wasn't restored. Try again later."
+                    problem = "The backup that came back" + (date.map { " (from \($0.formatted(date: .abbreviated, time: .shortened)))" } ?? "")
+                        + " is older than the one this iPhone last saved, so it wasn't used. Try again in a few minutes."
                 }
                 return
             case .unreachable:
@@ -658,7 +660,7 @@ struct RestoreFlow: View {
                 try await model.restore(seed: seed, passcode: passcode, from: backup)
             } catch {
                 working = false
-                withAnimation(.default) { shake += 1 }
+                withAnimation(.snappy) { problem = "Couldn't set up the account on this device. Check there's free space and try again." }
                 return
             }
             if let profile { await model.adoptRestoredProfile(profile, releasing: others) }
@@ -705,6 +707,10 @@ struct UnlockView: View {
     @State private var shake = 0
     @State private var working = false
     @State private var leaving = false
+    @Environment(\.scenePhase) private var scenePhase
+    /// Pulshade has been off the screen since Face ID was last asked for by itself. Only then is it asked for again:
+    /// Face ID's own sheet makes the app inactive and active again, and one that was cancelled must not come straight back.
+    @State private var wasAway = false
     /// The cover hides the keypad until it's swiped away. `drag` is how far a finger has pulled it: left to open, right to close.
     @State private var opened = false
     @State private var drag: CGFloat = 0
@@ -743,7 +749,14 @@ struct UnlockView: View {
                 })
         }
         .task { model.warmUp() }
-        .onAppear { if model.biometricsOn { unlockWithTouchID() } }
+        // Locked on its way off the screen, this appears where Face ID can't be shown: it's asked for on coming back.
+        .onAppear { if scenePhase == .background { wasAway = true } else if model.biometricsOn { unlockWithTouchID() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { wasAway = true }
+            guard phase == .active, wasAway else { return }
+            wasAway = false
+            if model.biometricsOn, !leaving { unlockWithTouchID() }
+        }
         .sheet(isPresented: $leaving) { LockedLeaveSheet() }
     }
 

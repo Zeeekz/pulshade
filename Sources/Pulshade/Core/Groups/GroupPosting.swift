@@ -68,6 +68,7 @@ extension AppModel {
               let (blob, signed) = try? GroupSeal.sealSigned(plain, group: data.conversations[i].wireID, epoch: epoch, keys: keys,
                                                              device: tag, chain: &chain) else { return }
         shared.chains[n] = chain
+        sealsMade += 1
         // Where the chain was now, every hour or so, so the start kept can move on past what is three days old.
         var marks = shared.chainMarks?[n] ?? []
         if marks.last.map({ Date().timeIntervalSince($0.at) >= ChainMark.every || $0.at > Date() }) ?? true {
@@ -108,8 +109,26 @@ extension AppModel {
         kick()
     }
 
-    /// Posts what's waiting in every shared group's outbox, oldest first, one group at a time each.
-    func flushGroups() async {
+    /// Takes posts about messages that are gone out of the groups' outboxes, the same bytes going again included, except one
+    /// being handed over right now. Each leaves a gap in this device's chain, which readers step over like any post that
+    /// never came. Whether anything about them is, or may already be, on its way.
+    @discardableResult
+    func dropGroupPosts(about gone: Set<UUID>) -> Bool {
+        var found = false
+        for i in data.conversations.indices {
+            guard let shared = data.conversations[i].shared, !shared.outbox.isEmpty else { continue }
+            let again = Set((shared.kept ?? []).filter { $0.about.map(gone.contains) == true }.map(\.id))
+            let about: (GroupOutgoing) -> Bool = { ($0.message ?? $0.about).map(gone.contains) == true || $0.keeps.map(again.contains) == true }
+            guard shared.outbox.contains(where: about) else { continue }
+            found = true
+            data.conversations[i].shared?.outbox.removeAll { about($0) && !groupPostsGoing.contains($0.id) }
+        }
+        return found
+    }
+
+    /// Posts what's waiting in every shared group's outbox, oldest first, one group at a time each: only what this pass may
+    /// send (`ready`, see `stateIsOnDiskBeforeSending`).
+    func flushGroups(_ ready: Set<UUID>) async {
         for convo in data.conversations where !(convo.shared?.outbox.isEmpty ?? true) && !groupFlushing.contains(convo.id) {
             // Over Tor each group is posted to on a lane of its own, apart from the persona's one-to-one sending and from
             // its other groups, on a circuit that lasts one burst of posting (`SendLanes`).
@@ -128,6 +147,8 @@ extension AppModel {
             // mailboxes (a channel's staff mailbox and its own) still go, each mailbox's in order.
             var stuck = Set<Data>()
             while let next = index(of: id).flatMap({ nextGroupPost(at: $0, skipping: stuck) }) {
+                // Sealed since this pass began, as is everything after it: they get a pass of their own, straight away.
+                guard ready.contains(next.id) else { kick(); break }
                 // Typing that waited too long means nothing now.
                 if next.ephemeral, Date().timeIntervalSince(next.queued) > 10 {
                     if let i = index(of: id) { data.conversations[i].shared?.outbox.removeAll { $0.id == next.id } }
@@ -137,6 +158,8 @@ extension AppModel {
                 // work over Tor, so nobody can start endless mailboxes for free.
                 let first = !(convo.shared?.postedTo.contains(next.sendID.hex) ?? false)
                     && !(index(of: id).flatMap { data.conversations[$0].shared?.postedTo.contains(next.sendID.hex) } ?? false)
+                groupPostsGoing.insert(next.id)
+                defer { groupPostsGoing.remove(next.id) }
                 do {
                     do {
                         try await client.depositGroup(next.blob, to: next.sendID, days: next.days, wake: next.wake, prove: first)
@@ -146,7 +169,15 @@ extension AppModel {
                     }
                     if let i = index(of: id) { data.conversations[i].shared?.postedTo.insert(next.sendID.hex) }
                 } catch is RelayTooLarge {
-                    // Never going to fit: drop it rather than hold up everything behind it.
+                    // Never going to fit: drop it rather than hold up everything behind it. It isn't marked sent: the message it
+                    // carries shows as not sent.
+                    if let i = index(of: id) {
+                        data.conversations[i].shared?.outbox.removeAll { $0.id == next.id }
+                        // Nor queued again from the copy kept of it.
+                        if let k = next.keeps { data.conversations[i].shared?.kept?.removeAll { $0.id == k } }
+                    }
+                    save()
+                    continue
                 } catch is RelayMailboxFull {
                     // That mailbox is full for now; it is tried again later (not at every beat: a roster is megabytes).
                     groupBoxFull[next.sendID] = Date().addingTimeInterval(Self.fullMailboxPause)
@@ -164,19 +195,42 @@ extension AppModel {
         }
     }
 
-    /// A chat video in a shared group: the clip goes up once, sealed, and everyone gets one pointer to it.
-    func sendGroupClip(_ clip: Data, id: UUID, in convoID: UUID) {
-        guard let relay = blobClient(),
-              let prepared = try? BlobTransfer.prepare(data: clip, kind: .video, lifetime: 7 * 86_400) else { return }
-        Task { [weak self] in
+    /// Uploads what goes with a message in a shared group (`groupUploads`) and hands it over once it's up, or couldn't be: where
+    /// the group and the message are, what was uploaded, and whether it worked. A message unsent, deleted or run out
+    /// meanwhile, or a group left, gets nothing posted after it, and what reached the relay is erased.
+    private func uploadForGroup(_ bytes: Data, kind: Attachment.Kind, message id: UUID, in convoID: UUID,
+                                done: @escaping @MainActor (_ i: Int, _ m: Int, _ a: Attachment, _ uploaded: Bool) -> Void) -> Bool {
+        guard let relay = blobClient(), let prepared = try? BlobTransfer.prepare(data: bytes, kind: kind, lifetime: 7 * 86_400) else { return false }
+        let owner = identity?.fingerprint
+        groupUploads[id] = Task { [weak self] in
             defer { RelayClient.retire(lane: relay.lane) }
-            do { try await BlobTransfer.upload(prepared, to: relay) { _ in } } catch { return }
-            guard let self, let i = self.index(of: convoID) else { return }
-            if let m = self.data.conversations[i].messages.lastIndex(where: { $0.id == id && $0.isMine }) {
-                self.data.conversations[i].messages[m].attachment = prepared.attachment
+            var uploaded = true
+            do { try await BlobTransfer.upload(prepared, to: relay) { _ in } } catch { uploaded = false }
+            // Locked meanwhile, or another account open: nothing of this one is here to put it in.
+            guard let self, self.phase == .unlocked, self.identity?.fingerprint == owner else { return }
+            let a = prepared.attachment
+            let stopped = Task.isCancelled
+            if !stopped { self.groupUploads[id] = nil }
+            guard !stopped, let i = self.index(of: convoID), self.data.conversations[i].shared?.gone == false,
+                  let m = self.data.conversations[i].messages.lastIndex(where: { $0.id == id && $0.isMine }) else {
+                self.data.blobWipes.append(BlobWipe(id: a.id, secret: a.secret, expires: a.expires))
+                self.save()
+                self.runBlobWipes()
+                return
             }
-            self.post(.clipBlob(id: id, clip: prepared.attachment.withoutEraseSecret), at: i)
+            done(i, m, a, uploaded)
             self.save()
+        }
+        return true
+    }
+
+    /// A chat video in a shared group: the clip goes up once, sealed, and everyone gets one pointer to it. If it can't be
+    /// uploaded now it is tried again later (`tendGroupUploads`).
+    func sendGroupClip(_ clip: Data, id: UUID, in convoID: UUID) {
+        _ = uploadForGroup(clip, kind: .video, message: id, in: convoID) { [weak self] i, m, a, uploaded in
+            guard let self, uploaded else { return }
+            self.data.conversations[i].messages[m].attachment = a
+            self.post(.clipBlob(id: id, clip: a.withoutEraseSecret), at: i)
         }
     }
 
@@ -185,26 +239,50 @@ extension AppModel {
     /// mailbox as it always did, so it is never lost.
     func postLightened(_ light: (wire: WireMessage, bytes: Data, kind: Attachment.Kind), full: WireMessage,
                                in convoID: UUID, message: UUID) {
-        guard let relay = blobClient(),
-              let prepared = try? BlobTransfer.prepare(data: light.bytes, kind: light.kind, lifetime: 7 * 86_400) else {
-            postIfGroup(.message(full), in: convoID, message: message)
-            return
+        let going = uploadForGroup(light.bytes, kind: light.kind, message: message, in: convoID) { [weak self] i, m, a, uploaded in
+            guard let self else { return }
+            guard uploaded else { self.post(.message(full), at: i, message: message); return }
+            self.data.conversations[i].messages[m].attachment = a
+            self.post(.message(light.wire), at: i, message: message)
+            self.post(.clipBlob(id: message, clip: a.withoutEraseSecret), at: i)
         }
-        Task { [weak self] in
-            defer { RelayClient.retire(lane: relay.lane) }
-            var uploaded = true
-            do { try await BlobTransfer.upload(prepared, to: relay) { _ in } } catch { uploaded = false }
-            guard let self, let i = self.index(of: convoID) else { return }
-            if uploaded {
-                if let m = self.data.conversations[i].messages.lastIndex(where: { $0.id == message && $0.isMine }) {
-                    self.data.conversations[i].messages[m].attachment = prepared.attachment
+        if !going { postIfGroup(.message(full), in: convoID, message: message) }
+    }
+
+    /// How often an upload that never got there is started again, while the app is open.
+    static let groupUploadTries = 8
+
+    /// Starts again what a closed app or a lost connection cut short, for as long as the mailbox keeps mail (a week): a
+    /// video whose message went out without its clip, and in a channel, where a post has no "Try sending again", one that
+    /// never went at all (its photo was still going up). A few at a time, further apart each time.
+    func tendGroupUploads(now: Date = Date()) {
+        guard phase == .unlocked, link == .online, now.timeIntervalSince(groupUploadsChecked) >= (trafficShaping ? 10 : 0) else { return }
+        groupUploadsChecked = now
+        let cutoff = now.addingTimeInterval(-7 * 86_400)
+        for convo in data.conversations where convo.shared != nil && canPost(in: convo) {
+            let waiting = Set((convo.shared?.outbox ?? []).compactMap { $0.message ?? $0.about })
+            for message in convo.messages where message.isMine && message.attachment == nil && message.date > cutoff
+                && message.expiresAt.map({ $0 > now }) != false && groupUploads[message.id] == nil {
+                let unsent = message.status == .queued && !waiting.contains(message.id)
+                let clip = message.video.flatMap { $0.isEmpty || unsent ? nil : $0 }
+                guard clip != nil || (unsent && convo.kind == .channel && !message.isVideo) else { continue }
+                guard groupUploads.count < 2 else { return }
+                let before = groupUploadRetries[message.id]
+                let tries = before?.count ?? 0
+                guard tries < Self.groupUploadTries, now.timeIntervalSince(before?.at ?? .distantPast) >= min(3600, 60 * pow(2, Double(tries))) else { continue }
+                groupUploadRetries[message.id] = (tries + 1, now)
+                if let clip {
+                    sendGroupClip(clip, id: message.id, in: convo.id)
+                } else {
+                    let wire = wireForResend(message, in: convo)
+                    if let light = lightened(wire) {
+                        postLightened(light, full: wire, in: convo.id, message: message.id)
+                    } else {
+                        postIfGroup(.message(wire), in: convo.id, message: message.id)
+                    }
+                    save()
                 }
-                self.post(.message(light.wire), at: i, message: message)
-                self.post(.clipBlob(id: message, clip: prepared.attachment.withoutEraseSecret), at: i)
-            } else {
-                self.post(.message(full), at: i, message: message)
             }
-            self.save()
         }
     }
 
@@ -260,24 +338,52 @@ extension AppModel {
     /// remembers when it last read, to ask the others for what it missed.
     func noteGroupsFetched(_ cursors: [(key: Data, after: UInt64, convo: UUID, epoch: Int)], at time: Date) {
         for at in cursors where at.epoch != 0 {
-            groupFetchedAt["\(at.convo)|\(at.epoch)"] = time
+            let key = "\(at.convo)|\(at.epoch)"
+            let before = groupFetchedAt[key] ?? .distantPast
+            groupFetchedAt[key] = time
+            // Requests through a link wait until the group has been read (`readRequest`): they are looked at again now, not
+            // at the next look a while on.
+            if time.timeIntervalSince(before) >= 600, let i = index(of: at.convo), data.conversations[i].shared?.linkSecrets?.isEmpty == false {
+                lastJoinPoll = .distantPast
+            }
             // Read to the end now: a change this device signs from here on is settled like anyone's, and those it signed
             // before are no longer given up for a branch handed over later (`rejoinBranch`).
             if let i = index(of: at.convo), data.conversations[i].shared?.current?.number == at.epoch { signedUnread[at.convo] = nil }
         }
         for id in Set(cursors.map(\.convo)) {
-            guard let i = index(of: id), let shared = data.conversations[i].shared, !shared.gone, !shared.joining,
-                  let life = shared.current?.days else { continue }
+            // (A channel's follower is never in its settings, so it counts as joining for as long as it follows.)
+            guard let i = index(of: id), let shared = data.conversations[i].shared, !shared.gone,
+                  !shared.joining || isFollower(data.conversations[i]), let current = shared.current else { continue }
+            let life = Double(current.days) * 86_400
             if let last = shared.lastFetch {
-                if time.timeIntervalSince(last) > Double(life) * 86_400, shared.catchUpSince == nil {
-                    data.conversations[i].shared?.catchUpSince = last
-                    // Away longer than the relay keeps mail: any new key handed out meanwhile has gone with it, so the
-                    // admin who invited this account is asked over the 1:1 chat (they answer only if there is a newer one).
-                    if shared.settings.kind == .group { askInviterForKey(at: i) }
+                if time.timeIntervalSince(last) > life, shared.catchUpSince == nil {
+                    if !shared.joining { data.conversations[i].shared?.catchUpSince = last }
+                    askAfterAway(since: last, at: i)
                 }
                 if time.timeIntervalSince(last) > 600 { data.conversations[i].shared?.lastFetch = time }
             } else {
+                // Read here for the first time: just joined, or an account recovered on a new phone. If the epoch it holds
+                // began longer ago than the relay keeps mail, a newer one may have come and gone while no phone was reading.
+                if time.timeIntervalSince(current.started) > life { askAfterAway(since: current.started, at: i) }
                 data.conversations[i].shared?.lastFetch = time
+            }
+        }
+    }
+
+    /// Back after longer than the relay keeps mail: any new key handed out meanwhile has gone with it, and nothing in the
+    /// mailbox held here says so. The admin who invited this account is asked over the 1:1 chat (they answer only if there is a
+    /// newer one). Once each time this device comes back, not over and over: `lastFetch` moves on right after. With nobody
+    /// to ask (in through a link, or that chat is gone), and nothing new here since, the chat says what to do.
+    private func askAfterAway(since: Date, at i: Int) {
+        let convo = data.conversations[i]
+        guard convo.kind == .group || isFollower(convo), !convo.amOwner else { return }
+        if canTellInviter(convo) {
+            askInviterForKey(at: i)
+        } else if !convo.messages.contains(where: { !$0.isSystem && $0.date > since }) {
+            let who = convo.kind == .channel ? "someone who runs the channel" : "an admin"
+            withAnimation(.snappy) {
+                data.conversations[i].messages.append(Message(sender: "system", text: "You were away for a while. If nothing new shows up here, ask \(who) to add you again.",
+                                                              date: Date()))
             }
         }
     }
@@ -372,7 +478,9 @@ extension AppModel {
         data.conversations[i].shared = shared
     }
 
-    /// What one of this device's own kept posts said, opened again with the key its chain gave it.
+    /// What one of this device's own kept posts said, opened again with the key its chain gave it. Only from where the chain
+    /// is kept from (`trimChainStarts`, three days): older ones stay unsaid, though a signed copy may be there with the
+    /// message, since what is posted again also reaches members who wiped their phone meanwhile.
     private func ownPayload(of k: KeptPost, at i: Int) -> Payload? {
         guard let shared = data.conversations[i].shared, let start = shared.chainStarts?[String(k.epoch)], k.index >= start.index,
               k.index - start.index <= GroupReader.maxSkip, let epoch = shared.epoch(k.epoch),
@@ -394,6 +502,7 @@ extension AppModel {
         let now = Date()
         let id = data.conversations[i].id
         let gid = data.conversations[i].wireID
+        let before = (shared.kept?.count, shared.outbox.count, shared.catchUpSince, shared.catchUpAsked, shared.refusedAsks)
         if var kept = shared.kept, !kept.isEmpty {
             let messages = Set(data.conversations[i].messages.map(\.id))
             let readable = Set(shared.readable.map(\.number))
@@ -431,7 +540,11 @@ extension AppModel {
                 ask = Date(timeIntervalSince1970: (first.timeIntervalSince1970 / 3600).rounded(.down) * 3600)
             }
         }
-        data.conversations[i].shared = shared
+        // Only written when something changed: any write to `data`, even one that changes nothing, redraws every screen that
+        // shows it, and this runs for every group every couple of seconds.
+        if before != (shared.kept?.count, shared.outbox.count, shared.catchUpSince, shared.catchUpAsked, shared.refusedAsks) {
+            data.conversations[i].shared = shared
+        }
         if let since = ask { post(.groupCatchUp(group: gid, since: since), at: i) }
         if !shared.outbox.isEmpty { kick() }
     }
@@ -555,7 +668,7 @@ extension AppModel {
                     }
                 }
                 shared.leaving = waiting.isEmpty ? nil : waiting
-                data.conversations[i].shared?.leaving = shared.leaving
+                if shared.leaving != leaving { data.conversations[i].shared?.leaving = shared.leaving }
             }
             // Taken out by this device, but a competing change won and they're back in: done again. Watched for a while
             // after it seemed to work, since the competing change can arrive later.
@@ -604,8 +717,9 @@ extension AppModel {
                     startEpoch(at: i, without: [])
                 }
             }
-            // People who followed through the channel's code while its hourly limit was reached are let in as room comes.
-            if staff, shared.settings.kind == .channel, let waiting = shared.joinWaiting, !waiting.isEmpty {
+            // People who followed through the channel's code while its hourly limit was reached are let in as room comes. (Once
+            // this phone has read the channel: letting them in can start a new epoch.)
+            if staff, caughtUp, shared.settings.kind == .channel, let waiting = shared.joinWaiting, !waiting.isEmpty {
                 admitFromCode([], at: i)
             }
             // Asks to join the staff that nobody answered run out, like invites.
@@ -630,8 +744,11 @@ extension AppModel {
             if shared.settings.kind == .group, shared.missedKey, !shared.joining {
                 askInviterForKey(at: i)
             }
-            for (fp, at) in shared.invited where now.timeIntervalSince(at) > Self.inviteLife {
-                cancelInvite(fp, in: data.conversations[i].id)
+            // Taking an invite back starts a new epoch too, so a phone back from days away reads the group first.
+            if caughtUp {
+                for (fp, at) in shared.invited where now.timeIntervalSince(at) > Self.inviteLife {
+                    cancelInvite(fp, in: data.conversations[i].id)
+                }
             }
             // Once in, and in each new epoch while the group is small, this device posts its card with its picture, so
             // members (and newcomers) can show it. In a big group only when the picture changes.

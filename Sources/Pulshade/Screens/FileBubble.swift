@@ -20,13 +20,18 @@ struct FileBubble: View {
     /// Still on its way up: it's mine, hasn't been told to anyone yet, and nothing has failed.
     private var uploading: Bool { mine && message.status == .queued && failure == nil && progress != nil }
 
+    /// Whether a tap takes the message away: only a file of yours that never went up. One that did go up and just couldn't
+    /// be fetched to look at is tried again, or a tap while offline would erase it for everyone it was sent to.
+    static func tapRemoves(_ message: Message, failed: Bool) -> Bool { failed && message.fileNotUp }
+    private var removes: Bool { Self.tapRemoves(message, failed: failure != nil) }
+
     private var sizeText: String { ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file) }
 
     private var subtitle: String {
         if let failure { return failure }
         if uploading, let progress { return "Sending… \(Int(progress * 100))%" }
         if let progress { return "Opening… \(Int(progress * 100))%" }
-        if attachment.collected == true { return "Opened. It's been erased from the server" }
+        if attachment.collected == true { return "Opened. It can't be opened here again" }
         if expired { return "No longer available" }
         return sizeText
     }
@@ -41,7 +46,7 @@ struct FileBubble: View {
                             .stroke(mine ? theme.colors[0] : Ink.onAccent, style: .init(lineWidth: 2.5, lineCap: .round))
                             .rotationEffect(.degrees(-90)).padding(3)
                     }
-                    Image(systemName: progress != nil ? "xmark" : (failure != nil ? "exclamationmark" : icon))
+                    Image(systemName: uploading ? "xmark" : (failure != nil ? "exclamationmark" : icon))
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(mine ? AnyShapeStyle(theme.colors[0]) : AnyShapeStyle(Ink.onAccent.opacity(0.9)))
                 }
@@ -54,7 +59,8 @@ struct FileBubble: View {
                     Text(subtitle)
                         .font(.system(size: 12))
                         .foregroundStyle(failure != nil ? Color.red.opacity(0.9) : (mine ? Ink.onAccent.opacity(0.65) : Ink.dim))
-                        .lineLimit(2)
+                        // A failure says what to do about it at its end, so it is shown whole.
+                        .lineLimit(failure != nil ? nil : 2)
                 }
                 Spacer(minLength: 0)
             }
@@ -64,7 +70,7 @@ struct FileBubble: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(attachment.shownName), \(subtitle)")
-        .accessibilityHint(progress != nil ? "Cancels" : "Opens the file")
+        .accessibilityHint(uploading ? "Cancels" : removes ? "Removes the message" : progress != nil ? "" : "Opens the file")
         .sheet(item: $opened) { file in FileSheet(file: file) }
     }
 
@@ -85,7 +91,7 @@ struct FileBubble: View {
             if let id = model.conversationID(of: message.id) { if uploading { model.cancelFile(message.id, in: id) } }
             return
         }
-        if failure != nil, mine, let id = model.conversationID(of: message.id) { model.cancelFile(message.id, in: id); return }
+        if removes, let id = model.conversationID(of: message.id) { model.cancelFile(message.id, in: id); return }
         guard !expired, attachment.collected != true else { return }
         let erases = attachment.token != nil
         Task {
@@ -147,7 +153,7 @@ private struct FileSheet: View {
             }
             if file.canSave {
                 Text(file.erased
-                     ? "Not kept on this iPhone, and already erased from the server. Saving makes a copy outside PULSHADE that isn't encrypted."
+                     ? "Not kept on this iPhone, and it can't be opened here again. Saving makes a copy outside PULSHADE that isn't encrypted."
                      : "Opened from memory only. Saving a copy puts an unencrypted file on this device.")
                     .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
                 Button("Save a copy…") { saving = true }

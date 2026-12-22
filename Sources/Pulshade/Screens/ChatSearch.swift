@@ -43,11 +43,15 @@ struct ChatSearchResults: View {
     }
 
     /// The newest messages that contain what's typed, across every chat in view.
-    private var messages: [(chat: Conversation, message: Message)] {
+    private var messages: [(chat: Conversation, message: Message)] { Self.messages(with: bare, in: model) }
+
+    /// Not the ones folded away because you blocked who wrote them: a search doesn't unfold them.
+    static func messages(with bare: String, in model: AppModel) -> [(chat: Conversation, message: Message)] {
         guard bare.count >= 2 else { return [] }
         var hits: [(chat: Conversation, message: Message)] = []
         for c in model.sortedConversations {
-            for m in c.messages.reversed() where !m.isSystem && m.text.localizedCaseInsensitiveContains(bare) {
+            for m in c.messages.reversed()
+            where !m.isSystem && m.text.localizedCaseInsensitiveContains(bare) && !model.foldedAsBlocked(m, in: c) {
                 hits.append((c, m))
             }
         }
@@ -67,7 +71,7 @@ struct ChatSearchResults: View {
                 ForEach(chats) { c in
                     Button { model.markRead(c.id); open(c.id) } label: { ChatRow(conversation: c, selected: false) }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(c.title)
+                        .accessibilityLabel(ChatRow.spoken(c, model: model))
                 }
             }
             if !contacts.isEmpty {

@@ -591,8 +591,8 @@ extension AppModel {
             guard let self else { return }
             self.joinPolling.remove(lane)
             guard !envelopes.isEmpty else { return }
-            for envelope in envelopes { self.readAnswer(envelope, ask: id) }
-            try? await client.ack(envelopes)
+            let settled = envelopes.filter { self.readAnswer($0, ask: id) }
+            if !settled.isEmpty { try? await client.ack(settled) }
         }
     }
 
@@ -700,6 +700,9 @@ extension AppModel {
             let wait = current.creator == keys.publicKey ? Self.joinStandIn / 2 : Self.joinStandIn
             guard Date().timeIntervalSince(seenAt) > wait else { return .wait }
         }
+        // Not on settings that may be days behind: the newcomer would be put in a version the others don't follow. The
+        // request stays where it is, and is looked at again as soon as the group has been read (`noteGroupsFetched`).
+        guard hasReadThrough(at: i) else { return .wait }
         markHandled(digest, at: i)
         return .admit(request)
     }
@@ -859,23 +862,36 @@ extension AppModel {
               let blob = JoinSeal.seal(mail, from: keys, to: request.card),
               let client = client(nil, lane: "joins|\(data.conversations[i].id.uuidString)") else { return }
         if joinAnswered.count > 2_000 { joinAnswered = joinAnswered.filter { Date().timeIntervalSince($0.value) < 86_400 } }
-        joinAnswered[mark] = Date()
+        let answered = Date()
+        joinAnswered[mark] = answered
         let to = request.reply
         Task { [weak self] in
             if let waits {
                 // At most a quarter of an hour; the asker asks again if it takes longer.
                 for _ in 0..<300 {
-                    guard let upload = self?.settingsUpload(waits, convo: convo) else { return }
+                    guard let upload = self?.settingsUpload(waits, convo: convo) else {
+                        self?.forgetAnswer(mark, at: answered)
+                        return
+                    }
                     if upload.done { break }
                     try? await Task.sleep(for: .seconds(3))
                 }
-                guard self?.settingsUpload(waits, convo: convo)?.done == true else { return }
+                guard self?.settingsUpload(waits, convo: convo)?.done == true else {
+                    self?.forgetAnswer(mark, at: answered)
+                    return
+                }
             }
             for delay in [0.0, 5, 30] {
                 try? await Task.sleep(for: .seconds(delay))
                 if (try? await client.deposit(blob, to: to, wake: false)) != nil { return }
             }
+            self?.forgetAnswer(mark, at: answered)
         }
+    }
+
+    /// An answer that never got through isn't counted as given: whoever asks again is answered at once, not a day later.
+    private func forgetAnswer(_ mark: String, at time: Date) {
+        if joinAnswered[mark] == time { joinAnswered[mark] = nil }
     }
 
     // MARK: Asking to join
@@ -961,27 +977,28 @@ extension AppModel {
 
     /// An answer to one of your asks: in, with what's needed to read the group, or turned down. Taken only from the owner
     /// or an admin the preview named, with settings one of them signed that keep the same owner, so whoever else got hold
-    /// of the link can't hand you a group of their own.
-    private func readAnswer(_ envelope: RelayEnvelope, ask id: UUID) {
-        guard let n = data.joinAsks.firstIndex(where: { $0.id == id }) else { return }
+    /// of the link can't hand you a group of their own. False while it must stay in its mailbox (its settings are still being
+    /// fetched).
+    private func readAnswer(_ envelope: RelayEnvelope, ask id: UUID) -> Bool {
+        guard let n = data.joinAsks.firstIndex(where: { $0.id == id }) else { return true }
         let ask = data.joinAsks[n]
         let staff = Set(ask.staff + [ask.owner])
         guard let keys = memberKeys(ask.persona, group: ask.group), let opened = JoinSeal.openAnswer(envelope.blob, with: keys),
-              staff.contains(opened.signer) else { return }
+              staff.contains(opened.signer) else { return true }
         switch opened.mail {
         case let .declined(group) where group == ask.group:
             data.joinAsks[n].declined = true
         case let .admitted(invite):
-            guard takeAdmission(invite, signer: opened.signer, ask: id) else { return }
+            guard takeAdmission(invite, signer: opened.signer, ask: id) else { return true }
         case let .admittedRef(ref):
             // The settings are on the blob store: fetched, then checked the same way. The answer stays in its mailbox until
-            // the ask is settled, so a fetch that fails is tried again on the next look.
-            fetchAdmission(ref, signer: opened.signer, ask: id)
-            return
+            // that is done, so a fetch that fails is tried again on the next look.
+            return !fetchAdmission(ref, signer: opened.signer, ask: id, answer: envelope)
         default:
             break
         }
         save()
+        return true
     }
 
     /// An answer letting this device in, taken only from the owner or an admin the preview named, with settings one of them
@@ -998,19 +1015,22 @@ extension AppModel {
         return true
     }
 
-    /// An admission whose settings are on the blob store: fetched once at a time, then taken like any other.
-    private func fetchAdmission(_ ref: GroupInviteRef, signer: Data, ask id: UUID) {
-        guard let ask = data.joinAsks.first(where: { $0.id == id }), ref.settings.isValid, ref.settings.group == ask.group,
-              !admissionFetching.contains(ref.settings.id), let relay = blobClient() else { return }
+    /// An admission whose settings are on the blob store: fetched once at a time, then taken like any other. `answer`, the
+    /// envelope it came in, is let go of once the settings were read, or can't be had any more. False if it isn't one to fetch.
+    private func fetchAdmission(_ ref: GroupInviteRef, signer: Data, ask id: UUID, answer: RelayEnvelope) -> Bool {
+        guard let ask = data.joinAsks.first(where: { $0.id == id }), ref.settings.isValid, ref.settings.group == ask.group else { return false }
+        guard !admissionFetching.contains(ref.settings.id), let relay = blobClient() else { return true }
         admissionFetching.insert(ref.settings.id)
         Task { [weak self] in
             defer { RelayClient.retire(lane: relay.lane) }
-            let plain = try? await BlobTransfer.download(ref.settings.attachment, from: relay) { _ in }
+            let (plain, gone) = await Self.fetchSettings(ref.settings, from: relay)
             guard let self else { return }
             self.admissionFetching.remove(ref.settings.id)
-            guard let plain, let s = ref.settings.settings(from: plain), self.takeAdmission(ref.invite(s), signer: signer, ask: id) else { return }
-            self.save()
+            guard plain != nil || gone else { return }
+            if let plain, let s = ref.settings.settings(from: plain), self.takeAdmission(ref.invite(s), signer: signer, ask: id) { self.save() }
+            try? await self.client(nil, lane: "ask|\(id.uuidString)")?.ack([answer])
         }
+        return true
     }
 
     /// In through a link: the group is added (or, if you'd been in it before, picked up again), already a member. A group

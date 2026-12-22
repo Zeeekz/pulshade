@@ -467,6 +467,8 @@ struct StoryComposer: View {
             }
         }
         .onDisappear {
+            // Closed by a lock: what was being made stops. Behind the cover the same account is still open, and it carries on.
+            if !model.covered { stopExport() }
             settling?.cancel()
             clipPreview?.close()
             clip = nil
@@ -507,6 +509,9 @@ struct StoryComposer: View {
                                 .overlay(Circle().strokeBorder(.white, lineWidth: palette == i ? 2.5 : 0))
                                 .scaleEffect(palette == i ? 1.15 : 1)
                                 .onTapGesture { withAnimation(.snappy) { palette = i } }
+                                .accessibilityElement()
+                                .accessibilityLabel("Background colours \(i + 1)")
+                                .accessibilityAddTraits(palette == i ? [.isButton, .isSelected] : .isButton)
                         }
                     }
                 }
@@ -796,6 +801,9 @@ struct StoryComposer: View {
                             .overlay(Circle().strokeBorder(.white, lineWidth: palette == i ? 2.5 : 0))
                             .scaleEffect(palette == i ? 1.15 : 1)
                             .onTapGesture { withAnimation(.snappy) { palette = i } }
+                            .accessibilityElement()
+                            .accessibilityLabel("Background colours \(i + 1)")
+                            .accessibilityAddTraits(palette == i ? [.isButton, .isSelected] : .isButton)
                     }
                 }
             }
@@ -1091,6 +1099,11 @@ struct StoryComposer: View {
     /// The zoom at which the whole picture shows, the lower end of what the editor allows for a panorama.
     private var fitNow: CGFloat { sourceSize.map { StoryFraming.fitZoom(source: $0, frame: StoryVideo.size) } ?? 1 }
 
+    /// The account and persona a story goes out from. Making a long video takes minutes; if another account was opened
+    /// meanwhile (or none is open), the rest isn't posted, or it would go to that one's contacts.
+    private struct Poster: Equatable { var account: String?; var persona: UUID? }
+    private var whoPosts: Poster { Poster(account: model.identity?.fingerprint, persona: model.activePersona) }
+
     private func post() {
         if let editing {
             model.editStory(editing.id, style: preview.style, audience: audience, lifetime: lifetime, loops: loops)
@@ -1100,7 +1113,7 @@ struct StoryComposer: View {
             failure = nil
             settling?.cancel()
             let look = filter, track = clipZoom, placed = framing.loose(fit: fitNow), kept = trim, edit = currentLook
-            let words = StoryOverlayRender.text(overlays)
+            let words = StoryOverlayRender.text(overlays), here = whoPosts
             exportTask = Task {
                 // The kept part goes up as several stories, in order, each 15 seconds. The parts share a size budget,
                 // since every contact receives every one of them.
@@ -1117,7 +1130,7 @@ struct StoryComposer: View {
                         let data = try await StoryVideo.export(from: clip, filter: look, zoom: track, maxBytes: budget,
                                                                maxSeconds: piece.seconds, text: words, from: piece.start, framing: placed,
                                                                look: edit)
-                        if Task.isCancelled { exporting = false; return }
+                        if Task.isCancelled || whoPosts != here { exporting = false; return }
                         model.postStory(.video(data, caption: ""), audience: audience, lifetime: lifetime, loops: loops)
                         posted += 1
                     }
@@ -1135,13 +1148,13 @@ struct StoryComposer: View {
             exporting = true
             failure = nil
             settling?.cancel()
-            let words = StoryOverlayRender.text(overlays), edit = currentLook, placed = framing.loose(fit: fitNow)
+            let words = StoryOverlayRender.text(overlays), edit = currentLook, placed = framing.loose(fit: fitNow), here = whoPosts
             exportTask = Task {
                 let made = await Task.detached(priority: .userInitiated) {
                     StoryCanvas.photo(image, look: edit, framing: placed, text: words)
                 }.value
                 exporting = false
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, whoPosts == here else { return }
                 guard let made else { failure = "That photo couldn't be used. Try another photo."; return }
                 model.postStory(.image(made, caption: ""), audience: audience, lifetime: lifetime)
                 finish()
@@ -1520,11 +1533,7 @@ struct StoryCamera: View {
                         .onEnded { _ in pinchBase = nil; pinching = false })
                     .accessibilityLabel("Camera preview")
             } else if ready == false {
-                VStack(spacing: 10) {
-                    Image(systemName: "camera.fill").font(.system(size: 34)).foregroundStyle(Ink.faint)
-                    Text("No camera available").font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.text)
-                    Text("Choose a photo or video, or write a text story.").font(.system(size: 13)).foregroundStyle(Ink.dim)
-                }
+                CameraUnavailable(refused: camera.refused, instead: "choose a photo or video, or write a text story")
             }
             ZoomBadge(camera: camera)
             VStack {

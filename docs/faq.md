@@ -128,7 +128,7 @@ channel.
 
 **Why are some messages "waiting"?**
 Unread messages wait, sealed on the server's disk, until your friend's phone collects them, or for 30 days at most (mail to a phone in use waits
-at least a week even if the server is full). A
+at least a week even if the server is full; mail to someone whose phone has never collected any from you, 2 days). A
 restart, crash or reboot of the server doesn't lose them. Until your friend's phone confirms it has a message, yours
 quietly sends it again now and then, for as long as the server would keep it.
 
@@ -166,8 +166,9 @@ Up to 100 MB. Chat videos are up to 30 seconds.
 
 **Does the server keep my files?**
 Briefly, and only sealed. A file is encrypted on your phone, uploaded, sealed again by the server, and erased when you
-delete the message or after 30 days at most (7 in groups). In a one-to-one chat it is also erased as soon as the other
-person's phone has it.
+delete the message or after 30 days at most (7 in groups). In a one-to-one chat it usually goes sooner: once the other
+person's phone has it and yours has told the server nobody else is waiting for it, which it does at a random moment in the
+six hours after sending, or when you next open Pulshade. Bigger photos and voice notes are kept the same way.
 
 **Does the app save the files I receive?**
 No. They open from memory. Tap "Save a copy" if you want to keep one. Saving a picture from a chat adds it to Photos;
@@ -276,4 +277,4 @@ Please report it privately, not in a public issue. See [SECURITY.md](../SECURITY
 
 **Something here is wrong or missing.**
 This page is written to match the app and the code; if it doesn't, the code and
-[How Pulshade works](how-it-works.md) are what count. Tell us at zeekz@zeekz.world.
+[How Pulshade works](how-it-works.md) are what count. Tell us at support@pulshade.com.

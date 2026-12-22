@@ -81,6 +81,39 @@ struct BurnOrder: Codable, Equatable {
     /// The relay stops accepting the signatures after 30 days: after 29 there is no point in trying again.
     var isTooOld: Bool { RelayClock.now.timeIntervalSince1970 - TimeInterval(ts) > 29 * 86_400 }
 
+    /// Adds what an earlier Burn on this phone still has to do. Its parts keep the times they were signed with, so ones the
+    /// server no longer accepts simply stay undone, and this order is given up on by its own age, not theirs.
+    mutating func take(unfinishedOf earlier: BurnOrder) {
+        var left = (earlier.parts ?? []).filter { !$0.done }
+        // One from before orders went in parts.
+        if earlier.parts == nil, !earlier.serverDone {
+            left = [Part(ts: earlier.ts, backup: earlier.backup, handles: earlier.handles, recall: earlier.recall,
+                         blobs: earlier.blobs, mailboxes: earlier.mailboxes)]
+        }
+        parts = (parts ?? []) + left.filter { !$0.isEmpty }
+        farewells += earlier.farewells
+    }
+
+    /// Drops farewells a few at a time and hands back the ones still to go. One that isn't taken (a mailbox that is full
+    /// because its owner hasn't opened the app for weeks) goes to the end of the list and holds up nobody else; only when
+    /// a whole handful fails is it left for the next try, which then starts with the ones not tried yet.
+    static func drop(_ farewells: [Farewell], send: @escaping @Sendable (Farewell) async -> Bool) async -> [Farewell] {
+        var untried = farewells, refused: [Farewell] = []
+        while !untried.isEmpty, !Task.isCancelled {
+            let batch = Array(untried.prefix(6))
+            untried.removeFirst(batch.count)
+            let taken = await withTaskGroup(of: (Int, Bool).self) { group in
+                for (n, farewell) in batch.enumerated() { group.addTask { (n, await send(farewell)) } }
+                var taken: Set<Int> = []
+                for await (n, ok) in group where ok { taken.insert(n) }
+                return taken
+            }
+            refused += batch.indices.filter { !taken.contains($0) }.map { batch[$0] }
+            if taken.isEmpty { break }
+        }
+        return untried + refused
+    }
+
     /// What goes to `POST /v1/burn` for one part.
     static func requestBody(_ part: Part) throws -> Data {
         var one = BurnOrder(ts: part.ts, relay: "")

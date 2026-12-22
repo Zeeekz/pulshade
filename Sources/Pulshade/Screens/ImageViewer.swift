@@ -61,6 +61,8 @@ struct ImageViewer: View {
     /// The picture redrawn into a fresh JPEG, which is what's saved, shared and copied: what a stranger sent is never
     /// passed on as it arrived, so it can't bring location or other hidden data into your library.
     @State private var cleaned: Data?
+    /// Whether that is done, one way or the other: until then there is nothing to save or copy yet.
+    @State private var redrawn = false
 
     private var image: PlatformImage? { DecodedImages.image(data) }
     private var zoomed: Bool { zoom > 1.02 }
@@ -100,7 +102,11 @@ struct ImageViewer: View {
             }
         }
         .environment(\.colorScheme, .dark)
-        .task { cleaned = image.flatMap { cleanJPEG($0, maxSide: 4096) } }
+        // Off the main thread, so the picture grows out of its bubble without a hitch.
+        .task {
+            if let image { cleaned = await Task.detached(priority: .userInitiated) { cleanJPEG(image, maxSide: 4096) }.value }
+            redrawn = true
+        }
         #if os(iOS)
         .statusBarHidden(!chrome)
         .persistentSystemOverlays(chrome ? .automatic : .hidden)
@@ -166,6 +172,7 @@ struct ImageViewer: View {
                         .saveWarning(isPresented: $warning, kind: "photo") { save() }
                         glassButton("doc.on.doc", label: "Copy") { copy() }
                     }
+                    .disabled(!redrawn)
                 }
                 }
             }

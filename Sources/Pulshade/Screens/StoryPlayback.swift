@@ -498,10 +498,12 @@ final class LibraryPicker: NSObject, PHPickerViewControllerDelegate {
         } else if provider.canLoadObject(ofClass: UIImage.self) {
             provider.loadObject(ofClass: UIImage.self) { object, _ in
                 let image = object as? UIImage
-                Task { @MainActor in self.finish(nil, image) }
+                Task { @MainActor in
+                    if let image { self.finish(nil, image) } else { self.fail(Self.photoFailed, title: "Couldn't use that photo") }
+                }
             }
         } else {
-            Task { @MainActor in self.finish(nil, nil) }
+            Task { @MainActor in self.fail(Self.photoFailed, title: "Couldn't use that photo") }
         }
     }
 
@@ -510,13 +512,15 @@ final class LibraryPicker: NSObject, PHPickerViewControllerDelegate {
     nonisolated static let largest = 1_500_000_000
 
     /// Says why nothing was picked, instead of leaving the person looking at an unchanged screen.
-    private func fail(_ message: String) {
-        whenDismissed { self.showFailure(message) }
+    private func fail(_ message: String, title: String = "Couldn't use that video") {
+        whenDismissed { self.showFailure(message, title: title) }
     }
 
-    private func showFailure(_ message: String) {
+    private static let photoFailed = "It couldn't be loaded. If it's kept in iCloud, check you're online and try again, or choose another photo."
+
+    private func showFailure(_ message: String, title: String) {
         LoadingHUD.hide()
-        let alert = UIAlertController(title: "Couldn't use that video", message: message, preferredStyle: .alert)
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .cancel))
         if var top = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive })?.keyWindow?.rootViewController {

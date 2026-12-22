@@ -8,14 +8,18 @@ import Speech
 /// Speech recognition is held to the device. If the device can't do it for your language, nothing is sent at all:
 /// there's never a quiet fallback to Apple's servers or to your real voice.
 enum AnonymousVoice {
-    /// The most text one note reads out, so it stays a voice note and not a speech.
-    static let longestText = 1_000
+    /// The most text one note reads out: more than fast talking fills a recording with (`VoiceRecorder.maxDuration`). A
+    /// longer one is refused, never cut: half of what someone said must not go out as if it were all of it.
+    static let longestText = 2_500
+    /// The most the finished note may weigh, so it still fits in one message to an app that takes its sound that way.
+    static let largestNote = 1_000_000
 
     enum Failure: LocalizedError, Equatable {
         case notAllowed
         case notOnDevice
         case nothingHeard
         case couldNotSpeak
+        case tooLong
 
         var errorDescription: String? {
             switch self {
@@ -27,6 +31,8 @@ enum AnonymousVoice {
                 "No words were heard, so nothing was sent."
             case .couldNotSpeak:
                 "The computer voice couldn't read the text, so nothing was sent."
+            case .tooLong:
+                "That was too long for a computer voice to read out, so nothing was sent. Record a shorter one and try again."
             }
         }
     }
@@ -77,15 +83,20 @@ enum AnonymousVoice {
                 }
             }
         }
+        return (try words(in: text), recognizer.locale.identifier)
+    }
+
+    /// The words to read out, whole. Throws when there are none, or more than one note reads out.
+    static func words(in text: String) throws -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw Failure.nothingHeard }
-        return (String(trimmed.prefix(longestText)), recognizer.locale.identifier)
+        guard trimmed.count <= longestText else { throw Failure.tooLong }
+        return trimmed
     }
 
     /// Reads the text out in Apple's stock voice for the language and records it, in memory only, as a voice note.
     static func speak(_ text: String, language: String) async throws -> VoiceNote {
-        let words = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(longestText))
-        guard !words.isEmpty else { throw Failure.nothingHeard }
+        let words = try Self.words(in: text)
         let utterance = AVSpeechUtterance(string: words)
         let code = Locale(identifier: language).language.languageCode?.identifier
         utterance.voice = AVSpeechSynthesisVoice(language: language.replacingOccurrences(of: "_", with: "-"))
@@ -108,6 +119,7 @@ enum AnonymousVoice {
         // The synthesizer stops writing if it's freed, so it's held until the last buffer has come in.
         withExtendedLifetime(synthesizer) {}
         guard let note = collected.note() else { throw Failure.couldNotSpeak }
+        guard note.audio.count <= largestNote else { throw Failure.tooLong }
         return note
     }
 

@@ -198,9 +198,12 @@ enum LinkPreviews {
         var image: String?
 
         init(html: String) {
-            let head = String(html.prefix(LinkPreviews.pageLimit))
+            var head = String(html.prefix(LinkPreviews.pageLimit))
+            // Nothing after the last ">" can be a whole tag. Left in, a page of tags that never close would have each one
+            // looked through to the end of the page, which takes hours.
+            head = head.lastIndex(of: ">").map { String(head[...$0]) } ?? ""
             var tags: [String: String] = [:]
-            for match in head.matches(of: Self.metaTag) {
+            for match in head.matches(of: Self.metaTag).prefix(Self.maxTags) {
                 let tag = String(head[match.range])
                 guard let key = Self.attribute("property", in: tag) ?? Self.attribute("name", in: tag),
                       let value = Self.attribute("content", in: tag) else { continue }
@@ -214,7 +217,9 @@ enum LinkPreviews {
         }
 
         private static let metaTag = try! Regex("<meta\\s[^>]*>").ignoresCase()
-        private static let titleTag = try! Regex("<title[^>]*>([^<]*)</title>").ignoresCase()
+        private static let titleTag = try! Regex("<title[^<>]*>([^<]*)</title>").ignoresCase()
+        /// Far more than a real page has: a page of nothing else isn't read for ever.
+        private static let maxTags = 500
 
         private static func attribute(_ name: String, in tag: String) -> String? {
             let pattern = try? Regex("\\b\(name)\\s*=\\s*(\"([^\"]*)\"|'([^']*)')").ignoresCase()

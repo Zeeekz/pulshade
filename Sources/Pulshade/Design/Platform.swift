@@ -181,6 +181,13 @@ enum Platform {
         #endif
     }
 
+    /// Pulshade's own page in the iPhone's Settings, where the camera and microphone are allowed.
+    @MainActor static func openSettings() {
+        #if os(iOS)
+        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        #endif
+    }
+
     @MainActor static func setBadge(_ count: Int) {
         #if os(iOS)
         UNUserNotificationCenter.current().setBadgeCount(count)
@@ -351,16 +358,14 @@ struct ImagePickButton<Label: View>: View {
     var removeTitle = "Remove picture"
     var onRemove: (() -> Void)? = nil
     var picked: (Data) -> Void = { _ in }
-    /// When set, the picker allows several photos at once (never with a crop) and hands them all over here.
-    var pickedMany: (([Data]) -> Void)? = nil
     @ViewBuilder var label: Label
     @State private var pending: PendingCrop?
     @State private var asking = false
+    /// The picture chosen couldn't be read.
+    @State private var failed = false
     #if os(iOS)
     @State private var choosing = false
-    @State private var choosingMany = false
     @State private var item: PhotosPickerItem?
-    @State private var items: [PhotosPickerItem] = []
     #endif
 
     var body: some View {
@@ -374,48 +379,41 @@ struct ImagePickButton<Label: View>: View {
             }
             #if os(iOS)
             .photosPicker(isPresented: $choosing, selection: $item, matching: .images)
-            .photosPicker(isPresented: $choosingMany, selection: $items, maxSelectionCount: 10, matching: .images)
             .modifier(PickerDropsLocation())
-            .onChange(of: items) { _, new in
-                guard !new.isEmpty else { return }
-                let chosen = new
-                items = []
-                Task {
-                    var all: [Data] = []
-                    for entry in chosen {
-                        guard let raw = try? await entry.loadTransferable(type: Data.self) else { continue }
-                        let data = autoreleasepool {
-                            cleanJPEG(fromFile: raw, maxSide: maxSide) ?? UIImage(data: raw).flatMap { cleanJPEG($0, maxSide: maxSide) }
-                        }
-                        if let data { all.append(data) }
-                    }
-                    if !all.isEmpty { pickedMany?(all) }
-                }
-            }
             .onChange(of: item) { _, new in
                 guard let new else { return }
                 Task {
                     if let raw = try? await new.loadTransferable(type: Data.self), let image = UIImage(data: raw) {
-                        use(image)
+                        await use(image)
+                    } else {
+                        failed = true
                     }
                     item = nil
                 }
+            }
+            .alert("That photo couldn't be loaded", isPresented: $failed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("If it's kept in iCloud, check you're online and try again, or choose another photo.")
             }
             #endif
             .cropper($pending, frame: crop ?? .avatar, done: picked)
     }
 
-    private func use(_ image: PlatformImage) {
+    /// Off the main thread, so the screen doesn't freeze while a big photo is redrawn.
+    private func use(_ image: PlatformImage) async {
         if crop != nil {
             pending = PendingCrop(image: image)
-        } else if let data = cleanJPEG(image, maxSide: maxSide) {
-            picked(data)
+            return
         }
+        let maxSide = maxSide
+        let data = await Task.detached(priority: .userInitiated) { cleanJPEG(image, maxSide: maxSide) }.value
+        if let data { picked(data) } else { failed = true }
     }
 
     private func choose() {
         #if os(iOS)
-        if pickedMany != nil { choosingMany = true } else { choosing = true }
+        choosing = true
         #endif
     }
 }

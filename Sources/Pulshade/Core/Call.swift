@@ -285,6 +285,9 @@ final class CallAudio: @unchecked Sendable {
     private var queued = 0
     private var restarter: NSObjectProtocol?
     private var routeWatcher: NSObjectProtocol?
+    private var interruptionWatcher: NSObjectProtocol?
+    /// Set once by `stop()`: a restart still on its way does nothing after it.
+    private var stopped = false
     /// Loudspeaker (iPhone) rather than the earpiece. The system forgets the override whenever the audio route
     /// changes or echo cancelling comes on, so it's kept here and applied again each time.
     private var speaker = false
@@ -340,6 +343,16 @@ final class CallAudio: @unchecked Sendable {
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).flatMap(AVAudioSession.RouteChangeReason.init)
             if reason != .override { self?.applyRoute() }
         }
+        // A phone call, an alarm or Siri takes the sound and stops the engine, and nothing else starts it again: once it
+        // is over the call carries on, if the other side is still there.
+        interruptionWatcher = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
+                                                                     queue: .main) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            guard type == .ended, let self else { return }
+            if !CallRinger.answeredOnScreen { try? AVAudioSession.sharedInstance().setActive(true) }
+            self.startTries = 0
+            self.resume()
+        }
         #endif
         resume()
     }
@@ -347,7 +360,7 @@ final class CallAudio: @unchecked Sendable {
     private var startTries = 0
 
     private func resume() {
-        lock.withLock { queued = 0 }
+        guard !lock.withLock({ queued = 0; return stopped }) else { return }
         guard (try? engine.start()) != nil else {
             // The system's call screen switches the session on a moment after the call is answered; try again.
             guard startTries < 20 else { return }
@@ -377,18 +390,33 @@ final class CallAudio: @unchecked Sendable {
     }
 
     func stop() {
+        lock.withLock { stopped = true }
         if let restarter { NotificationCenter.default.removeObserver(restarter) }
         restarter = nil
         if let routeWatcher { NotificationCenter.default.removeObserver(routeWatcher) }
         routeWatcher = nil
+        if let interruptionWatcher { NotificationCenter.default.removeObserver(interruptionWatcher) }
+        interruptionWatcher = nil
         engine.inputNode.removeTap(onBus: 0)
         player.stop()
         ringer.stop()
         engine.stop()
         #if os(iOS)
-        if !CallRinger.answeredOnScreen { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        if !CallRinger.answeredOnScreen {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            Self.leaveCallSound()
+        }
         #endif
     }
+
+    #if os(iOS)
+    /// Puts the sound back to how it was before a call. Left set up for one, stories and videos played afterwards came
+    /// quietly out of the earpiece. Only when it is still set up for a call: a note may have been played since.
+    static func leaveCallSound() {
+        let session = AVAudioSession.sharedInstance()
+        if session.mode == .voiceChat { try? session.setCategory(.soloAmbient, mode: .default) }
+    }
+    #endif
 
     func setSpeaker(_ on: Bool) {
         lock.withLock { speaker = on }

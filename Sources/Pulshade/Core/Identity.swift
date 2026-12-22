@@ -89,7 +89,9 @@ struct Identity {
     }
 
     static func seed(fromRecoveryCode code: String) -> Data? {
-        let clean = code.uppercased().filter { !$0.isWhitespace && $0 != "-" }
+        // Look-alikes are read as the digits they stand for throughout, the checksum at the end included.
+        let looks: [Character: Character] = ["O": "0", "I": "1", "L": "1"]
+        let clean = String(code.uppercased().filter { !$0.isWhitespace && $0 != "-" }.map { looks[$0] ?? $0 })
         guard clean.count == 56 else { return nil }
         guard let seed = Base32.decode(String(clean.prefix(52))), seed.count >= 32 else { return nil }
         let trimmed = seed.prefix(32)

@@ -266,7 +266,8 @@ struct GroupPeer: Codable, Equatable {
     /// When the session opened (the relay's time on the post that opened it): an ask for a new one from before is not
     /// taken while it works.
     var openedAt: Date?
-    /// When a message from that device last didn't open here: its ask for a new session is taken then.
+    /// When a message from that device last didn't open here: its ask for a new session is taken then. Also when an ask of
+    /// theirs was let go for one of this device's own that had long gone unanswered: the next is taken.
     var failedAt: Date?
     /// The epoch this device first met that one in, so a member can't make up device after device.
     var metIn: Int?

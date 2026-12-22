@@ -29,7 +29,7 @@ a lock you press yourself closes everything.
    (`/v1/collected`). The helper holds no keys and reads nothing; it never runs with Tor on. The relay keeps each code in
    memory only, for 15 minutes at most, and forgets it once used. The phone then fetches and decrypts as usual. A phone
    is woken at most once every 3 seconds, however much mail lands, and the relay as a whole sends at most 30 pushes a
-   second.
+   second. One mailbox wakes at most 64 phones, so in a bigger group some members see new posts only when they open Pulshade.
    **Calls.** If the app sent one, the relay also keeps a separate call token (Apple's VoIP push) and uses it to ring the
    phone for an incoming call, at most once every 10 seconds.
 4. **Staying registered.** The relay keeps registrations in memory and, sealed, in a file on its disk, so a restart, crash or reboot keeps them, and a locked phone is still woken. Turning notifications off takes the phone out of the file within seconds. It

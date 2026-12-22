@@ -23,6 +23,10 @@ import UIKit
 /// make no friends and show no chat. A channel's followers never post: the staff member who invited each one passes the
 /// chains on over their 1:1 chat.
 extension AppModel {
+    /// How long a device that wouldn't hand its chain from as far back as was asked is left alone before it is asked again
+    /// (on top of `keyAskCooldown`).
+    static let chainRefusedPause: TimeInterval = 6 * 3600
+
     /// How far a chain is stepped to answer an ask (an epoch is a few hundred posts at most from one device).
     static let maxChainSteps: UInt32 = 20_000
 
@@ -201,6 +205,8 @@ extension AppModel {
                 continue
             }
             guard let blob = try? GroupSeal.sealDirect(plain, group: gid, epoch: epoch, keys: keys, device: tag) else { continue }
+            // The sessions these were sealed with have moved on: saved before any of it leaves.
+            sealsMade += 1
             shared.outbox.append(GroupOutgoing(sendID: epoch.sendID, days: epoch.days, blob: blob, message: nil, wake: wake,
                                                ephemeral: false, epoch: epoch.number))
         }
@@ -336,11 +342,26 @@ extension AppModel {
             let id = GroupReader.id(epoch: k.epoch, sender: k.sender, device: k.device)
             // Passed on by someone else (a channel's inviter), it stands only once a post its device signed opens with it.
             if shared.reader.start(epoch: k.epoch, sender: k.sender, device: k.device, chain: k.chain, wanted: held[id] ?? [],
-                                   proven: from != nil) { took = true }
-            shared.chainAsked?[id] = nil
+                                   proven: from != nil) {
+                took = true
+                shared.chainAsked?[id] = nil
+            } else if shared.chainAsked?[id] != nil, let waiting = held[id], waiting.allSatisfy({ $0 < k.index }) {
+                // Everything held here is from before the place the answer starts at: the device won't hand its chain from
+                // further back, and asked again it says the same, so the two phones would ask and answer without end. Asked
+                // once more some hours on, no sooner.
+                shared.chainAsked?[id] = Date().addingTimeInterval(Self.chainRefusedPause)
+            }
         }
         data.conversations[i].shared = shared
         return took
+    }
+
+    /// Whether this device's own ask for a session (`pending`) can be given up for theirs, posted at `asked`: ours is older
+    /// than an ask waits before it is made again, and an ask of theirs was already let go for it (`GroupPeer.failedAt`) about
+    /// as long before this one.
+    private static func neverAnswered(_ pending: PendingHandshake, lastLetGo: Date?, asked: Date) -> Bool {
+        guard let lastLetGo, asked.timeIntervalSince(pending.startedAt) > GroupPeer.helloRetry else { return false }
+        return (GroupPeer.helloRetry / 2...GroupPeer.failedWindow).contains(asked.timeIntervalSince(lastLetGo))
     }
 
     /// Direct items in a post from `member`'s `device`: the ones for this device are taken in, and answered. At most
@@ -384,13 +405,18 @@ extension AppModel {
                 }
                 // Both asked at once: the one whose key and device sort first is answered, the other let go. What the one let
                 // go asked for still goes to them, once the session the other ask opens is there.
-                if peer.pending != nil, (keys.publicKey + tag).hex < (member + device).hex {
+                // Unless this device's own ask has gone unanswered a good while and theirs comes a second time: they were
+                // there and answered nothing, so ours never reached them, and waiting for that answer would shut them out.
+                // (A first one is let go as before: a phone back from away often asks before it has read what waits for it.)
+                if let pending = peer.pending, (keys.publicKey + tag).hex < (member + device).hex,
+                   !Self.neverAnswered(pending, lastLetGo: peer.failedAt, asked: deposited ?? Date()) {
+                    let asked = deposited ?? Date()
+                    if asked.timeIntervalSince(pending.startedAt) > GroupPeer.helloRetry,
+                       asked.timeIntervalSince(peer.failedAt ?? .distantPast) > GroupPeer.failedWindow { peer.failedAt = asked }
                     let give = handOver(item.wants ?? [], current: false, to: &peer, at: i)
-                    if !give.isEmpty {
-                        peer.queued = Array(((peer.queued ?? []) + give).suffix(GroupDirectBody.maxEach))
-                        let peers = (data.conversations[i].shared?.peers ?? [:]).merging([id: peer]) { _, new in new }
-                        data.conversations[i].shared?.peers = peers
-                    }
+                    if !give.isEmpty { peer.queued = Array(((peer.queued ?? []) + give).suffix(GroupDirectBody.maxEach)) }
+                    let peers = (data.conversations[i].shared?.peers ?? [:]).merging([id: peer]) { _, new in new }
+                    data.conversations[i].shared?.peers = peers
                     continue
                 }
                 guard let (session, accept) = try? GroupHandshake.accept(hello, group: gid, me: keys, myDevice: tag, them: card, theirDevice: device)
@@ -616,6 +642,13 @@ extension AppModel {
     /// Sessions with devices of people no longer in go; past the cap, the ones unused longest; an ask unanswered for a week
     /// is let go.
     func tendPeers(at i: Int) {
+        // What followers asked for of a chain that never came goes with its epoch: left, two hundred such chains would keep
+        // every later ask from being passed on.
+        if let shared = data.conversations[i].shared, let wants = shared.followerWants {
+            let read = Set(shared.readable.map(\.number))
+            let kept = wants.filter { read.contains(Int($0.key.split(separator: "|").first ?? "") ?? -1) }
+            if kept.count != wants.count { data.conversations[i].shared?.followerWants = kept.isEmpty ? nil : kept }
+        }
         guard let shared = data.conversations[i].shared, var peers = shared.peers, !peers.isEmpty else { return }
         let before = peers
         peers = peers.filter { mayPair($0.value.member, in: shared) }

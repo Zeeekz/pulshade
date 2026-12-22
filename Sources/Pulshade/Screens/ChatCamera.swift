@@ -4,13 +4,37 @@ import AVFoundation
 extension View {
     /// The chat camera, full screen. `taken` gets cleaned JPEGs ready to attach.
     /// `filmed` gets a video, recorded by holding the button or picked from the library, still to be made ready.
-    func chatCamera(isPresented: Binding<Bool>, taken: @escaping ([Data]) -> Void,
+    /// `room` is how many more photos the message takes.
+    func chatCamera(isPresented: Binding<Bool>, room: Int, taken: @escaping ([Data]) -> Void,
                     filmed: @escaping (MemoryClip, ZoomTrack) -> Void = { _, _ in }) -> some View {
         #if os(iOS)
-        fullScreenCover(isPresented: isPresented) { ChatCamera(taken: taken, filmed: filmed) }
+        fullScreenCover(isPresented: isPresented) { ChatCamera(room: room, taken: taken, filmed: filmed) }
         #else
-        sheet(isPresented: isPresented) { ChatCamera(taken: taken, filmed: filmed) } // macOS: test build only
+        sheet(isPresented: isPresented) { ChatCamera(room: room, taken: taken, filmed: filmed) } // macOS: test build only
         #endif
+    }
+}
+
+/// Where the camera's picture would be when there is none: that Pulshade isn't allowed the camera, with the way to
+/// Settings, or that there is no camera; and what can be done `instead`.
+struct CameraUnavailable: View {
+    var refused: Bool
+    var instead: String
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "camera.fill").font(.system(size: 34)).foregroundStyle(Ink.faint)
+            Text(refused ? "Pulshade isn't allowed to use the camera" : "No camera available")
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.text)
+            Text(refused ? "Allow it in Settings, or \(instead)." : "You can \(instead).")
+                .font(.system(size: 13)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
+            if refused {
+                Button("Open Settings") { Platform.openSettings() }
+                    .font(.system(size: 14, weight: .semibold))
+                    .padding(.top, 4)
+            }
+        }
+        .padding(.horizontal, 32)
     }
 }
 
@@ -31,10 +55,16 @@ struct ChatCamera: View {
     /// The shutter is held. Reset when the touch is cancelled (a call, Control Center), which the drag's end never hears.
     @GestureState private var shutterDown = false
     @Environment(\.scenePhase) private var scenePhase
+    /// What wasn't added, said once, and whether the camera closes after it.
+    @State private var note: String?
+    @State private var leaving = false
+    /// How many more photos the message takes.
+    var room = 10
     var taken: ([Data]) -> Void
     var filmed: (MemoryClip, ZoomTrack) -> Void = { _, _ in }
 
     private static let maxSide: CGFloat = 1600
+    private static let full = "This message already has 10 photos. Send it, or remove some, to add more."
 
     var body: some View {
         ZStack {
@@ -43,25 +73,7 @@ struct ChatCamera: View {
                 LayerView(layer: camera.preview).ignoresSafeArea()
                     .accessibilityLabel("Camera preview")
             } else if ready == false {
-                VStack(spacing: 10) {
-                    Image(systemName: "camera.fill").font(.system(size: 34)).foregroundStyle(Ink.faint)
-                    if camera.refused {
-                        Text("Pulshade isn't allowed to use the camera").font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.text)
-                        Text("Allow it in Settings, or choose a photo from your library instead.")
-                            .font(.system(size: 13)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
-                        #if os(iOS)
-                        Button("Open Settings") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                        }
-                        .font(.system(size: 14, weight: .semibold))
-                        .padding(.top, 4)
-                        #endif
-                    } else {
-                        Text("No camera available").font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.text)
-                        Text("Choose a photo from your library instead.").font(.system(size: 13)).foregroundStyle(Ink.dim)
-                    }
-                }
-                .padding(.horizontal, 32)
+                CameraUnavailable(refused: camera.refused, instead: "choose a photo from your library instead")
             }
             VStack {
                 HStack {
@@ -77,14 +89,9 @@ struct ChatCamera: View {
                 }
                 Spacer()
                 HStack(alignment: .center) {
-                    ImagePickButton(maxSide: Self.maxSide, pickedMany: { photos in
-                        taken(photos)
-                        dismiss()
-                    }) {
-                        face("photo.on.rectangle")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Choose photos from your library")
+                    Button(action: pickPhotos) { face("photo.on.rectangle") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Choose photos from your library")
                     Button(action: pickVideo) { face("film") }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Choose a video from your library")
@@ -113,6 +120,9 @@ struct ChatCamera: View {
             ready = await camera.start()
         }
         .onDisappear { closing = true; holdTask?.cancel(); camera.stop() }
+        .alert("Some of it wasn't added", isPresented: Binding(get: { note != nil }, set: { if !$0 { note = nil } })) {
+            Button("OK", role: .cancel) { if leaving { dismiss() } }
+        } message: { Text(note ?? "") }
         .onChange(of: shutterDown) { _, down in
             guard !down else { return }
             // After the drag's own end has had its turn: only a press it never heard about is left.
@@ -226,6 +236,17 @@ struct ChatCamera: View {
         }
     }
 
+    /// Photos from the library, the same way as "Upload media". What couldn't be added is said before the camera closes.
+    private func pickPhotos() {
+        guard room > 0 else { note = Self.full; return }
+        ChatMediaPicker.present(limit: room, maxSide: Self.maxSide) { picked in
+            if !picked.photos.isEmpty { taken(picked.photos) }
+            if let clip = picked.clip { filmed(clip, .none) }
+            let added = !picked.photos.isEmpty || picked.clip != nil
+            if let left = picked.note { leaving = added; note = left } else if added { dismiss() }
+        }
+    }
+
     /// A video from the library, with the photo picker. Held in memory, never copied to a file of ours.
     private func pickVideo() {
         #if os(iOS)
@@ -239,6 +260,7 @@ struct ChatCamera: View {
 
     private func shoot() {
         guard ready == true, !taking else { return }
+        guard room > 0 else { note = Self.full; return }
         taking = true
         Haptics.tick()
         camera.capture { image in

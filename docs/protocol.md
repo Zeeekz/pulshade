@@ -1083,6 +1083,9 @@ storage key (kept in its memory, not on its disk: see below), or public because 
 | Wake-up registrations (Apple push tokens) | Memory, and a sealed file | While the setting is on; dropped after 30 days without renewal (as long as mail waits). A mailbox moved to takes on the registrations of the one moved from. Each mailbox keeps the tokens of the phones that read it (up to 64; a group's mailbox one per member), each with only what the push needs and when it runs out, to the hour. Whoever has the server's memory, or the file and the storage key, can see which mailboxes share a token and which tokens read one group |
 | Mailboxes collected from (so new mailboxes can be kept to a small share) | Memory, and a sealed file | A mailbox id with roughly how much has been collected from it (a power of two), the day it was first collected from for its first week only, and the week it was last used. Forgotten after 12 weeks without a fetch or collection |
 | The name record: for each handle listed or held, a hash of the handle, a hash of its owner's key and the handle together, a count of owner changes and the day of the last; every head ever made, with the one change that made it; the key that signs heads | Disk (sealed) | A leaf goes at the next change to the record once its handle is neither listed nor held; the heads and changes are kept for good and are public; heads carry only the day they were made |
+| Changes to @handles in the last 90 days (claimed, let go, burned, taken down, banned and the like) | Disk (sealed) | 90 days, 20,000 at most. The handle by name, what happened and when (a burn by its day), never whose key. For the operator only, whose admin app keeps a sealed copy as long |
+| Moderation lists (banned handles and accounts, reserved names) and a log of what moderators did | Disk (the lists sealed) | Until changed; the log has no end date. Handles, account keys and actions, never what a report said |
+| Which stamped envelopes reached their phone, and one-time wake-up codes | Memory | The hash in the recall stamp: 7 days. A code: 15 minutes at most |
 | Public @handles and profiles, announcements | Disk | Public by choice. A let-go handle is held for its owner 90 days, then free (a 30-day cool-off if the owner gives up the hold early) |
 | Rate-limit counters, and who left mail on probation | Memory | An hour (a day for daily limits); probation tags 12 to 24 hours. A keyed hash of the address, never the address itself: pseudonymised, and reversible (by trying every address) by whoever holds the server's memory while its key lives |
 | Mailboxes closed by a Burn | Memory | 30 days (as long as mail can wait) |
@@ -1193,7 +1196,10 @@ A **short passcode can be guessed** only on the device itself (because of the Se
 and one Secure Enclave answer per guess, by someone who can run code on the unlocked device (the app's own wait and
 wipe count don't bind them).
 
-How long that takes is an **estimate, not measured on a phone**. Since format 5 of the lock file, one Argon2id run
+How long that takes is **not measured**: it comes down to how fast the Secure Enclave answers. The Argon2id run for a guess
+needs only the salt, which is in the lock file, so it can be done ahead on other computers, many at once; only the
+Secure Enclave's answer has to come from the phone. So assume a 6-digit PIN falls to someone who can run code on the unlocked
+device. For someone who does all of it on the phone, here is an estimate. Since format 5 of the lock file, one Argon2id run
 (128 MiB, 8 passes, one lane) took about 1.1 s of processor time on an Apple M3 under load, against about 0.19 s for
 format 4's 64 MiB and 3 passes; a recent iPhone should be near a second a guess, older ones slower. At a second a
 guess, the million 6-digit PINs take about 11 days on one core, so about 6 days on average to hit the right one, and

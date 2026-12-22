@@ -81,10 +81,13 @@ enum Bridges: String, CaseIterable, Codable {
     /// through. Remembered for the next launch, so a network that needs Snowflake doesn't wait for it every time.
     @discardableResult
     static func switchAuto(toSnowflake: Bool) -> Bool {
-        guard current == .auto else { return false }
-        let now = Saved(choice: .auto, custom: customLines, fallback: toSnowflake)
+        let (before, settled) = look()
+        guard before.choice == .auto else { return false }
+        var now = before
+        now.fallback = toSnowflake
         lock.withLock { cached = now }
-        try? write(now)
+        // Never over a file that couldn't be opened: it may hold someone's own bridges, and nobody asked for this.
+        if settled { try? write(now) }
         let applied = pulshade_tor_set_bridges(Self.lines) >= 0
         RelayClient.closeAll()
         return applied
@@ -109,27 +112,40 @@ enum Bridges: String, CaseIterable, Codable {
     nonisolated(unsafe) static var file = Tor.support.appendingPathComponent("bridges.sealed")
     private static var keys: FileKeys { FileKeys(directory: file.deletingLastPathComponent(), file: file.lastPathComponent) }
 
-    private static var saved: Saved {
+    private static var saved: Saved { look().saved }
+
+    /// What is saved, and whether that is really known. A file that is there but can't be opened just now (an iPhone not
+    /// unlocked since it was switched on) gives the defaults without keeping them, so it is read again next time rather
+    /// than taken for "nothing chosen" until Pulshade quits.
+    private static func look() -> (saved: Saved, settled: Bool) {
         lock.withLock {
-            if let cached { return cached }
-            let loaded = load()
-            cached = loaded
-            return loaded
+            if let cached { return (cached, true) }
+            let (loaded, settled) = load()
+            if settled { cached = loaded }
+            return (loaded, settled)
         }
     }
 
-    private static func load() -> Saved {
+    /// Whether the choice is there but the iPhone won't let its file be read yet. Tor waits for it: started without it, it
+    /// would connect in the open for someone whose own bridges are there to hide that.
+    static var isLocked: Bool {
+        guard !lock.withLock({ cached != nil }), FileManager.default.fileExists(atPath: file.path) else { return false }
+        return (try? Data(contentsOf: file)) == nil
+    }
+
+    private static func load() -> (Saved, settled: Bool) {
         let defaults = UserDefaults.standard
         // Builds before this kept the choice in the preferences file, in the clear: move it into the sealed file.
         // The plaintext copy goes whatever happens next: if it can't be sealed right now, the choice is used from
         // memory for this launch rather than left readable in a plist.
-        var loaded: Saved
+        var loaded: Saved, settled = true
         if let raw = try? Data(contentsOf: file), let key = keys.load().last,
            let box = try? AES.GCM.SealedBox(combined: raw), let plain = try? AES.GCM.open(box, using: key),
            let saved = try? JSONDecoder().decode(Saved.self, from: plain) {
             loaded = saved
         } else {
             loaded = Saved()
+            settled = !FileManager.default.fileExists(atPath: file.path)
         }
         var moved = false
         if let old = defaults.string(forKey: "pulshade.bridges") {
@@ -146,7 +162,7 @@ enum Bridges: String, CaseIterable, Codable {
             _ = try? write(loaded)
             for key in ["pulshade.bridges", "pulshade.bridges.custom", "pulshade.tor"] { defaults.removeObject(forKey: key) }
         }
-        return loaded
+        return (loaded, settled || moved)
     }
 
     /// Keeps a choice for the next launch. Without a Keychain it holds until Pulshade quits, rather than going
@@ -160,6 +176,12 @@ enum Bridges: String, CaseIterable, Codable {
 
     /// The Tor switch, once chosen on this device. Nil if it never was.
     static var torSwitch: Bool? { saved.tor }
+
+    /// The same, with whether it is known yet (`look`).
+    static var knownTorSwitch: (on: Bool?, settled: Bool) {
+        let (saved, settled) = look()
+        return (saved.tor, settled)
+    }
 
     /// Keeps the Tor switch for the next launch, beside the bridge choice.
     static func rememberTor(_ on: Bool) {

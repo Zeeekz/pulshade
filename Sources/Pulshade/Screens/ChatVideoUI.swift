@@ -68,8 +68,7 @@ enum VideoSaver {
         switch outcome {
         case .saved: ("Saved to Photos", "checkmark")
         case .notAllowed: ("Allow saving to Photos in Settings", "lock")
-        case .refused: ("This video couldn't be downloaded", "exclamationmark.triangle")
-        case .failed: ("This video couldn't be downloaded", "exclamationmark.triangle")
+        case .refused, .failed: ("Couldn't save the video. Try again.", "exclamationmark.triangle")
         case .cancelled: nil
         }
     }

@@ -313,6 +313,18 @@ struct FileKeys {
     /// waiting over. A number and nothing else; Burn and Detach delete it.
     private static let attemptsAccount = "failed-attempts"
 
+    /// Whether the Keychain can say what the count is, none included. It can't before the iPhone's first unlock since it was
+    /// switched on.
+    static var attemptsReadable: Bool {
+        #if os(iOS)
+        if inMemory { return true }
+        let status = SecItemCopyMatching(query(attemptsAccount) as CFDictionary, nil)
+        return status == errSecSuccess || status == errSecItemNotFound
+        #else
+        return true
+        #endif
+    }
+
     static func savedAttempts() -> Int {
         guard let raw = read(attemptsAccount, dataProtection: true), raw.count == 4 else { return 0 }
         return Int(raw.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian)

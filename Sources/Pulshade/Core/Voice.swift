@@ -18,20 +18,28 @@ final class VoiceRecorder {
     /// after it has started. Dropped as soon as the recording ends.
     private var raw: RawAudio?
     private var timer: Timer?
+    /// Being started: a second tap meanwhile doesn't start another, and one cancelled meanwhile doesn't start at all.
+    private var starting = false
 
     static func requestPermission() async -> Bool {
         await AVAudioApplication.requestRecordPermission()
     }
 
+    /// False when the microphone can't be used.
     func start() async -> Bool {
-        guard !isRecording, await Self.requestPermission() else { return false }
+        guard !isRecording, !starting else { return true }
+        starting = true
+        defer { starting = false }
+        guard await Self.requestPermission() else { return false }
+        guard starting else { return true }
+        VoicePlayer.shared.stop()
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
         let engine = AVAudioEngine()
         let input = engine.inputNode.outputFormat(forBus: 0)
-        guard input.sampleRate > 0, let stream = AACStream(input: input) else { return false }
+        guard input.sampleRate > 0, let stream = AACStream(input: input) else { SoundSession.release(); return false }
         let raw = RawAudio()
         engine.inputNode.installTap(onBus: 0, bufferSize: 2048, format: input) { buffer, _ in
             stream.append(buffer)
@@ -39,6 +47,7 @@ final class VoiceRecorder {
         }
         do { try engine.start() } catch {
             engine.inputNode.removeTap(onBus: 0)
+            SoundSession.release()
             return false
         }
         self.engine = engine
@@ -86,8 +95,15 @@ final class VoiceRecorder {
     }
 
     func cancel() {
+        starting = false
         stopEngine()
         cleanUp()
+    }
+
+    /// Stops listening (a call has come in) and keeps what was recorded so far, to be sent or thrown away afterwards.
+    func hold() {
+        starting = false
+        stopEngine()
     }
 
     private func stopEngine() {
@@ -97,6 +113,7 @@ final class VoiceRecorder {
         self.engine = nil
         timer?.invalidate()
         timer = nil
+        SoundSession.release()
     }
 
     private func cleanUp() {
@@ -278,13 +295,27 @@ final class AACStream: @unchecked Sendable {
     }
 }
 
+/// Handing the iPhone's sound back when a note is done with it, so music that was paused for it carries on. Not while a
+/// call has it.
+@MainActor
+enum SoundSession {
+    static func release() {
+        #if os(iOS)
+        guard !CallRinger.answeredOnScreen, CallRinger.shared.model?.call == nil else { return }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+    }
+}
+
 /// Plays a note straight from memory.
 @MainActor
 @Observable
 final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     static let shared = VoicePlayer()
 
+    /// The note being played, or paused part way.
     private(set) var playing: UUID?
+    private(set) var paused = false
     private(set) var progress: Double = 0
     /// How fast notes play: 1x, 1.5x or 2x. It stays where you left it, like Telegram's.
     private(set) var rate: Float = 1
@@ -294,20 +325,27 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
     /// Steps 1x, then 1.5x, then 2x, then back to 1x; a note already playing speeds up straight away.
     func cycleRate() {
         rate = rate < 1.25 ? 1.5 : (rate < 1.75 ? 2 : 1)
-        player?.rate = rate
+        // Setting the rate of a paused note would start it again; it is set when it carries on.
+        if !paused { player?.rate = rate }
     }
 
+    /// Plays a note, pauses the one playing, or carries on with the one paused.
     func toggle(_ note: VoiceNote, id: UUID) {
-        if playing == id {
-            stop()
+        if playing == id, let player {
+            if paused {
+                takeSound()
+                player.rate = rate
+                paused = !player.play()
+            } else {
+                player.pause()
+                paused = true
+                SoundSession.release()
+            }
             return
         }
-        stop()
-        #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        #endif
-        guard let player = try? AVAudioPlayer(data: note.audio) else { return }
+        halt()
+        takeSound()
+        guard let player = try? AVAudioPlayer(data: note.audio) else { SoundSession.release(); return }
         player.delegate = self
         player.enableRate = true
         player.rate = rate
@@ -316,23 +354,41 @@ final class VoicePlayer: NSObject, AVAudioPlayerDelegate {
         playing = id
         timer = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, let p = self.player, p.duration > 0 else { return }
+                guard let self, let p = self.player, p.duration > 0, !self.paused else { return }
                 self.progress = p.currentTime / p.duration
+                // Stopped by the system (a phone call, an alarm): it shows as paused, and a tap carries on.
+                if !p.isPlaying { self.paused = true }
             }
         }
     }
 
     func stop() {
+        guard player != nil else { return }
+        halt()
+        SoundSession.release()
+    }
+
+    private func takeSound() {
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
+    }
+
+    private func halt() {
         player?.stop()
         player = nil
         timer?.invalidate()
         timer = nil
         playing = nil
+        paused = false
         progress = 0
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.stop() }
+        let finished = ObjectIdentifier(player)
+        // Only if it is still the one playing: another note may have been started meanwhile.
+        Task { @MainActor in if self.player.map(ObjectIdentifier.init) == finished { self.stop() } }
     }
 }
 

@@ -223,12 +223,15 @@ enum AnnouncementWatch {
         return fresh
     }
 
+    /// The address the relay is asked at: over Tor or directly, as this phone connects.
+    private static var relay: URL? {
+        Invite.allowedRelay(AppData.defaultRelay).flatMap { URL(string: Invite.route($0, overTor: Tor.enabled)) }
+    }
+
     /// Asks the relay once. False if it couldn't be reached, so the caller can try again sooner.
     @discardableResult
     static func check() async -> Bool {
-        guard let settings,
-              let relay = Invite.allowedRelay(AppData.defaultRelay).map({ Invite.route($0, overTor: Tor.enabled) }),
-              let url = URL(string: relay) else { return true }
+        guard let settings, let url = relay else { return true }
         let client = RelayClient(base: url, lane: "announcements-watch")
         let answer: (list: [Announcement], version: String?)?
         do { answer = try await client.announcements(since: saved.version) } catch { return false }
@@ -275,12 +278,20 @@ enum AnnouncementWatch {
     /// One wake: Tor's port opened again (iOS shut it while suspended), then a check or two in the half minute iOS
     /// allows. A route into the onion service can stall, so a second try gets a fresh one.
     private static func run(_ task: BGAppRefreshTask) {
+        // No account has been opened here (a fresh install, or after a Detach or Burn): there is nobody to tell, and
+        // nothing connects, Tor least of all, before its owner has chosen how. The next account asks for wakes again.
+        guard settings != nil, let url = relay else {
+            // Unless it's only that the file can't be opened just now.
+            if cached == nil { schedule() }
+            return task.setTaskCompleted(success: true)
+        }
         schedule()
         // Install the expiration handler before the work starts, so a wake that expires immediately still cancels it.
         let box = TaskBox()
         task.expirationHandler = { box.task?.cancel() }
         box.task = Task { @MainActor in
-            await Task.detached { Tor.start(); Tor.wake() }.value
+            // Only where Tor is used: on a direct connection it would show the network a Tor user who isn't one.
+            if Tor.uses(url) { await Task.detached { Tor.start(); Tor.wake() }.value }
             RelayClient.closeAll()
             var reached = await check()
             if !reached, !Task.isCancelled { reached = await check() }

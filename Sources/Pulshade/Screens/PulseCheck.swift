@@ -14,6 +14,8 @@ struct PulseCheckView: View {
 
     @State private var scanner = QRScanner()
     @State private var scanning = false
+    /// The camera couldn't be used to scan.
+    @State private var cameraOff = false
     @State private var result: Bool?
 
     private var mine: String { model.me(persona)?.fingerprint ?? "" }
@@ -85,6 +87,14 @@ struct PulseCheckView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                if cameraOff {
+                    ProblemText("PULSHADE can't use the camera. Allow it in Settings, or compare the 60 digits by eye.")
+                        .multilineTextAlignment(.center)
+                    Button("Open Settings") { Platform.openSettings() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.accent)
+                }
+
                 if let result {
                     HStack(spacing: 8) {
                         Image(systemName: result ? "checkmark.seal.fill" : "xmark.octagon.fill")
@@ -101,7 +111,7 @@ struct PulseCheckView: View {
                         .help(scanning ? "Show my code" : "Scan their screen")
                         .accessibilityLabel(scanning ? "Show my code" : "Scan their screen")
                     if verified {
-                        Button { model.setVerified(fingerprint, false); result = nil } label: { Image(systemName: "seal") }
+                        Button { model.setVerified(fingerprint, false, persona: persona); result = nil } label: { Image(systemName: "seal") }
                             .buttonStyle(IconButtonStyle(size: 50))
                             .help("Remove verification")
                             .accessibilityLabel("Remove verification")
@@ -133,7 +143,8 @@ struct PulseCheckView: View {
         } else {
             result = nil
             outdated = false
-            Task { if await scanner.start() { scanning = true } }
+            cameraOff = false
+            Task { if await scanner.start() { scanning = true } else { cameraOff = true } }
         }
     }
 
@@ -141,7 +152,7 @@ struct PulseCheckView: View {
         // Without their post-quantum keys the code doesn't cover them, so it can't vouch for this contact.
         let match = match && contact?.pq != nil
         withAnimation(.snappy) { result = match }
-        if match { model.setVerified(fingerprint, true) }
+        if match { model.setVerified(fingerprint, true, persona: persona) }
     }
 }
 

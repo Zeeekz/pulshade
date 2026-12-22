@@ -1,9 +1,6 @@
 # Privacy Policy
 
-**DRAFT. Not legal advice. Have a lawyer review this, fill in the bracketed parts and check it against the
-law where you live and where the app is sold before publishing.**
-
-Last updated: [date]
+Last updated: 22 December 2026
 
 Pulshade is made by Zeekz ("we", "us"). This policy says what Pulshade does with information. It is written to match
 how the app and server really work, which you can check for the app in its open source code (the server's code is not
@@ -18,30 +15,38 @@ to use Pulshade, and over Tor the server never sees your IP address. We don't se
 
 **Everything private is encrypted, on our servers and on your phone.** We take every precaution we can for your
 privacy: every message has its own fresh key, sizes are padded, there are no accounts or phone numbers, the server keeps
-no logs, and what is stored is sealed so we can't read it. Everything we store is encrypted so that we can't
+no log of requests, and what is stored is sealed so we can't read it. Everything we store is encrypted so that we can't
 read it, public because you chose to make it public, or one of the server's own working records in the table below
-(the wake-up token, for example), which are sealed with the server's own key. Even the server's own files are sealed,
+(the wake-up token, for example), which are sealed with the server's own key (all but one, which the table names). Even the server's own files are sealed,
 with a key that is kept in its memory, not on its disk (a new server's key is on its disk until we move it). Here is every kind of thing, in plain words:
 
 | What | Where it is kept | How long | Can we read it? |
 | --- | --- | --- | --- |
-| **Messages** (text, receipts, calls' set-up) | The server's disk, sealed in segments that each have a key of their own (the server keeps no second copy of messages in its memory; typing and presence signals are the only things it holds in memory alone) | Until the other person's phone collects it, or 30 days (if the server runs short of room, messages that have waited more than a week go first). When it is collected, the key of any segment with nothing else waiting in it is forgotten and its file is overwritten and deleted at once; a segment that still holds someone else's waiting mail is rewritten without the collected mail once at least half of it is collected mail. Messages in a group are different: they stay, sealed, for up to 7 days whoever has read them | No. Sealed on your phone with keys only you and they have. |
-| **Files and chat videos you send** (files up to 100 MB; videos a few MB) | The server's disk, in pieces | Erased when you delete the message, or after 30 days at most (7 days in groups); in a one-to-one chat also the moment the other person's phone has downloaded it | No. Sealed on your phone with a key that travels only inside the encrypted message, and sealed a second time by the server with a key of its own. Its name and type are inside the encrypted message, so we don't even know those. |
+| **Messages** (text, receipts, calls' set-up, typing and "online" signals) | The server's disk, sealed in segments that each have a key of their own (the server keeps no second copy of messages in its memory) | Until the other person's phone collects it, or 30 days (if the server runs short of room, messages that have waited more than a week go first). A mailbox no phone has ever collected from, such as a new invite's, keeps mail for 2 days, or half a day if made-up mailboxes are filling the server. When it is collected, the key of any segment with nothing else waiting in it is forgotten and its file is overwritten and deleted at once; a segment that still holds someone else's waiting mail is rewritten without the collected mail once at least half of it is collected mail. Messages in a group are different: they stay, sealed, for up to 7 days whoever has read them | No. Sealed on your phone with keys only you and they have. |
+| **Files, chat videos, and bigger photos and voice notes you send** (files up to 100 MB; the rest a few MB) | The server's disk, in pieces | Erased when you delete the message, or after 30 days at most (7 days in groups; if the server runs short of room, files older than a week go first). In a one-to-one chat it usually goes sooner: once the other person's phone has it and your own Pulshade has done its part, as explained below the table | No. Sealed on your phone with a key that travels only inside the encrypted message, and sealed a second time by the server with a key of its own. Its name and type are inside the encrypted message, so we don't even know those. |
 | **Video stories** (a few MB) | The server's disk, one copy for everyone | Until the story's timer runs out (then overwritten and erased), or sooner if you delete the story | No. The same two layers of encryption. |
 | **Backup** (profile, contacts, groups and settings; never chats themselves or the keys for any chat, so mail sent while you were logged out can't be opened afterwards) | The server's disk | Until you switch it off, Burn, or 180 days without an update | No. Sealed with a key only your recovery code makes. |
 | **Spare keys** (up to three per friend, so a friend who logs back in or whose keys need mending can write to you straight away) | The server's disk, in the sealed-backup store | One-time ones erased by your friend when they use one, all of them by you when you remove that friend; otherwise replaced every 5 to 10 days, and 180 days without an update at most | No. Only you and that friend can work out where it is or open it, and it holds no message. |
 | **Group link previews** (one per join link an admin makes) | The server's disk, in the sealed-backup store | Rewritten while the link is in use; erased when the link is reset or deleted; 180 days without an update at most | No. Only people who have the link can find or open it. It holds the group's name, picture, description and size, which anyone with the link can see. |
-| **Public @handle and profile** (only if you choose one) | The server's disk | Until you let it go. The server also keeps a public record of every change to a handle (claimed, moved to another key, let go), as hashes and not as the name or key, and that record is kept for good | Yes, it is public by your choice. |
+| **Public @handle and profile** (only if you choose one) | The server's disk | Until you let it go. The server also keeps a public record of every change to a handle (claimed, moved to another key, let go), as hashes and not as the name or key, and that record is kept for good | Yes, it is public by your choice. Anyone who guesses a handle can see the days on which it changed owner. |
+| **Recent changes to @handles** (claimed, let go, burned, taken down, banned and the like) | The server's disk, sealed with its own key, and a sealed copy on our own computer | 90 days | Yes, only us: the handle, what happened and when (for a burn, only the day). Not whose it was. |
+| **What was done about abuse** (banned handles and accounts, and a note of each step taken) | The server's disk (the lists sealed; the note of what someone helping us did is not), and our own computer | Bans until they are lifted; the notes may be kept longer | Yes, only us: the handle or account key and the step taken, never what a report said. |
 | **Collectibles you hold** | The server's disk | Until you let them go or Burn | They're not secret: the item, its number and the key that holds it. |
 | **Collectible gifts waiting to be opened** | The server's disk | Until opened or taken back, 30 days at most | The item, its number and a hash of the gift's one-time code; not who sent it or who it's for. A server that logged requests could match the opening to the sending and so link the two collector keys; ours keeps no such log. |
 | **The server's own records and keys** (handle directory, held handles, moderation lists, announcements, the collectibles list and records; its push, onion and collectible-signing keys) | The server's disk | While the service runs | Only the server, which needs them to work. Sealed with its storage key, which is held in the server's memory and on our own computer, not on the server's disk; after a reboot the server stays locked until we unlock it. A new server's key is on its disk until we move it into memory, and a deleted copy can survive on a disk, so the server can seal everything again with a new key that was never on the disk. The admin password is kept only as a hash. |
 | **Wake-up token** (while notifications are on, which is the default) | The server's memory, and a sealed file on its disk | While notifications are on (gone within seconds of turning them off; dropped after 30 days without a renewal) | It is your phone's device token, kept with the mailboxes it wakes you for (your chats, your groups and your @handle's request mailbox), and when it runs out, to the hour, with the alert tone you picked and, for calls, a call token. Whoever runs or seizes the server can see which mailboxes belong to one phone, and which phones read one group. |
+| **Short-lived notes** | The server's memory only | Which messages have reached a phone: up to 7 days, as a code the sender's app made up, so it can show "delivered". One-time codes of wake-ups: 15 minutes. Mailboxes closed by a Burn: 30 days. Request counts: an hour, or a day for daily limits | They name no person, message or address. |
 | **Which mailboxes have been collected from** (so made-up mailboxes can't fill the server) | The server's memory, and a sealed file on its disk | 12 weeks after your phone last fetched from it | A mailbox id with roughly how much has been collected from it, the day it was first used (for its first week only) and the week it was last used. No name, address or message. |
 
-Photos, voice notes and text travel inside the encrypted message itself, so they wait like any message: sealed on the server's disk, until collected.
+Text, and small photos and voice notes (up to about 48 KB), travel inside the encrypted message itself, so they wait like any
+message: sealed on the server's disk, until collected. Bigger photos and voice notes are kept the way files are, when the
+other person's app can take them that way.
 
-A file you are sent in a one-to-one chat is erased from the server as soon as your phone has it. Your phone does not keep received files:
-you open it once, from memory, and "Save a copy" is how you keep it. A chat video is kept in your chat.
+A file in a one-to-one chat is erased from the server once two things have happened: the other person's phone has it, and
+the phone that sent it has told the server that nobody else is waiting for it. It does the second at a random moment in the
+six hours after sending, or when Pulshade is next open on it, so that the server can't count how many people a file
+went to. If the sender doesn't open Pulshade again, the file stays, sealed, for 30 days at most. Your phone does not keep received files:
+you open it once, from memory, and "Save a copy" is how you keep it. Photos, voice notes and chat videos are kept in your chat.
 
 Your phone keeps what you receive in memory and in its own encrypted vault. A file someone sends you is fetched into
 your phone's memory when you open it and is never written to the phone's disk by Pulshade, unless you choose
@@ -69,16 +74,20 @@ videos can carry details of their own that Pulshade can't remove, and the app sa
 see your recovery code, your passcode, your keys or your contacts.
 
 **Messages and calls.** These are encrypted on your device before they leave it. Our server only passes on sealed
-envelopes, padded to a few fixed sizes. We can't read them. Envelopes wait on the server's disk, sealed in segment files that each have a key of their own (the keys are kept in a file sealed with the server's storage key, which is kept in its memory, not on its disk). They are deleted once collected (the file that held them is overwritten and removed at once, or, if it still holds someone else's waiting mail, rewritten without the collected mail once at least half of it is collected mail) or after 30 days, and are not logged.
+envelopes, padded to a few fixed sizes. We can't read them. Envelopes wait on the server's disk, sealed in segment files that each have a key of their own (the keys are kept in a file sealed with the server's storage key, which is kept in its memory, not on its disk). They are deleted once collected (the file that held them is overwritten and removed at once, or, if it still holds someone else's waiting mail, rewritten without the collected mail once at least half of it is collected mail) or after 30 days (2 days in a mailbox no phone has ever collected from), and are not logged.
 
 **Files.** A file you send is encrypted on your device in pieces, with a fresh key that is sent only inside the
 end-to-end encrypted message, and uploaded once to our server, which seals it again and keeps it on its disk until
-you delete the message or 30 days pass (7 days in groups). We can't open it. See "What is stored on our servers" above.
+you delete the message, everyone it was for has it (see above) or 30 days pass (7 days in groups). We can't open it. See "What is stored on our servers" above.
 
 **Public handles and profiles (only if you choose them).** If you claim a public @handle, its name, your picture and
 banner and the key it belongs to are stored on our server so anyone can look it up. This is public by your choice.
 A handle you let go of is held for a while so nobody else can take it straight away; a burned account's handles are
-retired and no longer tied to anyone.
+retired and no longer tied to anyone. So that the server can't quietly hand out a different key for a handle, it keeps a
+signed, public record of every change to every handle, and the app checks each lookup against it. The record holds hashes, not
+names or keys, but it is kept for good: anyone who guesses a handle can see the days on which it changed owner, also after you
+let it go. Apart from that record, which anyone can check, the server keeps a list for us of what happened to each handle in the last 90 days, by
+name and time but not by whom, to help with abuse and disputes over names. It isn't public.
 
 **Backup (on by default, switch in Settings).** So that Detaching a device can be instant, the app keeps an
 encrypted copy of your profile, contacts, groups, personas and settings on the server, saved again a few minutes
@@ -107,7 +116,10 @@ Removing a friend erases yours for them. Otherwise each is replaced every 5 to 1
 (after a Burn, say) is erased after 180 days; it is no use to anyone without your keys.
 
 **Reports.** If you report something, the report is sealed so that only Pulshade Admin can read it. It is sent from a
-throwaway key and carries your handle only if you add it.
+throwaway key and carries your handle only if you add it. It says who is reported (their account key, name and handle), the
+reason and what you wrote. It waits, sealed, on the server until we pick it up (30 days at most) and is then kept, sealed, on
+our own computer for up to 90 days, or a month after it is dealt with. Older ones are erased when our tool is running or
+next opened. If someone helps us with reports, the list is shared with them, sealed, through the server.
 
 **Network information.** Over Tor, the server sees a made-up address for each connection, not your IP address. If you
 connect on Fast (set at the start unless you choose Tor, and changeable in Settings), the server sees your IP address and roughly where you are, and your personas could be tied
@@ -141,9 +153,7 @@ it goes.
 
 We handle only what is needed to carry your sealed messages and files, keep the backup you switch on and show the
 public handles people choose to publish, and to keep the service safe from abuse (the hourly-salted
-request counts above). We have no other purpose for it, and no use for it in advertising or profiling.
-[Lawyer: where the law requires a stated legal basis, this is most likely legitimate interests; confirm and
-word it for each region.]
+request counts, the list of handle changes and the reports above). We have no other purpose for it, and no use for it in advertising or profiling.
 
 ## Who may see it
 
@@ -154,8 +164,8 @@ word it for each region.]
   could take it offline. Its disk holds nothing readable, because the key that opens the server's files is kept in memory, not
   stored there (a new server's key is on its disk until we move it, as the table says). Like anyone who controls a running computer, the host could in principle read its memory, which is why
   everything personal is sealed on your phone first.
-- **Law enforcement and other legal requests.** We can only hand over what we hold, and what we hold is sealed or
-  public, as the table above shows. We have no message content, no account identity, no phone numbers or emails, no
+- **Law enforcement and other legal requests.** We can only hand over what we hold, and what we hold is sealed,
+  public or one of the server's own records, as the table above shows. We have no message content, no account identity, no phone numbers or emails, no
   contact lists and no request logs to give. If a lawful order arrives we will review it, answer it only as far as the
   law requires, and tell the person it concerns whenever we are allowed to and can reach them.
 - **Nobody else.** We don't sell, rent or share your information with advertisers or data brokers.
@@ -207,20 +217,21 @@ word it for each region.]
   messages); the Burn screen says so. Messages already collected by a friend's phone can't be taken
   back, though an up-to-date Pulshade on their side forgets you and everything you sent.
 - Because we hold no account details about you, we usually can't tell which data is yours. For a public handle, contact
-  us at [contact address] and we'll act on what we can verify.
+  us at support@pulshade.com and we'll act on what we can verify.
 - **If you live in the EU, UK or a similar region**, you may have rights to access, correct and delete your data,
   to move it, to restrict or object to how it is used, and to complain to your data-protection authority. We can't
   look up what we can't link to you, and the above is what we hold. The tools that answer most of these are already in
-  the app: you can see and edit your own profile, turn the backup off, and Burn erases what we hold for you (except the public record of handle changes, and group posts still waiting, which run out within 7 days). For a
-  public handle, ask us as above. [Lawyer: confirm controller details and any representative needed
-  in the EU or UK.]
-- **How long things are kept**, in one place: messages up to 30 days, sealed on the server's disk; files up to 30 days (7 in groups); the backup
-  until you switch it off or Burn, or 180 days after its last update; handles until you let them go;
+  the app: you can see and edit your own profile, turn the backup off, and Burn erases what we hold for you (except the public record of handle changes, our 90-day list of them, reports and bans, and group posts still waiting, which run out within 7 days). For a
+  public handle, ask us as above.
+- **How long things are kept**, in one place: messages up to 30 days, sealed on the server's disk (2 days in a mailbox never collected from);
+  files, and bigger photos and voice notes, up to 30 days (7 in groups); the backup
+  until you switch it off or Burn, or 180 days after its last update; handles until you let them go; the list of changes to handles, 90 days (the
+  public record of them, as hashes, for good); reports up to 90 days after we pick them up;
   the wake-up token while notifications are on; and request counts for an hour (a day for daily limits). Nothing is kept "just in case".
 
 ## Children
 
-Pulshade is not for children under [13 / 16 / your age rating]. We don't knowingly collect their information and, with
+Pulshade is not for children under 16. We don't knowingly collect their information and, with
 no accounts, can't tell who is a child. If you think a child is using Pulshade, contact us.
 
 ## Changes
@@ -228,6 +239,12 @@ no accounts, can't tell who is a child. If you think a child is using Pulshade, 
 If we change this policy we'll update the date above, add a line to the list below and tell people in the app's
 announcements. The code and documentation show what the app does at any time.
 
+- **22 December 2026 (corrections):** some descriptions here didn't match how Pulshade works, and now do. A file in a
+  one-to-one chat is not erased the moment the other phone has it, but once the sending phone has also done its part, 30 days at most.
+  Bigger photos and voice notes are kept the way files are, not inside the message. Typing and "online" signals wait on
+  the server's disk, sealed, like messages, not in its memory alone. A mailbox nobody has collected from yet keeps mail for 2 days. Added: the 90-day list of changes to
+  handles, the server's short-lived notes, how long reports are kept, and what was done about abuse. On the website, the text about Fast
+  also now says that it is the connection chosen at the start unless you choose Tor, and the note on what an unfinished Burn leaves on the phone is complete.
 - **Build 29 (1.1.2):** when someone clears a chat with you, or gets their account back on a new phone, messages of yours
   that haven't reached them stay on your phone and are sent again, instead of being cleared with the rest. A recovered
   account asks its groups for what was said since the first post it can't open, to the hour, so the members' phones learn
@@ -276,7 +293,7 @@ announcements. The code and documentation show what the app does at any time.
   sent as files lose their hidden details and their name; the wake-up token's link to your mailboxes, and that it outlives
   a Burn on an iPhone, are said plainly.
 - **Build 22:** a one-time spare key is erased by the server as it is handed out, so it can't be used twice; the server
-  can seal everything it keeps again with a new storage key; the side files kept beside a encrypted backup are sealed by
+  can seal everything it keeps again with a new storage key; the side files kept beside an encrypted backup are sealed by
   the server too. Corrected: the server's storage key is kept off its disk once we move it into memory, not from the
   start (a new server's key is on its disk until then).
   The passcode is stretched with Argon2id and checked with the device's Secure Enclave on every try; the
@@ -305,4 +322,4 @@ announcements. The code and documentation show what the app does at any time.
 
 ## Contact
 
-[Name or company, address if required], [contact address]
+Zeekz, support@pulshade.com

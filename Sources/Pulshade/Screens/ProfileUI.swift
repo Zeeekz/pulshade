@@ -829,8 +829,6 @@ struct FoundProfileView: View {
     var profile: DirectoryProfile
     var openChat: (Conversation.ID) -> Void
 
-    @State private var addingNote = false
-    @State private var note = ""
     @State private var justSent = false
     @State private var reporting: ReportSubject?
     /// Their other handles, confirmed.
@@ -897,7 +895,6 @@ struct FoundProfileView: View {
         .frame(maxWidth: .infinity)
         .sheet(item: $reporting) { ReportSheet(subject: $0) }
         .animation(.snappy, value: requested)
-        .animation(.snappy, value: addingNote)
     }
 
     @ViewBuilder private var actions: some View {
@@ -920,7 +917,7 @@ struct FoundProfileView: View {
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Ink.dim)
             }
-        } else if requested {
+        } else {
             VStack(spacing: 10) {
                 ProfileStatusPill(title: "Request sent", symbol: "checkmark.circle.fill")
                 Text("Once they accept, your chat opens.")
@@ -940,31 +937,12 @@ struct FoundProfileView: View {
                 .foregroundStyle(Ink.dim)
             }
             .transition(.opacity.combined(with: .scale(scale: 0.96)))
-        } else {
-            VStack(spacing: 10) {
-                ProfilePrimaryButton(title: "Add friend", symbol: "person.crop.circle.badge.plus", action: add)
-                if addingNote {
-                    TextField("", text: $note, prompt: Text("A note with your request").foregroundStyle(Ink.faint), axis: .vertical)
-                        .textFieldStyle(LargeFieldStyle())
-                        .autocorrectionDisabled()
-                        .lineLimit(1...3)
-                        .onSubmit(add)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                } else {
-                    Button("Add a note") { addingNote = true }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Ink.dim)
-                }
-            }
         }
     }
 
     private func add() {
-        guard model.sendRequest(to: profile, note: note) != nil else { return }
+        guard model.sendRequest(to: profile, note: "") != nil else { return }
         Haptics.tick()
-        note = ""
-        addingNote = false
         justSent = true
     }
 }

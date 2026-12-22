@@ -500,7 +500,8 @@ extension AppModel {
         }
         guard let i = groupIndex(group, persona: sender.persona), var shared = data.conversations[i].shared, !shared.gone,
               let asked = shared.invited[sender.fingerprint] ?? shared.staffInvited?[sender.fingerprint],
-              Date().timeIntervalSince(asked) < Self.inviteLife, card.verified(group: group),
+              // By when they answered, not when it is read here: this phone may have been off for days since.
+              (handlingSentAt.map { min(RelayClock.local($0), Date()) } ?? Date()).timeIntervalSince(asked) < Self.inviteLife, card.verified(group: group),
               let keys = memberKeys(sender.persona, group: group), shared.settings.isAdmin(keys.publicKey) else { return }
         // A key an admin banned doesn't come in through an old invitation: the ask is dropped and nothing is added.
         if shared.links?.bans.contains(card.signingKey) == true {

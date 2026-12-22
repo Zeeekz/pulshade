@@ -11,15 +11,15 @@ build=${1:?Give the build number, higher than the last upload: ./scripts/testfli
 [[ -f ios/Local.xcconfig ]] || { echo "Put your signing team in ios/Local.xcconfig: DEVELOPMENT_TEAM = <team id>"; exit 1; }
 
 # Friends' phones use the same relay the install script points a phone at.
-relay="http://$(cat relay/pulshade-onion/hostname 2>/dev/null)"
+relay="http://$(cat relay/pulshade-onion/hostname 2>/dev/null || true)"
 [[ "$relay" != "http://" ]] || { echo "No relay/pulshade-onion/hostname: the build would have no relay to reach."; exit 1; }
 
 # A release must carry the relay's certificate pin and direct address: an empty one would ship a build that can't
 # check, or can't reach, the relay.
-pin="${PULSHADE_RELAY_PIN:-$(cat relay/relay-pin 2>/dev/null)}"
-direct="${PULSHADE_RELAY_DIRECT:-$(cat relay/direct-address 2>/dev/null)}"
+pin="${PULSHADE_RELAY_PIN:-$(cat relay/relay-pin 2>/dev/null || true)}"
+direct="${PULSHADE_RELAY_DIRECT:-$(cat relay/direct-address 2>/dev/null || true)}"
 # And the key the relay signs its name record with (`GET /v1/names/key`, saved in relay/record-key).
-record_key="${PULSHADE_RECORD_KEY:-$(cat relay/record-key 2>/dev/null)}"
+record_key="${PULSHADE_RECORD_KEY:-$(cat relay/record-key 2>/dev/null || true)}"
 [[ -n "$record_key" ]] || { echo "No record key (relay/record-key or PULSHADE_RECORD_KEY): refusing to upload a release that can't check the name record's signatures."; exit 1; }
 # The outside witnesses of the name record, once there are any (relay/witnesses: the record's name, how many have to
 # sign, then each witness's key, on one line). Without the file the build asks for no witnessing.
@@ -27,7 +27,7 @@ witnesses="${PULSHADE_WITNESSES:-$(cat relay/witnesses 2>/dev/null || true)}"
 [[ -n "$pin" ]] || { echo "No relay pin (relay/relay-pin or PULSHADE_RELAY_PIN): refusing to upload a release without it."; exit 1; }
 [[ -n "$direct" ]] || { echo "No direct address (relay/direct-address or PULSHADE_RELAY_DIRECT): refusing to upload a release without it."; exit 1; }
 # A release with no admin key would ship with announcement and report authenticity checks silently off.
-admin_key="${PULSHADE_ADMIN_KEY:-$(cat relay/admin-key.pub 2>/dev/null)}"
+admin_key="${PULSHADE_ADMIN_KEY:-$(cat relay/admin-key.pub 2>/dev/null || true)}"
 [[ -n "$admin_key" ]] || { echo "No admin key (relay/admin-key.pub or PULSHADE_ADMIN_KEY): refusing to ship without it."; exit 1; }
 
 out=build/testflight

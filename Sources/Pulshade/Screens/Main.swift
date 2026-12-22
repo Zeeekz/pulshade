@@ -50,6 +50,7 @@ struct MainView: View {
             let count = model.setAsideNotice ?? 0
             Text("\(count == 1 ? "One saved item" : "\(count) saved items") couldn't be read by this version, so \(count == 1 ? "it was" : "they were") kept aside safely on this iPhone. Updating PULSHADE may bring \(count == 1 ? "it" : "them") back.")
         }
+        .microphoneAlert(Binding(get: { model.callProblem }, set: { model.callProblem = $0 }))
         .overlay { CallView() }
         .overlay { PersonaSwitchOverlay() }
         .animation(.smooth(duration: 0.3), value: model.call == nil)
@@ -671,6 +672,8 @@ private struct ChatList: View {
         #endif
         .onChange(of: filter) { picked = []; opened = nil }
         .onChange(of: searching) { picked = []; opened = nil }
+        // Chats picked as one persona aren't in the list of the next: Delete would have acted on chats out of sight.
+        .onChange(of: model.activePersona) { picked = []; opened = nil; confirmDeleteMany = [] }
         .onChange(of: model.archivedConversations.isEmpty) { _, empty in
             if empty, showingArchive { withAnimation(.snappy) { showingArchive = false } }
         }
@@ -811,7 +814,7 @@ private struct ChatList: View {
                     .background(dx < 0 ? Ink.base : .clear)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(c.title)
+            .accessibilityLabel(ChatRow.spoken(c, model: model))
             .offset(x: dx)
         }
         .clipShape(.rect(cornerRadius: 10))
@@ -1267,6 +1270,24 @@ struct ChatRow: View {
         return model.friendStories.first { $0.author == fp }?.stories ?? []
     }
 
+    /// What the row says, for VoiceOver: who it is, the warning when they aren't who they seem, what's unread, the last
+    /// message and when it came.
+    static func spoken(_ c: Conversation, model: AppModel) -> String {
+        var parts = [c.title]
+        if let real = model.lookalike(in: c) { parts.append("Not your contact \(real)") }
+        if c.unread > 0 { parts.append("\(c.unread) unread") }
+        if let last = c.messages.last {
+            let words = model.foldedAsBlocked(last, in: c) ? "Message from someone you blocked" : AppModel.snippet(of: last)
+            parts.append(last.isMine ? "You: \(words)" : words)
+        } else {
+            parts.append("No messages yet")
+        }
+        parts.append(c.lastActivity.chatStamp)
+        if c.pinned { parts.append("Pinned") }
+        if c.muted { parts.append("Muted") }
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
         let c = conversation
         let stories = stories
@@ -1367,12 +1388,12 @@ struct ChatRow: View {
                             .foregroundStyle(Ink.faint)
                             .lineLimit(1)
                     } else if let last = c.messages.last {
-                        if last.image != nil { Image(systemName: "photo").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
+                        if last.isVideo || last.image != nil { Image(systemName: last.isVideo ? "video" : "photo").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
                         if last.voice != nil { Image(systemName: "waveform").font(.system(size: lineSize - 2)).foregroundStyle(Ink.dim) }
                         if last.hasTimer || c.disappearAfter != nil {
                             Image(systemName: "timer").font(.system(size: 10)).foregroundStyle(Ink.faint)
                         }
-                        Text(last.poll != nil ? AppModel.snippet(of: last) : last.text.isEmpty ? (last.voice != nil ? "Voice message" : (last.image != nil || last.imageFile != nil) ? "Photo" : "") : last.text)
+                        Text(AppModel.snippet(of: last))
                             .font(.system(size: lineSize))
                             .foregroundStyle(Ink.dim)
                             .lineLimit(1)

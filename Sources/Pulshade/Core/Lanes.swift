@@ -35,10 +35,6 @@ enum Lanes {
         return bucket == 0 ? base : "\(base)/\(bucket)"
     }
 
-    /// The lane a shared group is read on: its own while there are few enough, otherwise one shared with other groups.
-    /// `slot` is the group's place among this device's groups (see `AppModel.groupLanes`).
-    static func groupReadLane(slot: Int) -> String { "group/\(slot)" }
-
     /// The lane a shared group's posts go out on, before `SendLanes` gives it its current circuit.
     static func groupSendLane(_ convo: UUID) -> String { "gsend|" + convo.uuidString }
 

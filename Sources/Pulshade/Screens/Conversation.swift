@@ -43,6 +43,8 @@ struct ConversationView: View {
     /// Their picture at full size, opened from the header on the phone.
     @State private var headerPicture: Data?
     @State private var recorder = VoiceRecorder()
+    /// Why a recording didn't start.
+    @State private var micProblem: String?
     /// The note being recorded is to go out in a computer voice instead of yours.
     @State private var anonymise = false
     /// An anonymous note being turned into text and read out by the computer voice.
@@ -139,6 +141,8 @@ struct ConversationView: View {
             .background { ChatBackdrop(background: model.data.chatBackground.with(c.backdrop), theme: model.theme).equatable().ignoresSafeArea() }
             .onAppear {
                 takeFind(c)
+                // What was being written here when the chat was left, or Pulshade locked over it.
+                if draft.isEmpty { draft = model.draft(for: id) }
                 model.openConversation = id
                 model.markRead(id)
                 model.readySendLane(for: id)
@@ -655,7 +659,8 @@ struct ConversationView: View {
                         // One view per message, its day marker inside it, so the list measures and moves each row
                         // as a whole instead of rows that come and go beside it.
                         VStack(spacing: 0) {
-                            if prev.map({ m.date.timeIntervalSince($0.date) > 3600 }) ?? true {
+                            // Either way: an old message that arrived late says when it is from, and so does what follows it.
+                            if prev.map({ abs(m.date.timeIntervalSince($0.date)) > 3600 }) ?? true {
                                 DayPill(date: m.date).padding(.vertical, 14)
                             }
                             if m.isSystem {
@@ -929,6 +934,9 @@ struct ConversationView: View {
                 .onChange(of: focused, initial: true) { _, now in if now { ShapedPaste.attachToFocusedField() } }
                 #endif
                 .onChange(of: draft) { old, new in
+                    // A draft put back as the chat opens isn't typing, and its link isn't visited again.
+                    guard new != model.draft(for: id) else { return }
+                    model.keepDraft(new, for: id)
                     if !new.isEmpty { model.noteTyping(in: id) }
                     refreshPreview(for: new, pasted: new.count - old.count >= 8)
                 }
@@ -936,7 +944,7 @@ struct ConversationView: View {
             if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && videoDraft == nil {
                 Button {
                     anonymise = false
-                    Task { _ = await recorder.start() }
+                    Task { if !(await recorder.start()) { micProblem = "The recording couldn't start. Allow PULSHADE the microphone in Settings if it's off, then try again." } }
                 } label: { Image(systemName: "mic") }
                     .buttonStyle(BarButtonStyle(size: Self.barHeight))
                     .help("Record a voice message")
@@ -1062,7 +1070,10 @@ struct ConversationView: View {
         .padding(.bottom, 8)
         .background(Ink.base)
         .overlay(alignment: .top) { Rectangle().fill(Ink.line).frame(height: 1) }
-        .chatCamera(isPresented: $takingPhoto) { photos in
+        // A call has come in: the recording stops there, and what was said so far can still be sent.
+        .onChange(of: model.call != nil) { _, calling in if calling { recorder.hold() } }
+        .microphoneAlert($micProblem)
+        .chatCamera(isPresented: $takingPhoto, room: max(0, 10 - attachments.count)) { photos in
             withAnimation(.snappy) { attachments = Array((attachments + photos).prefix(10)) }
         } filmed: { clip, zoom in
             prepareVideo(clip, zoom)
@@ -1251,6 +1262,52 @@ struct ConversationView: View {
 
     private func seed(_ c: Conversation) -> String {
         c.kind == .direct ? (c.members.first ?? c.id.uuidString) : c.id.uuidString
+    }
+}
+
+/// What is being written in each chat, so leaving the chat or an automatic lock doesn't lose it. In memory only, never on
+/// disk: forgotten when Pulshade closes everything (a lock you press, another passcode, Burn or Detach).
+@MainActor
+private enum MessageDrafts {
+    /// By the model the chats belong to; one that goes away takes its drafts along.
+    private static let kept = NSMapTable<AppModel, Texts>.weakToStrongObjects()
+
+    final class Texts { var byChat: [Conversation.ID: String] = [:] }
+
+    static func texts(of model: AppModel) -> Texts {
+        if let known = kept.object(forKey: model) { return known }
+        let new = Texts()
+        kept.setObject(new, forKey: model)
+        return new
+    }
+}
+
+extension AppModel {
+    /// What was being written in a chat, or nothing.
+    func draft(for id: Conversation.ID) -> String { MessageDrafts.texts(of: self).byChat[id] ?? "" }
+
+    func keepDraft(_ text: String, for id: Conversation.ID) {
+        guard isOpen else { return }
+        let texts = MessageDrafts.texts(of: self)
+        texts.byChat[id] = text.isEmpty ? nil : text
+        // A chat that has been deleted takes its draft with it.
+        texts.byChat = texts.byChat.filter { conversation($0.key) != nil }
+    }
+
+    /// Everything is being closed: nothing half-written is kept, and a voice note stops playing.
+    func leaveChatsBehind() {
+        MessageDrafts.texts(of: self).byChat = [:]
+        VoicePlayer.shared.stop()
+    }
+}
+
+extension View {
+    /// Says why the microphone couldn't be used, with the way to where it is allowed.
+    func microphoneAlert(_ problem: Binding<String?>) -> some View {
+        alert("The microphone couldn't be used", isPresented: Binding(get: { problem.wrappedValue != nil }, set: { if !$0 { problem.wrappedValue = nil } })) {
+            Button("Open Settings") { Platform.openSettings() }
+            Button("Not now", role: .cancel) {}
+        } message: { Text(problem.wrappedValue ?? "") }
     }
 }
 
@@ -2142,6 +2199,8 @@ private struct ReactionChips: View {
                     .overlay(Capsule().strokeBorder(reactions["me"] == emoji ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Ink.line)))
                 }
                 .buttonStyle(.plain)
+                // The heart is drawn, not text, so without this VoiceOver had nothing to say for it.
+                .accessibilityLabel("\(emoji), \(count == 1 ? "1 reaction" : "\(count) reactions")\(reactions["me"] == emoji ? ", yours" : "")")
             }
         }
     }
@@ -2158,7 +2217,8 @@ private struct VoiceBubble: View {
     private var player: VoicePlayer { .shared }
 
     var body: some View {
-        let playing = player.playing == id
+        let open = player.playing == id
+        let playing = open && !player.paused
         HStack(spacing: 10) {
             if loading {
                 ProgressView()
@@ -2179,10 +2239,13 @@ private struct VoiceBubble: View {
             .buttonStyle(.plain)
             .accessibilityLabel(playing ? "Pause" : "Play voice note")
             }
-            Waveform(levels: note.levels, progress: playing ? player.progress : 0,
+            // Gives up some of its length where there is little room (someone else's note in a group, with their picture
+            // beside it): the length of the note was squeezed to nothing instead.
+            Waveform(levels: note.levels, progress: open ? player.progress : 0,
                      color: mine ? Ink.onAccent.opacity(0.75) : Ink.text)
-                .frame(width: 150, height: 28)
+                .frame(minWidth: 80, idealWidth: 150, maxWidth: 150).frame(height: 28)
             Text(Duration.seconds(note.duration).formatted(.time(pattern: .minuteSecond)))
+                .fixedSize()
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(mine ? Ink.onAccent.opacity(0.6) : Ink.dim)
             Button { Haptics.tick(); player.cycleRate() } label: {
@@ -2558,11 +2621,16 @@ struct ConversationInfo: View {
             .preferredColorScheme(Ink.scheme)
             .onAppear {
                 withAnimation(.smooth(duration: 0.55).delay(0.08)) { arrived = true }
-                nickname = model.contact(c.members.first ?? "")?.nickname ?? ""
+                nickname = model.contact(c.members.first ?? "", in: c.persona)?.nickname ?? ""
                 title = c.title
                 about = c.about ?? ""
                 avatar = c.avatar
             }
+            // Changed by another admin while this page is open: shown here too, unless it is being edited, so closing the
+            // page doesn't save what was here before over it.
+            .onChange(of: c.title) { old, new in if title == old { title = new } }
+            .onChange(of: c.about) { old, new in if about == old ?? "" { about = new ?? "" } }
+            .onChange(of: c.avatar) { _, new in avatar = new }
             .sheet(isPresented: $adding) { AddPeopleSheet(id: id) }
             .sheet(item: $profileOf) { MemberProfileSheet(fingerprint: $0.fingerprint, conversation: id) }
         }
@@ -2696,11 +2764,13 @@ struct ConversationInfo: View {
                                 .font(.system(size: 15))
                                 .foregroundStyle(Ink.text)
                                 .multilineTextAlignment(.trailing)
-                                .onSubmit { model.rename(fp, to: nickname.trimmingCharacters(in: .whitespaces)) }
+                                .onSubmit { model.rename(fp, to: nickname.trimmingCharacters(in: .whitespaces), persona: c.persona) }
                                 // On iPhone the sheet is usually closed without pressing Return.
                                 .onDisappear {
                                     let wanted = nickname.trimmingCharacters(in: .whitespaces)
-                                    if wanted != contact.name { model.rename(fp, to: wanted) }
+                                    // Only when it was changed here; their own name, typed out, isn't a nickname.
+                                    let held = model.contact(fp, in: c.persona)?.nickname ?? ""
+                                    if wanted != held, wanted != contact.name { model.rename(fp, to: wanted, persona: c.persona) }
                                 }
                         }
                         RowDivider(inset: 52)

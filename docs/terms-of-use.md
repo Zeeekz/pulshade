@@ -1,16 +1,13 @@
 # Terms of Use
 
-**DRAFT. Not legal advice. Have a lawyer review this, fill in the bracketed parts and check it against the
-law where you live and where the app is sold before publishing.**
-
-Last updated: [date]
+Last updated: 8 December 2026
 
 These terms are between you and Zeekz ("we", "us") about Pulshade, its apps and its servers. By using Pulshade you
 agree to them.
 
 ## Using Pulshade
 
-- You must be at least [13 / 16 / your age rating], and old enough in your country to agree to these terms.
+- You must be at least 16, and old enough in your country to agree to these terms.
 - Use only the official Pulshade app, or a build you make yourself that talks to your own server. The official
   servers are for the official apps.
 - You are responsible for your passcode, your recovery code and your devices. If they are lost, we can't recover your
@@ -34,7 +31,8 @@ or reported:
 - You can block anyone. Blocked people's requests are dropped silently.
 - You can report a person, handle or group from inside the app. Reports are sealed so only Pulshade Admin can read them.
 - We may take down a public handle, retire it, or ban an account from our servers for breaking these terms. We may
-  do this without notice where the law or safety requires it. [Describe how people can appeal or contact you.]
+  do this without notice where the law or safety requires it. To ask why, or to appeal, email
+  support@pulshade.com and we'll look at it again.
 - We answer valid legal requests, but we can only give what we hold, which is described in the
   [Privacy Policy](privacy-policy.md). We hold no message content and no account identity.
 
@@ -50,7 +48,8 @@ envelopes. Public handles, names and pictures you choose to publish are visible 
 - Messages may be delayed or, in rare cases, lost if the server fails: waiting envelopes are kept sealed on the server's disk, which a restart or crash does not empty but a lost disk would. Files you send are kept on the server's disk, sealed, for at most 30 days (7 in groups) or until you delete them, and are lost if the server's disk is lost.
 - We may change, pause or end the service. We'll try to give notice in the app's announcements.
 - To the extent the law allows, we are not liable for loss or damage from using Pulshade, other than what the law
-  doesn't allow us to exclude. [Lawyer: adapt for your country and for consumer-protection rules.]
+  doesn't allow us to exclude. Nothing in these terms takes away rights you have as a
+  consumer that the law says can't be taken away.
 
 ## Open source
 
@@ -63,8 +62,9 @@ You can stop any time by burning your account. We may end your access to the ser
 
 ## Governing law
 
-[Country or state whose law applies and where disputes are handled. Lawyer to complete.]
+These terms are governed by the law of England and Wales, and disputes go to its courts. If you live elsewhere, you keep
+the protection of your own country's consumer law and can bring a claim in your own courts.
 
 ## Contact
 
-[Name or company, address if required], [contact address]
+Zeekz, support@pulshade.com

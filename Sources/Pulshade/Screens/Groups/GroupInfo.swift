@@ -217,15 +217,15 @@ extension ConversationInfo {
     private func mailboxSection(_ c: Conversation) -> some View {
         if let shared = c.shared {
             if shared.gone {
-                Card(title: "Group") {
-                    Text("You're no longer in this group.")
+                Card(title: c.kind == .channel ? "Channel" : "Group") {
+                    Text("You're no longer in this \(c.kind.noun).")
                         .font(.system(size: 12)).foregroundStyle(Ink.dim)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
         } else if c.isOldFormat {
-            Card(title: "Group") {
-                Text("This group is on an old format and can't be used any more. Ask the owner to start it again.")
+            Card(title: c.kind == .channel ? "Channel" : "Group") {
+                Text("This \(c.kind.noun) is on an old format and can't be used any more. Ask the owner to start it again.")
                     .font(.system(size: 12)).foregroundStyle(Ink.dim)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

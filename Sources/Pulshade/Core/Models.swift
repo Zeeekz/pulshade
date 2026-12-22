@@ -1263,7 +1263,13 @@ struct Conversation: Codable, Identifiable, Equatable {
                            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 
-    var lastActivity: Date { messages.last?.date ?? createdAt }
+    /// The newest date among the last messages, not the last one's: an old message that arrives late goes to the end of the
+    /// chat with the date it was written, and must not sink the chat to that date in the list.
+    var lastActivity: Date {
+        guard var latest = messages.last?.date else { return createdAt }
+        for m in messages.indices.suffix(50) where messages[m].date > latest { latest = messages[m].date }
+        return latest
+    }
 
     /// A group or channel saved from before groups shared one mailbox: a copy used to go to each member. Its past messages
     /// stay readable, but nothing is sent in it or read for it any more. Announcements is not one: it is not a group on
@@ -1467,12 +1473,6 @@ struct Story: Codable, Identifiable, Equatable {
     var mediaDropped: Bool? = nil
     /// A dropped story that can no longer be fetched.
     var mediaGone: Bool? = nil
-
-    /// Whether it can ride along in a device sync, which fits a story only as small as a photo.
-    var isSyncable: Bool {
-        if case .video = style { return false }
-        return true
-    }
 
     /// A video story is only shown once its whole clip has arrived, and a photo one once its picture has.
     var isReady: Bool {

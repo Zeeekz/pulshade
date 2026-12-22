@@ -875,7 +875,7 @@ struct HandlesEditor: View {
             } catch AppModel.DirectoryError.held {
                 problem = "@\(handle) was let go of recently, so nobody can claim it yet. It frees up within 3 months. Try another for now."
             } catch AppModel.DirectoryError.full {
-                problem = "You've used your \(AppModel.maxHandles) usernames. One you let go of frees up 3 months later"
+                problem = "You've used your \(AppModel.maxHandles) usernames. Turn one off and let go of it to free a spot."
             } catch AppModel.DirectoryError.invalidHandle {
                 problem = "Use 3–24 letters, numbers or _"
             } catch AppModel.DirectoryError.unreachable {
@@ -1136,6 +1136,7 @@ struct ChangePasscodeSheet: View {
                 }
                 .buttonStyle(GlowButtonStyle(size: 48))
                 .disabled(working)
+                .accessibilityLabel(working ? "Saving" : "Save")
             }
         }
     }
@@ -1174,7 +1175,7 @@ struct ChangePasscodeSheet: View {
             } catch AppModel.PasscodeSetupError.inUse {
                 problem = "That passcode is already used on this iPhone. Choose a different one."
             } catch {
-                problem = "That couldn't be changed. Check your internet and try again."
+                problem = "That couldn't be saved on this iPhone. Check there's free space and try again."
             }
             working = false
         }
@@ -1506,6 +1507,7 @@ private struct EditingPhoto: Identifiable {
 
 private struct StorageSettings: View {
     @Environment(AppModel.self) private var model
+    @State private var pending: Pending?
 
     private func size(_ bytes: Int) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
@@ -1540,7 +1542,11 @@ private struct StorageSettings: View {
                         SettingRow(row.name) {
                             HStack(spacing: 14) {
                                 Text(size(row.bytes)).font(.system(size: 14)).foregroundStyle(Ink.faint)
-                                Button("Clear") { model.clearMedia(scopeID: row.id) }
+                                Button("Clear") {
+                                    pending = Pending(title: "Clear what you received from \(row.name)?",
+                                                      message: "Its photos, videos and voice notes are deleted from this iPhone for good. The messages stay.",
+                                                      confirm: "Clear") { model.clearMedia(scopeID: row.id) }
+                                }
                                     .buttonStyle(.plain)
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(.red.opacity(0.85))
@@ -1548,6 +1554,7 @@ private struct StorageSettings: View {
                         }
                     }
                 }
+                .confirms($pending)
             }
         }
     }
@@ -2030,6 +2037,7 @@ private struct DisguiseSetup: View {
                 }
                 .buttonStyle(GlowButtonStyle(size: 48))
                 .disabled(working)
+                .accessibilityLabel(working ? "Saving" : "Save")
             }
         }
     }

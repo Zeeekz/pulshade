@@ -205,6 +205,9 @@ fn set_isolation(lane: &str, token: IsolationToken) {
     LANES.lock().unwrap().get_or_insert_with(HashMap::new).insert(lane.to_owned(), token);
 }
 
+/// How long before the client is tried again when it couldn't be made.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
+
 /// How long a lane's own circuit gets before a fresh one races it.
 const RACE_AFTER: Duration = Duration::from_secs(4);
 
@@ -301,34 +304,40 @@ fn start(state_dir: String, cache_dir: String, secret: String) -> Option<u16> {
 
     let (ready, client) = tokio::sync::watch::channel(Ready::Starting);
     runtime.spawn(async move {
-        let made = tokio::task::spawn_blocking(move || {
-            let _ = DIRS.set((state_dir.clone(), cache_dir.clone()));
-            let bridges = BRIDGES.lock().unwrap().clone();
-            let config = config(&state_dir, &cache_dir, &bridges)?;
-            let tor_runtime = tor_rtcompat::PreferredRuntime::current().ok()?;
-            TorClient::with_runtime(tor_runtime)
-                .config(config)
-                .bootstrap_behavior(BootstrapBehavior::OnDemand)
-                .create_unbootstrapped()
-                .ok()
-        })
-        .await
-        .ok()
-        .flatten();
-        let Some(watched) = made else {
+        let _ = DIRS.set((state_dir.clone(), cache_dir.clone()));
+        // Making the client fails while its folders can't be opened: a phone not unlocked since it was switched on, a full
+        // disk. Requests fail meanwhile, and it is tried again until it works, or Tor would stay dead until the app quit.
+        let watched = loop {
+            let (state_dir, cache_dir) = (state_dir.clone(), cache_dir.clone());
+            let made = tokio::task::spawn_blocking(move || {
+                let bridges = BRIDGES.lock().unwrap().clone();
+                let config = config(&state_dir, &cache_dir, &bridges)?;
+                let tor_runtime = tor_rtcompat::PreferredRuntime::current().ok()?;
+                TorClient::with_runtime(tor_runtime)
+                    .config(config)
+                    .bootstrap_behavior(BootstrapBehavior::OnDemand)
+                    .create_unbootstrapped()
+                    .ok()
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(made) = made {
+                break made;
+            }
             PROGRESS.store(-1, Ordering::Relaxed);
             let _ = ready.send(Ready::Failed);
-            return;
+            tokio::time::sleep(RETRY_AFTER).await;
         };
+        PROGRESS.store(0, Ordering::Relaxed);
         let _ = CLIENT.set(watched.clone());
         let _ = ready.send(Ready::Up(watched.clone()));
         let mut events = watched.bootstrap_events();
         tokio::spawn(async move {
             use futures::StreamExt;
             while let Some(status) = events.next().await {
-                if PROGRESS.load(Ordering::Relaxed) >= 0 {
-                    PROGRESS.store(if status.ready_for_traffic() { 100 } else { (status.as_frac() * 99.0) as i32 }, Ordering::Relaxed);
-                }
+                // Also after a failed start (-1): Tor tries again with the next request, and may well get through.
+                PROGRESS.store(if status.ready_for_traffic() { 100 } else { (status.as_frac() * 99.0) as i32 }, Ordering::Relaxed);
             }
         });
         if watched.bootstrap().await.is_err() {

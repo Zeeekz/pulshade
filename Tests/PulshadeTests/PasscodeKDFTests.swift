@@ -364,7 +364,7 @@ import CArgon2
         model.data.profile.name = "Changed"
         model.save()
         model.settleSaves()
-        #expect(await model.stateIsOnDiskBeforeSending())
+        #expect(await model.stateIsOnDiskBeforeSending() != nil)
         let left = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
             .filter { $0.hasSuffix(".vault") || $0.hasSuffix(".lock") }
         #expect(left.isEmpty, "no vault file comes back: \(left)")

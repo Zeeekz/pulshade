@@ -254,8 +254,8 @@ import Foundation
         // Background work (a group's secret, the daily look at the reports mailbox) may save again while this waits, and
         // that newer write may still be going afterwards: what matters is that every write handed over by now has landed.
         let begun = model.saveWritesBegun
-        let ok = await model.stateIsOnDiskBeforeSending()
-        #expect(ok)
+        let ready = await model.stateIsOnDiskBeforeSending()
+        #expect(ready != nil)
         #expect(model.saveWritesEnded >= begun, "it did not return before the write ended")
     }
 }

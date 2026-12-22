@@ -120,7 +120,11 @@ struct ImageCropper: View {
         }
         .padding(20)
         .task {
-            picture = cleanJPEG(image, maxSide: 2400).flatMap { PlatformImage(data: $0) }?.cgImageValue
+            // Off the main thread: a big photo took long enough for the sheet to stutter as it came up.
+            let image = image
+            picture = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                cleanJPEG(image, maxSide: 2400).flatMap { PlatformImage(data: $0) }?.cgImageValue
+            }.value
             startFitted()
         }
         .background(Theme.dark.ink.base)

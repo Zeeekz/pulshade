@@ -229,6 +229,11 @@ extension CallRinger: CXProviderDelegate {
 
     nonisolated func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {}
 
-    nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {}
+    nonisolated func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        MainActor.assumeIsolated {
+            // Not when the call goes on in Pulshade's own window: it uses the sound itself then.
+            if CallRinger.shared.model?.call == nil { CallAudio.leaveCallSound() }
+        }
+    }
 }
 #endif

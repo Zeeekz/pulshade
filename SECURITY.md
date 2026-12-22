@@ -32,9 +32,11 @@ Anything that breaks a promise the README makes, for example:
 
 ## Known limits
 
-- A passcode can still be guessed on the device itself by someone who can run code on it while it is unlocked: every
-  guess needs the device's Secure Enclave and an Argon2id run, but nothing in the chip limits how many it answers, and
-  the app's own wait and wipe count don't bind such an attacker. At roughly a second a guess, every 6-digit PIN could be tried in about 11 days on one core, and plausibly a few days with several (an estimate, not measured on a phone). Where
+- A passcode can still be guessed by someone who can run code on the device while it is unlocked: every guess needs one
+  answer from that device's Secure Enclave, but nothing in the chip limits how many it gives, and the app's own wait and
+  wipe count don't bind such an attacker. The Argon2id run each guess also needs can be done on other computers, many at
+  once, and how fast the chip answers has not been measured. So assume a 6-digit PIN falls to someone who can do this; a long
+  passcode with letters is what holds. Where
   there is no Secure Enclave, a copied lock file is protected by Argon2id alone.
 - An automatic lock keeps the account's keys in memory, so messages still arrive, unless "Close everything when it
   locks" is on. A lock you press always clears them.

@@ -331,13 +331,18 @@ extension AppModel {
         guard let held = data.conversations[i].shared?.heldMail, !held.isEmpty else { return }
         let now = Date()
         let persona = data.conversations[i].persona
+        let accounts = data.conversations[i].shared?.knownAs ?? [:]
         var senders: [Data: TimeInterval] = [:]
         func wait(_ m: HeldGroupMail) -> TimeInterval {
             guard m.chain == true else { return HeldGroupMail.settingsWait }
             let sender = m.from ?? Data()
             if let known = senders[sender] { return known }
-            let found = HeldGroupMail.chainWait(senderKeepsChainsShort: m.from.flatMap { contact(Identity.fingerprint(of: $0), in: persona) }
-                .map(readsSignedHistory) ?? false)
+            let found = HeldGroupMail.chainWait(senderKeepsChainsShort: m.from.flatMap { key in
+                // A member is met under their key in the group, which says nothing of their app; who they are is known here
+                // only for people this device let in.
+                let fp = Identity.fingerprint(of: key)
+                return contact(accounts.first { $0.value == fp }?.key ?? fp, in: persona)
+            }.map(readsSignedHistory) ?? false)
             senders[sender] = found
             return found
         }
@@ -345,7 +350,10 @@ extension AppModel {
         let expired = held.filter(gone)
         guard !expired.isEmpty else { return }
         data.conversations[i].shared?.heldMail = held.filter { !gone($0) }
-        if expired.contains(where: { $0.chain == true }) {
+        // Not for what was posted in a channel before this account came in: that was never for it to read (usually a staff
+        // member's card), and asking for it to be sent again would only puzzle everyone.
+        let since = data.conversations[i].kind == .channel ? data.conversations[i].shared?.historyWindow?.opened ?? .distantPast : .distantPast
+        if expired.contains(where: { $0.chain == true && $0.at >= since }) {
             withAnimation(.snappy) {
                 data.conversations[i].messages.append(Message(sender: "system", text: "Some posts couldn't be shown. Ask whoever sent them to send them again.",
                                                               date: Date()))
@@ -600,6 +608,12 @@ extension AppModel {
         data.conversations[i].shared?.followerWants = nil
         data.conversations[i].shared?.candidates = []
         data.conversations[i].shared?.reader = GroupReader()
+        // Nor posts still sealed that nothing opens now, nor what only admins hold: people asking to join, the links' keys,
+        // and the key of a channel's staff mailbox.
+        data.conversations[i].shared?.heldMail = nil
+        data.conversations[i].shared?.held = nil
+        data.conversations[i].shared?.linkSecrets = nil
+        data.conversations[i].shared?.staffKey = nil
         data.conversations[i].members = []
         withAnimation(.snappy) { data.conversations[i].messages.append(Message(sender: "system", text: note, date: Date())) }
     }

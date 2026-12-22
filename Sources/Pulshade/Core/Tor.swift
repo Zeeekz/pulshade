@@ -10,8 +10,9 @@ enum Tor {
     private static let lock = NSLock()
     /// Held while Tor starts, so it starts once.
     private static let starting = NSLock()
-    /// On until someone turns it off: a fresh install, before there's an account, goes over Tor like the rest.
-    nonisolated(unsafe) private static var on = Bridges.torSwitch ?? SecuritySettings.torByDefault
+    /// On until someone turns it off: a fresh install, before there's an account, goes over Tor like the rest. Nil until
+    /// the saved switch could be read (`Bridges.look`), so one that can't be read yet isn't settled by the default.
+    nonisolated(unsafe) private static var on: Bool?
     nonisolated(unsafe) private static var port: UInt16 = 0
     /// Picked at launch. Something else on this machine that finds the port can't use it without this.
     private static let secret = Data.random(16).hex
@@ -22,7 +23,16 @@ enum Tor {
     /// Whether relay traffic goes over Tor. The setting lives in the vault; it's also kept outside it so
     /// requests made while locked (linking a new device, say) follow it too.
     static var enabled: Bool {
-        get { lock.withLock { on } }
+        get {
+            if let on = lock.withLock({ on }) { return on }
+            let (saved, settled) = Bridges.knownTorSwitch
+            let value = saved ?? SecuritySettings.torByDefault
+            guard settled else { return value }
+            return lock.withLock {
+                if on == nil { on = value }
+                return on ?? value
+            }
+        }
         set {
             lock.withLock { on = newValue }
             Bridges.rememberTor(newValue)
@@ -99,6 +109,8 @@ enum Tor {
     @discardableResult
     static func start() -> UInt16? {
         if let running = lock.withLock({ port == 0 ? nil : port }) { return running }
+        // Not before the choice of bridges can be read; the next request tries again.
+        guard !Bridges.isLocked else { return nil }
         return starting.withLock {
             if let running = lock.withLock({ port == 0 ? nil : port }) { return running }
             let (state, cache) = directories()
