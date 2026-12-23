@@ -17,6 +17,33 @@ import PulshadeShared
         on.tor = true
         #expect(try JSONDecoder().decode(SecuritySettings.self, from: JSONEncoder().encode(on)).tor)
     }
+    /// What builds before 30 left about bridges goes once, whether or not Tor is used, and never comes to light later.
+    @Test(arguments: [true, false]) func oldBridgeDetailsAreCleared(usingTor: Bool) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("pulshade-oldbridges-" + Data.random(8).hex, isDirectory: true)
+        defer { try? files.removeItem(at: root) }
+        let state = root.appendingPathComponent("tor", isDirectory: true), cache = root.appendingPathComponent("caches/tor", isDirectory: true)
+        // Nothing here yet: no folder is made, so nothing says Tor was here.
+        Tor.clearOldBridges(state: state, cache: cache, usingTor: usingTor)
+        #expect(!files.fileExists(atPath: root.path))
+
+        let guards = state.appendingPathComponent("state/guards.json"), kept = state.appendingPathComponent("state/circuit_timeouts.json")
+        let lists = ["dir.sqlite3", "dir.sqlite3-journal"].map { cache.appendingPathComponent($0) }
+        try files.createDirectory(at: guards.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.createDirectory(at: cache, withIntermediateDirectories: true)
+        for file in lists + [guards, kept] { try Data("webtunnel 192.0.2.1:443".utf8).write(to: file) }
+        Tor.clearOldBridges(state: state, cache: cache, usingTor: usingTor)
+        for file in lists { #expect(!files.fileExists(atPath: file.path)) }
+        // Someone using Tor keeps their guards: the library takes the bridges out of that file itself.
+        #expect(files.fileExists(atPath: guards.path) == usingTor)
+        #expect(files.fileExists(atPath: kept.path))
+
+        // Once is enough: the lists fetched since stay.
+        try Data("lists".utf8).write(to: lists[0])
+        Tor.clearOldBridges(state: state, cache: cache, usingTor: usingTor)
+        #expect(files.fileExists(atPath: lists[0].path))
+    }
+
     /// Lanes share names across accounts ("main", "send"), so each lock moves every lane onto new circuits: the
     /// next account opened on this device never reaches the relay over the last one's.
     @MainActor @Test func lockingStartsNewCircuits() async throws {

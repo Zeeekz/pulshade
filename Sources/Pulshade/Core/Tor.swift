@@ -114,6 +114,7 @@ enum Tor {
         return starting.withLock {
             if let running = lock.withLock({ port == 0 ? nil : port }) { return running }
             let (state, cache) = directories()
+            clearOldBridges(state: state, cache: cache, usingTor: true)
             // Returns at once; Tor loads its saved state and connects in the background.
             let made = pulshade_tor_start(state.path, cache.path, secret, Bridges.lines)
             lock.withLock { port = made }
@@ -148,6 +149,34 @@ enum Tor {
         if (try? files.contentsOfDirectory(atPath: caches.path))?.isEmpty == true { try? files.removeItem(at: caches) }
         Bridges.forget()
         lock.withLock { on = SecuritySettings.torByDefault }
+    }
+
+    /// For a launch that doesn't start Tor: what builds before 30 left about bridges goes all the same.
+    static func clearOldBridges() {
+        // Before the first unlock since the phone started, its files can't be written over; the next launch does it.
+        guard !Bridges.isLocked else { return }
+        starting.withLock {
+            guard lock.withLock({ port }) == 0 else { return }
+            let (state, cache) = paths()
+            clearOldBridges(state: state, cache: cache, usingTor: false)
+        }
+    }
+
+    /// Before build 30 the Tor library kept each bridge's line in its cache of relay lists, and its address and settings
+    /// beside the guards. Once on each phone: the cache is overwritten and removed whole, since a row it had already dropped can
+    /// still be read in the file, and Tor fetches the lists again. The guards file is rewritten without its bridges as soon as
+    /// Tor runs, so it stays for someone using Tor (they keep their guards), and goes with the rest for someone who isn't.
+    /// Only while Tor isn't running. Makes no folder where there is none, so nothing says Tor was ever here.
+    static func clearOldBridges(state: URL, cache: URL, usingTor: Bool) {
+        let files = FileManager.default
+        let done = cache.appendingPathComponent("lists-renewed")
+        guard !files.fileExists(atPath: done.path) else { return }
+        var old = ["", "-journal", "-wal", "-shm"].map { cache.appendingPathComponent("dir.sqlite3" + $0) }
+        if !usingTor { old.append(state.appendingPathComponent("state/guards.json")) }
+        for item in old { Vault.scrub(item: item) }
+        // Tried again next time if anything is still there.
+        guard files.fileExists(atPath: cache.path), !old.contains(where: { files.fileExists(atPath: $0.path) }) else { return }
+        files.createFile(atPath: done.path, contents: nil, attributes: [.posixPermissions: 0o600])
     }
 
     /// Pulshade's folder in Application Support, where Tor's state and the bridge choice live.

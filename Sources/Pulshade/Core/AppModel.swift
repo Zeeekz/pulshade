@@ -296,6 +296,10 @@ final class AppModel {
         let awaitingChoice = !vault.exists && Tor.needsChoice
         if (Tor.enabled && !awaitingChoice) || onionOnly {
             DispatchQueue.global(qos: .utility).async { Tor.start() }
+        } else {
+            #if os(iOS)
+            DispatchQueue.global(qos: .utility).async { Tor.clearOldBridges() }
+            #endif
         }
     }
 
@@ -3812,8 +3816,10 @@ final class AppModel {
     /// the app (and on iPhone risked it being stopped). The new filler is this account's once it's made, if the account
     /// is still the one open; one wiped meanwhile stops the growth (`MediaPool.grow`).
     @ObservationIgnored private var growingMedia = false
+    /// After a growth that failed (a full phone, most likely) it isn't tried again for an hour: each try writes a lot.
+    @ObservationIgnored private var noMediaGrowthBefore = Date.distantPast
     private func growMediaSoon(after stored: MediaFileRef) {
-        guard !growingMedia, let identity else { return }
+        guard !growingMedia, Date() >= noMediaGrowthBefore, let identity else { return }
         growingMedia = true
         let pool = mediaPool()
         let directory = pool.directory, real = pool.realNames.union([stored.name]), own = pool.ownFillers
@@ -3822,11 +3828,14 @@ final class AppModel {
         let wipes = pool.wipes
         Task.detached(priority: .utility) { [weak self] in
             let worker = MediaPool(directory: directory, realNames: real, ownFillers: own, realSizes: sizes)
-            let made = (try? worker.topUp(since: wipes)) ?? []
+            let grown = try? worker.topUp(since: wipes)
             await MainActor.run {
                 guard let self else { return }
                 self.growingMedia = false
-                guard !made.isEmpty, self.phase == .unlocked, self.identity?.fingerprint == account else { return }
+                if grown == nil { self.noMediaGrowthBefore = Date().addingTimeInterval(3600) }
+                guard let made = grown, !made.isEmpty else { return }
+                // Locked meanwhile, or another account open: nobody can note these down as theirs, so they don't stay.
+                guard self.phase == .unlocked, self.identity?.fingerprint == account else { return worker.discard(made) }
                 self.data.mediaFillers = Set(self.data.mediaFillers ?? []).union(made).sorted()
                 self.save()
             }

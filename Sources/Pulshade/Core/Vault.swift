@@ -1662,7 +1662,8 @@ final class MediaPool {
     }
 
     /// Adds filler (this account's own) until the pool is the size it should be for `real` items. Never removes. Stops,
-    /// and removes what it made, if the pool is wiped meanwhile (Burn, Detach or a panic, while it grew in the background).
+    /// and removes what it made, if the pool is wiped meanwhile (Burn, Detach or a panic, while it grew in the background) or
+    /// a file can't be written (a full phone): half a growth left behind would hold that space for good.
     func grow(toHold real: Int, doubling: Bool = false, since: Int? = nil) throws {
         let started = since ?? wipes
         // Asked for before a wipe (Burn, Detach, a panic): nothing is made, and a pool that's gone isn't made again.
@@ -1677,12 +1678,29 @@ final class MediaPool {
                 for url in made { try? FileManager.default.removeItem(at: url) }
                 throw VaultError.missing
             }
-            let url = try makeFiller()
-            made.append(url)
-            ownFillers.insert(url.lastPathComponent)
+            do {
+                try beforeEachFiller?()
+                let url = try makeFiller()
+                made.append(url)
+                ownFillers.insert(url.lastPathComponent)
+            } catch {
+                discard(Set(made.map(\.lastPathComponent)))
+                throw error
+            }
             count += 1
         }
         if !made.isEmpty { stamp(made) }
+    }
+
+    /// For tests: called before each new filler, to make a growth fail part-way.
+    var beforeEachFiller: (() throws -> Void)?
+
+    /// Removes filler this copy of the pool made and nobody has noted down as theirs. Never a file that holds something.
+    func discard(_ names: Set<String>) {
+        for name in names where ownFillers.contains(name) && Self.isValidName(name) {
+            try? FileManager.default.removeItem(at: mediaDirectory.appendingPathComponent(name))
+            ownFillers.remove(name)
+        }
     }
 
     /// Grows the pool to its size for the items it holds, with filler of this account's own to spare. For a copy of the
@@ -1692,7 +1710,10 @@ final class MediaPool {
         let before = ownFillers
         try grow(toHold: realNames.count, since: since)
         if ownFillers.subtracting(before).isEmpty, ownFillers.count < 2 {
-            try grow(toHold: realNames.count, doubling: true, since: since)
+            do { try grow(toHold: realNames.count, doubling: true, since: since) } catch {
+                // What the first growth made is still good, unless the pool was wiped.
+                if wipes != since || ownFillers.subtracting(before).isEmpty { throw error }
+            }
         }
         return ownFillers.subtracting(before)
     }

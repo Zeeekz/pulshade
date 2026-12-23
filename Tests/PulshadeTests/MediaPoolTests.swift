@@ -234,6 +234,37 @@ struct MediaPoolTests {
         #expect(try decoy.load(ref) == Data([9]))
     }
 
+    /// A growth that can't finish (a full phone) leaves nothing behind, and what the pool held still opens.
+    @Test func aGrowthThatFailsPartWayLeavesNothing() throws {
+        struct Full: Error {}
+        let pool = makePool("pulshade-media-full")
+        let item = Data([1, 2, 3])
+        let refs = try (0..<9).map { _ in try pool.store(item, growLater: true) }
+        #expect(pool.wantsGrowth)
+        let files = { Set((try? FileManager.default.contentsOfDirectory(atPath: pool.mediaDirectory.path)) ?? []) }
+        let before = files()
+        let worker = MediaPool(directory: pool.directory, realNames: pool.realNames, ownFillers: pool.ownFillers)
+        var made = 0
+        worker.beforeEachFiller = { made += 1; if made > 5 { throw Full() } }
+        #expect(throws: Full.self) { _ = try worker.topUp(since: worker.wipes) }
+        #expect(made == 6)
+        #expect(files() == before)
+        #expect(worker.ownFillers == pool.ownFillers)
+        for ref in refs { #expect(try pool.load(ref) == item) }
+    }
+
+    /// Filler nobody could note down goes; a file that holds something never does, whoever asks.
+    @Test func discardingTakesOnlyFiller() throws {
+        let pool = makePool("pulshade-media-discard")
+        let ref = try pool.store(Data([7]))
+        let count = pool.fileCount
+        let filler = try #require(pool.ownFillers.first)
+        pool.discard([filler, ref.name])
+        #expect(pool.fileCount == count - 1)
+        #expect(!pool.ownFillers.contains(filler))
+        #expect(try pool.load(ref) == Data([7]))
+    }
+
     /// A growth asked for before Burn, Detach or a panic wiped the pool makes nothing, and never brings the pool back.
     @Test func aGrowthAskedForBeforeAWipeMakesNothing() throws {
         let pool = makePool("pulshade-media-burngrow")
