@@ -239,6 +239,10 @@ no accounts, can't tell who is a child. If you think a child is using Pulshade, 
 If we change this policy we'll update the date above, add a line to the list below and tell people in the app's
 announcements. The code and documentation show what the app does at any time.
 
+- **Build 30 (1.1.3):** photos, videos, voice notes and stories you send are kept on your phone the way received ones are:
+  each in an encrypted file with a key of its own. If you use Tor bridges, their details are kept only in Pulshade's own
+  encrypted file and in memory. When you unsend something in a group that is still uploading, the upload stops and
+  what had reached the server is erased.
 - **22 December 2026 (corrections):** some descriptions here didn't match how Pulshade works, and now do. A file in a
   one-to-one chat is not erased the moment the other phone has it, but once the sending phone has also done its part, 30 days at most.
   Bigger photos and voice notes are kept the way files are, not inside the message. Typing and "online" signals wait on
