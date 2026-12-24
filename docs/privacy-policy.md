@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 22 December 2026
+Last updated: 24 December 2026
 
 Pulshade is made by Zeekz ("we", "us"). This policy says what Pulshade does with information. It is written to match
 how the app and server really work, which you can check for the app in its open source code (the server's code is not
@@ -23,9 +23,9 @@ with a key that is kept in its memory, not on its disk (a new server's key is on
 | What | Where it is kept | How long | Can we read it? |
 | --- | --- | --- | --- |
 | **Messages** (text, receipts, calls' set-up, typing and "online" signals) | The server's disk, sealed in segments that each have a key of their own (the server keeps no second copy of messages in its memory) | Until the other person's phone collects it, or 30 days (if the server runs short of room, messages that have waited more than a week go first). A mailbox no phone has ever collected from, such as a new invite's, keeps mail for 2 days, or half a day if made-up mailboxes are filling the server. When it is collected, the key of any segment with nothing else waiting in it is forgotten and its file is overwritten and deleted at once; a segment that still holds someone else's waiting mail is rewritten without the collected mail once at least half of it is collected mail. Messages in a group are different: they stay, sealed, for up to 7 days whoever has read them | No. Sealed on your phone with keys only you and they have. |
-| **Files, chat videos, and bigger photos and voice notes you send** (files up to 100 MB; the rest a few MB) | The server's disk, in pieces | Erased when you delete the message, or after 30 days at most (7 days in groups; if the server runs short of room, files older than a week go first). In a one-to-one chat it usually goes sooner: once the other person's phone has it and your own Pulshade has done its part, as explained below the table | No. Sealed on your phone with a key that travels only inside the encrypted message, and sealed a second time by the server with a key of its own. Its name and type are inside the encrypted message, so we don't even know those. |
-| **Video stories** (a few MB) | The server's disk, one copy for everyone | Until the story's timer runs out (then overwritten and erased), or sooner if you delete the story | No. The same two layers of encryption. |
-| **Backup** (profile, contacts, groups and settings; never chats themselves or the keys for any chat, so mail sent while you were logged out can't be opened afterwards) | The server's disk | Until you switch it off, Burn, or 180 days without an update | No. Sealed with a key only your recovery code makes. |
+| **Files, chat videos, and bigger photos and voice notes you send** (files up to 100 MB; videos a few MB; photos and voice notes over about 48 KB) | The server's disk, in pieces | Erased when you delete the message, or after 30 days at most (7 days in groups; if the server runs short of room, files older than a week go first). In a one-to-one chat it usually goes sooner: once the other person's phone has it and your own Pulshade has done its part, as explained below the table | No. Sealed on your phone with a key that travels only inside the encrypted message, and sealed a second time by the server with a key of its own. Its name and type are inside the encrypted message, so we don't even know those. |
+| **Video stories, and photo stories over about 48 KB** (up to a few MB) | The server's disk, one copy for everyone | Until the story's timer runs out (then overwritten and erased), or sooner if you delete the story | No. The same two layers of encryption. |
+| **Backup** (profile, contacts, groups and settings; never chats themselves or the keys for any chat, so mail sent while you were logged out can't be opened afterwards; a friend's app from 1.1.2 on sends again what hadn't reached you) | The server's disk | Until you switch it off, Burn, or 180 days without an update | No. Sealed with a key only your recovery code makes. |
 | **Spare keys** (up to three per friend, so a friend who logs back in or whose keys need mending can write to you straight away) | The server's disk, in the sealed-backup store | One-time ones erased by your friend when they use one, all of them by you when you remove that friend; otherwise replaced every 5 to 10 days, and 180 days without an update at most | No. Only you and that friend can work out where it is or open it, and it holds no message. |
 | **Group link previews** (one per join link an admin makes) | The server's disk, in the sealed-backup store | Rewritten while the link is in use; erased when the link is reset or deleted; 180 days without an update at most | No. Only people who have the link can find or open it. It holds the group's name, picture, description and size, which anyone with the link can see. |
 | **Public @handle and profile** (only if you choose one) | The server's disk | Until you let it go. The server also keeps a public record of every change to a handle (claimed, moved to another key, let go), as hashes and not as the name or key, and that record is kept for good | Yes, it is public by your choice. Anyone who guesses a handle can see the days on which it changed owner. |
@@ -38,9 +38,11 @@ with a key that is kept in its memory, not on its disk (a new server's key is on
 | **Short-lived notes** | The server's memory only | Which messages have reached a phone: up to 7 days, as a code the sender's app made up, so it can show "delivered". One-time codes of wake-ups: 15 minutes. Mailboxes closed by a Burn: 30 days. Request counts: an hour, or a day for daily limits | They name no person, message or address. |
 | **Which mailboxes have been collected from** (so made-up mailboxes can't fill the server) | The server's memory, and a sealed file on its disk | 12 weeks after your phone last fetched from it | A mailbox id with roughly how much has been collected from it, the day it was first used (for its first week only) and the week it was last used. No name, address or message. |
 
-Text, and small photos and voice notes (up to about 48 KB), travel inside the encrypted message itself, so they wait like any
-message: sealed on the server's disk, until collected. Bigger photos and voice notes are kept the way files are, when the
-other person's app can take them that way.
+Text, and photos and voice notes up to about 48 KB, travel inside the encrypted message itself, so they wait like any
+message: sealed on the server's disk, until collected. Bigger photos and voice notes are sealed on your phone and uploaded
+the way a file is, and are kept and erased like the files and chat videos in the table. The encrypted message then carries
+the key, with a tiny preview of the photo or the length and waveform of the voice note. A friend on an older version still
+gets them inside the message.
 
 A file in a one-to-one chat is erased from the server once two things have happened: the other person's phone has it, and
 the phone that sent it has told the server that nobody else is waiting for it. It does the second at a random moment in the
@@ -253,7 +255,9 @@ announcements. The code and documentation show what the app does at any time.
   that haven't reached them stay on your phone and are sent again, instead of being cleared with the rest. A recovered
   account asks its groups for what was said since the first post it can't open, to the hour, so the members' phones learn
   roughly when that was. On iOS 27 the system leaves location and captions out of a photo or video before the app is
-  given it; the app still takes them out of what it sends.
+  given it; the app still takes them out of what it sends. Corrected on 24 December 2026: photos and voice notes over
+  about 48 KB are uploaded like files, not carried inside the message; Fast, not Tor, is the connection set at the start;
+  and a waiting Burn order holds mailbox codes.
 - **Build 28 (1.1.1):** at sign-up, Fast is the connection chosen already and Tor is one tap away. On Fast the server
   sees your IP address; with Tor it doesn't. You can switch at any time in Settings. Abuse reports and requests to
   join a group by link are sealed to two keys together (X25519 and ML-KEM-768). Pinned messages and polls travel like
