@@ -91,6 +91,8 @@ struct ConversationView: View {
     @State private var saveNotice: (text: String, symbol: String)?
     /// A video from the hold menu, waiting on the warning about saving it out of Pulshade.
     @State private var videoToSave: Data?
+    /// Someone else's message, waiting on the question about deleting it for both of you.
+    @State private var deletingTheirs: Message?
     /// Making a poll.
     @State private var makingPoll = false
     /// Which pinned message the bar under the header shows: 0 is the newest pin.
@@ -186,6 +188,14 @@ struct ConversationView: View {
                     previewTask?.cancel()
                 }
                 .presentationDetents([.medium, .large])
+            }
+            .alert("Delete this message for both of you?", isPresented: Binding(get: { deletingTheirs != nil },
+                                                                                  set: { if !$0 { deletingTheirs = nil } }),
+                   presenting: deletingTheirs) { m in
+                Button("Delete", role: .destructive) { model.unsend(m.id, in: id) }
+                Button("Cancel", role: .cancel) {}
+            } message: { m in
+                Text("It goes from \(model.displayName(m.sender))'s phone too. If they haven't updated Pulshade, they keep their copy.")
             }
             .alert("Anonymous voice note not sent", isPresented: Binding(get: { anonymousProblem != nil },
                                                                           set: { if !$0 { anonymousProblem = nil } })) {
@@ -622,6 +632,8 @@ struct ConversationView: View {
         if m.isMine {
             actions.append(.init(title: "Info", symbol: "info.circle") { infoFor = m })
             actions.append(.init(title: "Unsend for everyone", symbol: "trash", destructive: true) { model.unsend(m.id, in: id) })
+        } else if model.canDelete(m, in: c) {
+            actions.append(.init(title: "Delete for everyone", symbol: "trash", destructive: true) { deletingTheirs = m })
         }
         return actions
     }

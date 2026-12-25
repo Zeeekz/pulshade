@@ -70,6 +70,9 @@ final class AppModel {
     /// Messages unsent for everyone while a copy was being handed over: the unsend goes to that person again once it's done,
     /// or a photo slower than the unsend would stay with them. Memory only.
     @ObservationIgnored private var unsentWhileGoing: Set<UUID> = []
+    /// Messages from someone else deleted here since the account was opened (`unsend`): a copy of one that was already on its
+    /// way again doesn't bring it back.
+    @ObservationIgnored private var deletedTheirs: Set<UUID> = []
     /// Clips being fetched from the relay, so a pointer sent twice is only fetched once.
     /// Media being fetched from the relay, by who sent the pointer and what it's for: someone else sending a pointer under
     /// the same id can't hold up the real one.
@@ -1897,6 +1900,7 @@ final class AppModel {
         groupUploadRetries = [:]
         groupUploadsChecked = .distantPast
         unsentWhileGoing = []
+        deletedTheirs = []
         // A spare key still being fetched is looked for again at the next unlock (`resumeKeyFetch`). Left marked as under
         // way, that device was never asked for keys again until Pulshade was closed, and nothing could be sent to it.
         sparesFetching = []
@@ -4490,7 +4494,19 @@ final class AppModel {
     func unsend(_ messageID: UUID, in id: Conversation.ID) {
         guard let i = index(of: id) else { return }
         let convo = data.conversations[i]
-        guard let message = convo.messages.first(where: { $0.id == messageID && $0.isMine }) else { return }
+        guard let message = convo.messages.first(where: { $0.id == messageID }), canDelete(message, in: convo) else { return }
+        guard message.isMine else {
+            deletedTheirs.insert(messageID)
+            // A file of theirs nobody has collected goes from the server too: in a direct chat both hold what erases it.
+            if let a = message.attachment, a.collected != true, !data.blobWipes.contains(where: { $0.id == a.id }) {
+                data.blobWipes.append(BlobWipe(id: a.id, secret: a.secret, expires: a.expires))
+                runBlobWipes()
+            }
+            removeReceived([message], at: i)
+            for member in audience(convo) { enqueue(.unsend(ids: [messageID]), to: member) }
+            save()
+            return
+        }
         giftMessageRemoved(messageID)
         // Whatever of it hasn't left yet (copies waiting to go, a file or photo still uploading) is stopped first.
         let stopped = withdrawOutgoing(messageID)
@@ -4505,6 +4521,14 @@ final class AppModel {
             for member in audience(convo) { enqueue(.unsend(ids: [messageID]), to: member) }
         }
         save()
+    }
+
+    /// Whether a message can be deleted for everyone: your own anywhere, and in a direct chat the other person's too, as
+    /// either of you can already delete the whole chat for both. Not in a message request, which says nothing to them until
+    /// it's answered, and not a gift to you, which would go with its message.
+    func canDelete(_ message: Message, in convo: Conversation) -> Bool {
+        guard !message.isSystem else { return false }
+        return message.isMine || (convo.kind == .direct && convo.isRequest != true && message.gift == nil)
     }
 
     /// A reply quoting a message that's gone keeps no copy of it: the quote stays only as a marker that it's gone.
@@ -11920,7 +11944,7 @@ final class AppModel {
     func deliver(_ wire: WireMessage, from sender: Contact, history: Bool = false) {
         guard let i = conversationIndex(wire.conversation, from: sender, create: !history) else { return }
         if wire.conversation != nil, !data.conversations[i].canPost(sender.fingerprint) { return }
-        guard !data.conversations[i].messages.contains(where: { $0.id == wire.id }) else {
+        guard !data.conversations[i].messages.contains(where: { $0.id == wire.id }), !deletedTheirs.contains(wire.id) else {
             // Sent again because the relay may have lost it: say again that it's here, so their tick catches up. Only
             // so often (`Lanes.duplicateReceiptGap`), so sending the same message over and over can't be used to find
             // out when this device is running.
@@ -12277,24 +12301,41 @@ final class AppModel {
         for i in data.conversations.indices
         where !data.conversations[i].isOldFormat
             && data.conversations[i].messages.contains(where: { ids.contains($0.id) && $0.sender == sender.fingerprint }) {
-            // What was stored of them (photos, voice notes, videos in the sealed pool) goes too, and so does a banner that
-            // may still show the words.
-            let going = data.conversations[i].messages.filter { ids.contains($0.id) && $0.sender == sender.fingerprint }
-            deleteStoredMedia(in: going)
-            for m in going {
-                let key = ClipKey(m.id, data.conversations[i].persona)
-                clipActivity[key] = nil
-                data.clipParts[key.stored] = nil
-            }
-            Notifier.shared.clear(data.conversations[i].id)
-            withAnimation(.easeOut(duration: 0.38)) {
-                data.conversations[i].messages.removeAll { ids.contains($0.id) && $0.sender == sender.fingerprint }
-            }
-            forgetPins(at: i)
-            blankQuotes(of: Set(going.map(\.id)), at: i, saying: "Message deleted")
-            clampUnread(i)
-            rebuildReceivedMedia()
+            removeReceived(data.conversations[i].messages.filter { ids.contains($0.id) && $0.sender == sender.fingerprint }, at: i)
         }
+        // Yours, which they deleted for both of you: only ever in their own direct chat with you, never in a group or a
+        // broadcast list, where the message is other people's too.
+        guard !sender.isSelf, let i = data.conversations.firstIndex(where: {
+            $0.kind == .direct && $0.members == [sender.fingerprint] && $0.persona == sender.persona && $0.isRequest != true
+        }) else { return }
+        let going = data.conversations[i].messages.filter { ids.contains($0.id) && $0.isMine }
+        guard !going.isEmpty else { return }
+        let gone = Set(going.map(\.id))
+        for id in gone { giftMessageRemoved(id) }
+        // No copy of it goes to them again.
+        dropQueued(gone)
+        eraseFiles(in: going)
+        withAnimation(.easeOut(duration: 0.38)) { data.conversations[i].messages.removeAll { gone.contains($0.id) } }
+        forgetPins(at: i)
+        blankQuotes(of: gone, at: i, saying: "Message deleted")
+    }
+
+    /// Takes messages someone sent you out of a chat. What was stored of them (photos, voice notes, videos in the sealed pool)
+    /// goes too, and so does a banner that may still show the words.
+    private func removeReceived(_ going: [Message], at i: Int) {
+        let gone = Set(going.map(\.id))
+        deleteStoredMedia(in: going)
+        for m in going {
+            let key = ClipKey(m.id, data.conversations[i].persona)
+            clipActivity[key] = nil
+            data.clipParts[key.stored] = nil
+        }
+        Notifier.shared.clear(data.conversations[i].id)
+        withAnimation(.easeOut(duration: 0.38)) { data.conversations[i].messages.removeAll { gone.contains($0.id) } }
+        forgetPins(at: i)
+        blankQuotes(of: gone, at: i, saying: "Message deleted")
+        clampUnread(i)
+        rebuildReceivedMedia()
     }
 
     /// The unread count can't be more than the messages from others still there, after some were taken away.

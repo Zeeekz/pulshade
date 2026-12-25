@@ -120,7 +120,9 @@ A chat can have a timer, from 30 seconds to 30 days; when it ends, each message 
 device plays fair.
 
 **Can I unsend a message?**
-Yes, by deleting it. It disappears from your phone at once, and your app tells your friend's app and the server.
+Yes, by deleting it. It disappears from your phone at once, and your app tells your friend's app and the server. In a
+one-to-one chat you can delete your friend's messages for both of you as well, and they can delete yours. An app that
+hasn't been updated keeps its own messages.
 
 **Can I send voice notes and make calls?**
 Yes. Voice notes are recorded and played from memory, never a file, and calls are set up through the same encrypted

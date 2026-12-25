@@ -240,6 +240,67 @@ import Foundation
         #expect(!model.data.conversations[i].messages.contains { $0.id == theirs })
     }
 
+    /// In a direct chat you can delete their message for both of you: it goes here, they are told, and a copy of it that
+    /// was already on its way again doesn't bring it back.
+    @Test func deletingTheirMessageTellsThemAndItStaysGone() async throws {
+        let model = try await makeModel()
+        defer { model.lock() }
+        let them = makeContact()
+        model.data.contacts = [them]
+        let i = try openDirectChat(model, with: them)
+        let wire = WireMessage(id: UUID(), conversation: nil, kind: .direct, text: "theirs", date: Date())
+        model.deliver(wire, from: them)
+        model.unsend(wire.id, in: model.data.conversations[i].id)
+        #expect(!model.data.conversations[i].messages.contains { $0.id == wire.id })
+        #expect(pending(model, them).contains { if case let .unsend(ids) = $0 { ids == [wire.id] } else { false } })
+        model.deliver(wire, from: them)
+        #expect(!model.data.conversations[i].messages.contains { $0.id == wire.id })
+    }
+
+    /// They can delete yours the same way, and nothing of it is left waiting to go to them.
+    @Test func theyCanDeleteYourMessageInYourDirectChat() async throws {
+        let model = try await makeModel()
+        defer { model.lock() }
+        let them = makeContact()
+        model.data.contacts = [them]
+        let i = try openDirectChat(model, with: them)
+        #expect(model.send("mine", in: model.data.conversations[i].id))
+        let mine = try #require(model.data.conversations[i].messages.last { $0.isMine })
+        model.handle(.unsend(ids: [mine.id]), from: them.fingerprint, persona: nil, device: Data([1, 2, 3]))
+        #expect(!model.data.conversations[i].messages.contains { $0.id == mine.id })
+        #expect(!pending(model, them).contains { if case let .message(w) = $0 { w.id == mine.id } else { false } })
+    }
+
+    /// Nobody deletes your messages anywhere but in their own direct chat with you: not in a chat with someone else, a
+    /// group or a broadcast list. And you aren't offered it for theirs in a group or a message request.
+    @Test func deletingForEveryoneStopsAtTheDirectChat() async throws {
+        let model = try await makeModel()
+        defer { model.lock() }
+        let kai = makeContact("Kai"), sam = makeContact("Sam")
+        model.data.contacts = [kai, sam]
+        let i = try openDirectChat(model, with: kai)
+        let inDirect = Message(sender: "me", text: "to Kai")
+        model.data.conversations[i].messages.append(inDirect)
+        let direct = model.data.conversations[i].id
+        let inGroup = Message(sender: "me", text: "to the group"), theirs = Message(sender: sam.fingerprint, text: "Sam's")
+        let group = Conversation(kind: .group, title: "G", members: [kai.fingerprint, sam.fingerprint], messages: [inGroup, theirs])
+        let inList = Message(sender: "me", text: "to the list")
+        let list = Conversation(kind: .broadcast, title: "L", members: [kai.fingerprint, sam.fingerprint], messages: [inList])
+        model.data.conversations += [group, list]
+        model.handle(.unsend(ids: [inDirect.id, inGroup.id, inList.id]), from: sam.fingerprint, persona: nil, device: Data([1, 2, 3]))
+        model.handle(.unsend(ids: [inGroup.id, inList.id]), from: kai.fingerprint, persona: nil, device: Data([1, 2, 3]))
+        #expect(model.conversation(direct)?.messages.contains { $0.id == inDirect.id } == true)
+        #expect(model.conversation(group.id)?.messages.contains { $0.id == inGroup.id } == true)
+        #expect(model.conversation(list.id)?.messages.contains { $0.id == inList.id } == true)
+
+        #expect(!model.canDelete(theirs, in: group))
+        #expect(model.canDelete(inGroup, in: group))
+        var chat = Conversation(kind: .direct, title: "Sam", members: [sam.fingerprint], messages: [theirs])
+        #expect(model.canDelete(theirs, in: chat))
+        chat.isRequest = true
+        #expect(!model.canDelete(theirs, in: chat))
+    }
+
     // MARK: Timers
 
     /// A message sent again carries the timer it was sent with, not the chat's timer now.
