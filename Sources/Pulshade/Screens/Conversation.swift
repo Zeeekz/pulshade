@@ -1757,8 +1757,10 @@ fileprivate struct Bubble: View, Equatable {
             .font(.system(size: Self.textSize))
             .foregroundStyle(mine ? Ink.onAccent.opacity(0.88) : Ink.text)
             .tint(mine ? Ink.onAccent.opacity(0.85) : theme.accent)
-            .modifier(SelectableText(enabled: canCopy))
-            .confirmsLinkTaps()
+            // Not selectable: a hold would open the system's Copy bar over the hold menu, which has its own Copy (left out
+            // when the sender asked, and cleared from the clipboard after a minute).
+            .textSelection(.disabled)
+            .confirmsLinkTaps(held: isLifted)
     }
 
     private struct Row { var level: Int; var marker: String?; var words: AttributedString }
@@ -3038,14 +3040,6 @@ private let messageTransition: AnyTransition = .asymmetric(
     // Up from under the text box, together with the rows above it. (The list is upside down, so its top edge is that end.)
     insertion: .move(edge: .top),
     removal: AnyTransition(ZapTransition()))
-
-/// Text that can be selected (and so copied), unless its sender asked that it isn't passed on.
-private struct SelectableText: ViewModifier {
-    var enabled: Bool
-    func body(content: Content) -> some View {
-        if enabled { content.textSelection(.enabled) } else { content.textSelection(.disabled) }
-    }
-}
 
 /// Picks the chat to forward a message to: this persona's chats where you can write. Tapping one sends it there.
 struct ForwardSheet: View {

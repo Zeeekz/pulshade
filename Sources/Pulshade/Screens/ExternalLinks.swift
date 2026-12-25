@@ -22,20 +22,28 @@ extension View {
     }
 
     /// Taps on links inside text (rather than on a button) go through the same question.
-    func confirmsLinkTaps() -> some View { modifier(LinkTapGate()) }
+    /// `held`: the text is being held for its menu, and letting go isn't a tap on the link under the finger.
+    func confirmsLinkTaps(held: Bool = false) -> some View { modifier(LinkTapGate(held: held)) }
 }
 
 private struct LinkTapGate: ViewModifier {
     @Environment(AppModel.self) private var model
+    var held: Bool
     @State private var asking: URL?
+    /// `held` as it is now. The text can keep the action below from an earlier drawing, so the action asks this.
+    @State private var now = Now()
+
+    private final class Now { var held = false }
 
     func body(content: Content) -> some View {
         content
             .environment(\.openURL, OpenURLAction { url in
+                if now.held { return .discarded }
                 // Pulshade's own links stay in Pulshade: a name or invite opens its screen, which asks before anything.
                 if WebLinks.parse(url) != nil { model.open(url) } else { asking = url }
                 return .handled
             })
+            .onChange(of: held, initial: true) { now.held = held }
             .confirmsExternalLink($asking)
     }
 }
