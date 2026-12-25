@@ -676,6 +676,7 @@ struct ConversationView: View {
                             }
                         }
                         .id(m.id)
+                        .modifier(NewestRow(id: m.id, watched: next == nil, track: scrollTrack))
                         .modifier(PhoneSwipe(enabled: !m.isSystem, gesture: swipeGesture(for: m)))
                         .transition(messageTransition)
                     }
@@ -719,6 +720,7 @@ struct ConversationView: View {
                     scrollTrack.glidingUntil = now.addingTimeInterval(0.25)
                     withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo("end", anchor: .bottom) }
                 }
+                settleAtEnd(proxy)
             }
             .onAppear {
                 opening = true
@@ -731,7 +733,10 @@ struct ConversationView: View {
             }
             .onScrollPhaseChange { old, new in
                 scrollTrack.touching = new == .interacting || new == .decelerating
-                if new == .interacting { opening = false }
+                if new == .interacting {
+                    opening = false
+                    scrollTrack.settleTurn += 1
+                }
                 if new == .interacting, pinnedToEnd { pinnedToEnd = false }
                 if new == .idle, old == .interacting || old == .decelerating {
                     let near = scrollTrack.distance < 80
@@ -758,12 +763,19 @@ struct ConversationView: View {
                     if last.isMine { Haptics.snap() } else if c.kind == .direct, !c.muted { Haptics.tick() }
                 }
                 // Near the bottom, following it (above) brings a new message into view. Scrolled up to read, it
-                // waits below with a count, except your own, which takes you down to it.
-                if last.isMine, !pinnedToEnd {
-                    pinnedToEnd = true
+                // waits below with a count, except your own, which always takes you down to it: even if the chat was
+                // still gliding from your finger as you sent it.
+                if last.isMine {
+                    scrollTrack.touching = false
                     unreadBelow = 0
-                    withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo("end", anchor: .bottom) }
-                } else if !pinnedToEnd, !last.isMine, !last.isSystem {
+                    if !pinnedToEnd {
+                        pinnedToEnd = true
+                        withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo("end", anchor: .bottom) }
+                    }
+                    settleAtEnd(proxy)
+                } else if pinnedToEnd {
+                    settleAtEnd(proxy)
+                } else if !last.isSystem {
                     unreadBelow += 1
                 }
             }
@@ -775,6 +787,7 @@ struct ConversationView: View {
                         pinnedToEnd = true
                         unreadBelow = 0
                         withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo("end", anchor: .bottom) }
+                        settleAtEnd(proxy, after: 0.45)
                     } label: {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "chevron.down")
@@ -803,6 +816,29 @@ struct ConversationView: View {
         }
     }
 
+    /// Makes sure the newest message really is in view once the chat has had time to come to rest, and brings it there
+    /// if not. The chat's own height is partly a guess (rows out of view aren't measured), so it can believe it is at
+    /// the bottom with the newest message still below the edge: this asks the message itself where it is. Called off by
+    /// a finger on the chat, or by the chat going somewhere else.
+    private func settleAtEnd(_ proxy: ScrollViewProxy, after delay: Double = 0.35, tries: Int = 3) {
+        scrollTrack.settleTurn += 1
+        let turn = scrollTrack.settleTurn
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard scrollTrack.settleTurn == turn, !scrollTrack.touching,
+                  let last = model.conversation(id)?.messages.last?.id else { return }
+            if !pinnedToEnd { pinnedToEnd = true }
+            let cutOff = scrollTrack.newest != last || scrollTrack.newestBelow > 1
+            guard cutOff || scrollTrack.distance > 1 else { return }
+            // To the message first, which has the chat measure it, then the last bit of space under it.
+            if cutOff { proxy.scrollTo(last, anchor: .bottom) }
+            DispatchQueue.main.async {
+                guard scrollTrack.settleTurn == turn else { return }
+                proxy.scrollTo("end", anchor: .bottom)
+                if tries > 1 { settleAtEnd(proxy, after: 0.15, tries: tries - 1) }
+            }
+        }
+    }
+
     /// Lays out the page of messages before the ones showing, keeping the message that was at the top where it is.
     private func showEarlier(_ c: Conversation, proxy: ScrollViewProxy) {
         // Not while the chat is still settling at the bottom as it opens: its top can pass through view for a moment.
@@ -810,6 +846,7 @@ struct ConversationView: View {
         let first = c.messages[c.messages.count - shown].id
         bringingEarlier = true
         pinnedToEnd = false
+        scrollTrack.settleTurn += 1
         shown += Self.page
         DispatchQueue.main.async {
             proxy.scrollTo(first, anchor: .top)
@@ -818,10 +855,11 @@ struct ConversationView: View {
     }
 
     private func jump(to target: UUID, proxy: ScrollViewProxy) {
+        scrollTrack.settleTurn += 1
+        pinnedToEnd = false
         // A message from before the page that's laid out: lay out back to it first.
         if let c = model.conversation(id), let at = c.messages.firstIndex(where: { $0.id == target }),
            at < c.messages.count - shown {
-            pinnedToEnd = false
             shown = c.messages.count - at + 20
             DispatchQueue.main.async { jump(to: target, proxy: proxy) }
             return
@@ -2350,6 +2388,11 @@ private final class ScrollTrack {
     var touching = false
     /// Until when a glide to the bottom, started by the chat itself, is still running.
     var glidingUntil = Date.distantPast
+    /// Counts the checks that the chat reached the bottom: only the latest still counts, and adding one calls it off.
+    var settleTurn = 0
+    /// The newest message that has been laid out, and how much of it is below the chat's bottom edge.
+    var newest: UUID?
+    var newestBelow: CGFloat = 0
     /// The drag under way: true once it's a swipe to reply, false once it's anything else, nil between drags.
     var swipeTaken: Bool?
     private var windowStart = Date.distantPast
@@ -2363,6 +2406,25 @@ private final class ScrollTrack {
         }
         moves += 1
         return moves <= 30
+    }
+}
+
+/// Notes where the newest message really is, measured on the message itself.
+private struct NewestRow: ViewModifier {
+    var id: UUID
+    var watched: Bool
+    var track: ScrollTrack
+
+    func body(content: Content) -> some View {
+        let watched = watched
+        content.onGeometryChange(for: CGFloat?.self) { row in
+            guard watched, let window = row.bounds(of: .scrollView) else { return nil }
+            return row.size.height - window.maxY
+        } action: { below in
+            guard let below else { return }
+            track.newest = id
+            track.newestBelow = below
+        }
     }
 }
 
