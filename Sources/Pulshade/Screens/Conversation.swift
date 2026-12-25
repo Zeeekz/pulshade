@@ -73,15 +73,12 @@ struct ConversationView: View {
     @State private var shownBlocked: Set<UUID> = []
     /// The chat follows the bottom as it fills and settles, until you scroll away from it yourself.
     @State private var pinnedToEnd = true
-    /// The first moment after the chat opens, while its rows are still being measured.
-    @State private var opening = true
     /// Updated every scroll frame, so it lives outside view state: only crossing the threshold redraws.
     @State private var scrollTrack = ScrollTrack()
     @State private var showJumpDown = false
     /// How many of the newest messages are laid out. A long chat opens with its last page and brings in earlier ones
     /// as you scroll up to them, so opening it costs the same however long it is.
     @State private var shown = ConversationView.page
-    @State private var bringingEarlier = false
     static let page = 120
     @State private var unreadBelow = 0
     @State private var swipe: (id: UUID, dx: CGFloat)?
@@ -99,6 +96,8 @@ struct ConversationView: View {
     /// Which pinned message the bar under the header shows: 0 is the newest pin.
     @State private var pinAt = 0
     @FocusState private var focused: Bool
+    /// The height of what's written in the text box, on its way to a new one when a line is added or goes.
+    @State private var boxHeight: CGFloat?
 
     /// How far a swipe has to travel before letting go starts a reply.
     private let replyThreshold: CGFloat = 56
@@ -628,32 +627,31 @@ struct ConversationView: View {
     }
 
     private func messages(_ c: Conversation) -> some View {
+        // Built from the bottom up, as chat apps are: the list runs newest first and is turned upside down, and each row is
+        // turned back. The newest message is then where the scroll begins, so the chat rests on it whatever changes size (a
+        // new message, the keyboard, the text box, a photo measured late) with nothing having to chase the bottom, and
+        // the heights of rows out of view, which are only guessed, are all beyond the far end.
         ScrollViewReader { proxy in
             ScrollView {
+                Color.clear.frame(height: 1).id("end")
+                TypingDots(names: model.typers(in: id).map(model.displayName))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+                    .upsideDown()
+                    .id("typing")
                 LazyVStack(spacing: 2) {
                     if c.messages.isEmpty && c.isAnnouncements {
                         Constellation(symbol: "megaphone", text: "News from PULSHADE shows up here")
                             .padding(.top, 120)
+                            .upsideDown()
                     } else if c.messages.isEmpty {
                         Constellation(symbol: "lock", text: "Messages here are end-to-end encrypted")
                             .padding(.top, 120)
+                            .upsideDown()
                     }
                     let unsent = model.unsentMessages
                     let start = max(0, c.messages.count - shown)
-                    if start > 0 {
-                        // Reaching it brings the page before; a tap does too, should reaching it ever not.
-                        Button { showEarlier(c, proxy: proxy) } label: {
-                            Text("Earlier messages")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Ink.dim)
-                                .padding(.horizontal, 12).frame(height: 28)
-                                .background(Ink.raised.opacity(0.92), in: .capsule)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.vertical, 8)
-                        .onAppear { showEarlier(c, proxy: proxy) }
-                    }
-                    ForEach(Array(zip(c.messages.indices[start...], c.messages[start...])), id: \.1.id) { i, m in
+                    ForEach(Array(zip(c.messages.indices[start...], c.messages[start...])).reversed(), id: \.1.id) { i, m in
                         let prev = i > 0 ? c.messages[i - 1] : nil
                         let next = i + 1 < c.messages.count ? c.messages[i + 1] : nil
                         // One view per message, its day marker inside it, so the list measures and moves each row
@@ -675,68 +673,47 @@ struct ConversationView: View {
                                     .equatable()
                             }
                         }
-                        .id(m.id)
-                        .modifier(NewestRow(id: m.id, watched: next == nil, track: scrollTrack))
                         .modifier(PhoneSwipe(enabled: !m.isSystem, gesture: swipeGesture(for: m)))
+                        .upsideDown()
+                        .id(m.id)
+                        // Read out oldest first, the way the chat reads on screen.
+                        .accessibilitySortPriority(-Double(i))
                         .transition(messageTransition)
+                    }
+                    if start > 0 {
+                        // Reaching it brings the page before; a tap does too, should reaching it ever not.
+                        Button { showEarlier(c) } label: {
+                            Text("Earlier messages")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Ink.dim)
+                                .padding(.horizontal, 12).frame(height: 28)
+                                .background(Ink.raised.opacity(0.92), in: .capsule)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, 8)
+                        .upsideDown()
+                        .accessibilitySortPriority(-Double(start) + 1)
+                        .onAppear { showEarlier(c) }
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 16)
-                TypingDots(names: model.typers(in: id).map(model.displayName))
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 8)
-                    .id("typing")
-                Color.clear.frame(height: 1).id("end")
             }
+            // Scrolled up to read, what arrives joins below without a movement: the chat holds its place either way, but
+            // with one it would show the rows shifting and coming back.
+            .transaction(value: c.messages.count) { if !pinnedToEnd { $0.animation = nil } }
             .scrollIndicators(.automatic)
             // The chat holds still while a message is swiped, instead of sliding up and down under the finger.
             .scrollDisabled(swipe != nil)
-            // Opens at the newest message, and a short chat sits at the bottom like any messenger.
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
-            .defaultScrollAnchor(.bottom, for: .alignment)
-            // Following the bottom, like other messengers: whenever the chat or its window changes size (a new
-            // message, the three dots, the keyboard, the text box growing as you type, a photo measured late) and
-            // you were at or near the newest message, it moves down with it. Scrolled up to read, it stays where you
-            // are. Never while your finger is on it. This is the one place that moves the chat on its own, so
-            // nothing fights it.
-            .onScrollGeometryChange(for: ScrollShape.self) {
-                ScrollShape(content: $0.contentSize.height, container: $0.containerSize.height, bottom: $0.visibleRect.maxY)
-            } action: { old, new in
-                scrollTrack.distance = new.content - new.bottom
-                guard new.content != old.content || new.container != old.container, !scrollTrack.touching else { return }
-                let wasNear = old.content - old.bottom < 120
-                guard pinnedToEnd || wasNear else { return }
-                // Already there: nothing to move. And never more than a set number of moves a second, so rows whose
-                // measured height keeps changing (each move measuring more of them) can't keep the chat busy forever.
-                let now = Date()
-                guard scrollTrack.distance > 0.5, scrollTrack.mayFollow(at: now) else { return }
-                // Rows are only measured as they come into view, so a chat that has just opened settles from a guess:
-                // straight there, not in a glide. The same while an earlier glide is still running, so glides don't
-                // pile up on each other.
-                if opening || now < scrollTrack.glidingUntil {
-                    proxy.scrollTo("end", anchor: .bottom)
-                } else {
-                    scrollTrack.glidingUntil = now.addingTimeInterval(0.25)
-                    withAnimation(.smooth(duration: 0.25)) { proxy.scrollTo("end", anchor: .bottom) }
-                }
-                settleAtEnd(proxy)
+            // How far the newest message is below what's on screen.
+            .onScrollGeometryChange(for: CGFloat.self) { $0.visibleRect.minY } action: { _, distance in
+                scrollTrack.distance = distance
             }
-            .onAppear {
-                opening = true
-                DispatchQueue.main.async { proxy.scrollTo("end", anchor: .bottom) }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { opening = false }
-            }
-            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY > 320 } action: { _, far in
+            .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.minY > 320 } action: { _, far in
                 if showJumpDown != far { withAnimation(.snappy(duration: 0.2)) { showJumpDown = far } }
                 if !far { unreadBelow = 0 }
             }
             .onScrollPhaseChange { old, new in
-                scrollTrack.touching = new == .interacting || new == .decelerating
-                if new == .interacting {
-                    opening = false
-                    scrollTrack.settleTurn += 1
-                }
                 if new == .interacting, pinnedToEnd { pinnedToEnd = false }
                 if new == .idle, old == .interacting || old == .decelerating {
                     let near = scrollTrack.distance < 80
@@ -762,23 +739,20 @@ struct ConversationView: View {
                 if old > 0, !last.isSystem {
                     if last.isMine { Haptics.snap() } else if c.kind == .direct, !c.muted { Haptics.tick() }
                 }
-                // Near the bottom, following it (above) brings a new message into view. Scrolled up to read, it
-                // waits below with a count, except your own, which always takes you down to it: even if the chat was
-                // still gliding from your finger as you sent it.
+                // At the bottom, it takes its place there and the rest move up. Scrolled up to read, it waits below with a
+                // count, except your own, which always takes you down to it.
                 if last.isMine {
-                    scrollTrack.touching = false
                     unreadBelow = 0
-                    if !pinnedToEnd {
-                        pinnedToEnd = true
-                        withAnimation(.smooth(duration: 0.3)) { proxy.scrollTo("end", anchor: .bottom) }
+                    pinnedToEnd = true
+                    if scrollTrack.distance > 1 {
+                        // Once the message is in the list: the list holds your place as it goes in, which would undo this.
+                        DispatchQueue.main.async { withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo("end", anchor: .top) } }
                     }
-                    settleAtEnd(proxy)
-                } else if pinnedToEnd {
-                    settleAtEnd(proxy)
-                } else if !last.isSystem {
+                } else if !pinnedToEnd, !last.isSystem {
                     unreadBelow += 1
                 }
             }
+            .upsideDown()
             .overlay(alignment: .bottomTrailing) {
                 // Only once you've scrolled up yourself: while the chat follows the bottom it can be far from it for
                 // a moment (a tall photo arriving, a chat still settling as it opens), and the button flashed up.
@@ -786,8 +760,7 @@ struct ConversationView: View {
                     Button {
                         pinnedToEnd = true
                         unreadBelow = 0
-                        withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo("end", anchor: .bottom) }
-                        settleAtEnd(proxy, after: 0.45)
+                        withAnimation(.smooth(duration: 0.35)) { proxy.scrollTo("end", anchor: .top) }
                     } label: {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "chevron.down")
@@ -816,46 +789,13 @@ struct ConversationView: View {
         }
     }
 
-    /// Makes sure the newest message really is in view once the chat has had time to come to rest, and brings it there
-    /// if not. The chat's own height is partly a guess (rows out of view aren't measured), so it can believe it is at
-    /// the bottom with the newest message still below the edge: this asks the message itself where it is. Called off by
-    /// a finger on the chat, or by the chat going somewhere else.
-    private func settleAtEnd(_ proxy: ScrollViewProxy, after delay: Double = 0.35, tries: Int = 3) {
-        scrollTrack.settleTurn += 1
-        let turn = scrollTrack.settleTurn
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            guard scrollTrack.settleTurn == turn, !scrollTrack.touching,
-                  let last = model.conversation(id)?.messages.last?.id else { return }
-            if !pinnedToEnd { pinnedToEnd = true }
-            let cutOff = scrollTrack.newest != last || scrollTrack.newestBelow > 1
-            guard cutOff || scrollTrack.distance > 1 else { return }
-            // To the message first, which has the chat measure it, then the last bit of space under it.
-            if cutOff { proxy.scrollTo(last, anchor: .bottom) }
-            DispatchQueue.main.async {
-                guard scrollTrack.settleTurn == turn else { return }
-                proxy.scrollTo("end", anchor: .bottom)
-                if tries > 1 { settleAtEnd(proxy, after: 0.15, tries: tries - 1) }
-            }
-        }
-    }
-
-    /// Lays out the page of messages before the ones showing, keeping the message that was at the top where it is.
-    private func showEarlier(_ c: Conversation, proxy: ScrollViewProxy) {
-        // Not while the chat is still settling at the bottom as it opens: its top can pass through view for a moment.
-        guard !opening, !bringingEarlier, shown < c.messages.count else { return }
-        let first = c.messages[c.messages.count - shown].id
-        bringingEarlier = true
-        pinnedToEnd = false
-        scrollTrack.settleTurn += 1
+    /// Lays out the page of messages before the ones showing. They join at the far end, so nothing on screen moves.
+    private func showEarlier(_ c: Conversation) {
+        guard shown < c.messages.count else { return }
         shown += Self.page
-        DispatchQueue.main.async {
-            proxy.scrollTo(first, anchor: .top)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { bringingEarlier = false }
-        }
     }
 
     private func jump(to target: UUID, proxy: ScrollViewProxy) {
-        scrollTrack.settleTurn += 1
         pinnedToEnd = false
         // A message from before the page that's laid out: lay out back to it first.
         if let c = model.conversation(id), let at = c.messages.firstIndex(where: { $0.id == target }),
@@ -955,6 +895,14 @@ struct ConversationView: View {
                 // Autocorrect learns what you type and keeps it outside Pulshade's encryption.
                 .autocorrectionDisabled()
                 .focused($focused)
+                // The field takes a new height in one step, outside any animation. The box around it glides there, and
+                // the chat above goes with it.
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if boxHeight == nil { boxHeight = height } else { withAnimation(.chatMove) { boxHeight = height } }
+                }
+                .frame(height: boxHeight, alignment: .top)
+                .clipped()
                 .padding(.leading, 16)
                 .padding(.trailing, 16)
                 .padding(.vertical, 9)
@@ -1257,12 +1205,14 @@ struct ConversationView: View {
             }
         }
         model.playSendSound()
-        draft = ""
+        withAnimation(.chatMove) {
+            draft = ""
+            attachments = []
+            videoDraft = nil
+            replyingTo = nil
+            draftPreview = nil
+        }
         picks = []
-        attachments = []
-        videoDraft = nil
-        replyingTo = nil
-        draftPreview = nil
         dismissedPreview = nil
         previewTask?.cancel()
     }
@@ -2384,56 +2334,13 @@ private struct RecordingBar: View {
 /// A value that changes often but shouldn't redraw anything when it does.
 private final class ScrollTrack {
     var distance: CGFloat = 0
-    /// A finger on the chat, or the chat still gliding from one: it's yours, nothing moves it.
-    var touching = false
-    /// Until when a glide to the bottom, started by the chat itself, is still running.
-    var glidingUntil = Date.distantPast
-    /// Counts the checks that the chat reached the bottom: only the latest still counts, and adding one calls it off.
-    var settleTurn = 0
-    /// The newest message that has been laid out, and how much of it is below the chat's bottom edge.
-    var newest: UUID?
-    var newestBelow: CGFloat = 0
     /// The drag under way: true once it's a swipe to reply, false once it's anything else, nil between drags.
     var swipeTaken: Bool?
-    private var windowStart = Date.distantPast
-    private var moves = 0
-
-    /// Whether the chat may move itself to the bottom once more: at most 30 times in any one second.
-    func mayFollow(at now: Date) -> Bool {
-        if now.timeIntervalSince(windowStart) > 1 {
-            windowStart = now
-            moves = 0
-        }
-        moves += 1
-        return moves <= 30
-    }
 }
 
-/// Notes where the newest message really is, measured on the message itself.
-private struct NewestRow: ViewModifier {
-    var id: UUID
-    var watched: Bool
-    var track: ScrollTrack
-
-    func body(content: Content) -> some View {
-        let watched = watched
-        content.onGeometryChange(for: CGFloat?.self) { row in
-            guard watched, let window = row.bounds(of: .scrollView) else { return nil }
-            return row.size.height - window.maxY
-        } action: { below in
-            guard let below else { return }
-            track.newest = id
-            track.newestBelow = below
-        }
-    }
-}
-
-/// The sizes that decide whether the chat should follow the bottom.
-private struct ScrollShape: Equatable {
-    var content: CGFloat
-    var container: CGFloat
-    /// The bottom of what's on screen, in the content's own measure: at the newest message it equals `content`.
-    var bottom: CGFloat
+private extension View {
+    /// Turns the chat's list, and each row of it back the right way up (see `messages`).
+    func upsideDown() -> some View { scaleEffect(x: 1, y: -1) }
 }
 
 private struct TypingDots: View {
@@ -3128,8 +3035,8 @@ struct ZapTransition: Transition {
 
 /// New messages slide up; unsent ones zap out. Kept out of the message list's body so it still type-checks quickly.
 private let messageTransition: AnyTransition = .asymmetric(
-    // A short rise and fade, like other messengers: the bubble arrives without the rows around it jumping.
-    insertion: .offset(y: 14).combined(with: .opacity),
+    // Up from under the text box, together with the rows above it. (The list is upside down, so its top edge is that end.)
+    insertion: .move(edge: .top),
     removal: AnyTransition(ZapTransition()))
 
 /// Text that can be selected (and so copied), unless its sender asked that it isn't passed on.

@@ -2583,7 +2583,7 @@ final class AppModel {
         let allowed = Set(mentionable(in: convo).map(\.fingerprint))
         message.mentions = Mention.locate(picks.filter { allowed.contains($0.fingerprint) }, in: trimmed)
         message = keptInPool(message)
-        withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
+        withAnimation(.chatMove) { data.conversations[i].messages.append(message) }
 
         var wire = WireMessage(id: message.id, conversation: sharedID(convo), kind: convo.kind == .broadcast ? .direct : convo.kind,
                                text: trimmed, image: image, voice: voice, date: RelayClock.relay(now), expiresIn: convo.disappearAfter,
@@ -3355,7 +3355,7 @@ final class AppModel {
         message.attachment = a
         message.noForward = noForwardFlag(for: convo)
         message.fileUploaded = false
-        withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
+        withAnimation(.chatMove) { data.conversations[i].messages.append(message) }
         fileProgress[message.id] = 0
         fileFailed[message.id] = nil
         save()
@@ -3574,7 +3574,7 @@ final class AppModel {
         message.noForward = noForwardFlag(for: convo)
         message.forwarded = forwarded ? true : nil
         message = keptInPool(message)
-        withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
+        withAnimation(.chatMove) { data.conversations[i].messages.append(message) }
         var wire = WireMessage(id: message.id, conversation: sharedID(convo), kind: convo.kind == .broadcast ? .direct : convo.kind,
                                text: words, image: poster, voice: nil, date: RelayClock.relay(now), expiresIn: convo.disappearAfter,
                                reply: reply.map { ReplyRef(id: $0.id, author: $0.author == "me" ? (myFingerprint(in: convo) ?? "") : $0.author,
@@ -6813,7 +6813,7 @@ final class AppModel {
                     data.announcementsSeen.append(a.id.uppercased())
                     let message = Message(id: id, sender: Announcement.handle, text: String(a.text.prefix(Announcement.maxLength)),
                                           date: min(a.sentAt, Date()), status: .delivered)
-                    withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
+                    withAnimation(.chatMove) { data.conversations[i].messages.append(message) }
                     if openConversation != Conversation.announcementsID || !appActive { data.conversations[i].unread += 1 }
                     if unnoticed.contains(a.id.uppercased()) { notify(message, at: i) }
                 }
@@ -12074,7 +12074,7 @@ final class AppModel {
             return
         }
         typing[data.conversations[i].id]?[sender.fingerprint] = nil
-        withAnimation(.snappy(duration: 0.4)) { data.conversations[i].messages.append(message) }
+        withAnimation(.chatMove) { data.conversations[i].messages.append(message) }
         if Self.isPending(message) { assembleClip(wire.id, persona: data.conversations[i].persona) }
         if let quotedStory { fillStoryQuote(message.id, from: quotedStory) }
         // Someone you blocked, in a group you share: kept (folded away in the chat) but quiet.
