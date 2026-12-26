@@ -1,5 +1,5 @@
 // Renders the Pulshade app icons: swift scripts/make-icon.swift
-// A round speech bubble with a heartbeat in it: a dark bubble on turquoise. Flat colour, nothing else. The asset catalog
+// A round speech bubble with a heartbeat in it: a white bubble on turquoise running into blue. The asset catalog
 // names the same picture for Dark mode too, because iOS darkens an icon that has none.
 import SwiftUI
 import AppKit
@@ -7,7 +7,8 @@ import AppKit
 func c(_ hex: UInt32) -> Color {
     Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
 }
-let ink = c(0x0D1117), teal = c(0x40E0D0)
+let blend = LinearGradient(colors: [c(0x45E6D2), c(0x6F7DFF)], startPoint: .topLeading, endPoint: .bottomTrailing)
+let pulse = LinearGradient(colors: [c(0x40E0D0), c(0x6A78FF)], startPoint: .topLeading, endPoint: .bottomTrailing)
 
 /// One clean heartbeat: flat, a single sharp spike, flat again.
 struct Beat: Shape {
@@ -41,13 +42,13 @@ struct Icon: View {
     var body: some View {
         let side: CGFloat = bleed ? 1024 : 824
         ZStack {
-            RoundedRectangle(cornerRadius: bleed ? 0 : 186, style: .continuous).fill(teal)
+            RoundedRectangle(cornerRadius: bleed ? 0 : 186, style: .continuous).fill(blend)
             ZStack {
-                Bubble().fill(ink)
+                Bubble().fill(.white)
                 // A thin outline in the same colour rounds off the tip of the tail.
-                Bubble().stroke(ink, style: StrokeStyle(lineWidth: 32, lineJoin: .round))
+                Bubble().stroke(.white, style: StrokeStyle(lineWidth: 32, lineJoin: .round))
                 Beat()
-                    .stroke(teal, style: StrokeStyle(lineWidth: 56, lineCap: .round, lineJoin: .round))
+                    .stroke(pulse, style: StrokeStyle(lineWidth: 60, lineCap: .round, lineJoin: .round))
                     .frame(width: 441, height: 256)
             }
             .frame(width: 585, height: 585)

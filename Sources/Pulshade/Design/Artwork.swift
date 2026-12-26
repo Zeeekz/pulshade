@@ -274,17 +274,17 @@ struct PulseMark: View {
                     .opacity(ripple > 0 ? 1 : 0)
             }
             ZStack {
-                MarkBubble().fill(theme.markBubble)
-                MarkBubble().stroke(theme.markBubble, style: StrokeStyle(lineWidth: size * 0.05, lineJoin: .round))
+                MarkBubble().fill(Theme.markBubble)
+                MarkBubble().stroke(Theme.markBubble, style: StrokeStyle(lineWidth: size * 0.05, lineJoin: .round))
                 if phase != nil {
                     // A faint resting line so the mark always reads, with the live trace on top.
                     PulseLine()
-                        .stroke(theme.markPulse.opacity(0.28), style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+                        .stroke(Theme.markPulse.opacity(0.35), style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
                         .frame(width: size * 0.667, height: size * 0.45)
                 }
                 PulseLine()
                     .trim(from: tail, to: head)
-                    .stroke(theme.markPulse, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+                    .stroke(Theme.markPulse, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
                     .frame(width: size * 0.667, height: size * 0.45)
             }
             .frame(width: size, height: size)
