@@ -130,9 +130,8 @@ extension AppModel {
     /// send (`ready`, see `stateIsOnDiskBeforeSending`).
     func flushGroups(_ ready: Set<UUID>) async {
         for convo in data.conversations where !(convo.shared?.outbox.isEmpty ?? true) && !groupFlushing.contains(convo.id) {
-            // Over Tor each group is posted to on a lane of its own, apart from the persona's one-to-one sending and from
-            // its other groups, on a circuit that lasts one burst of posting (`SendLanes`).
-            let base = isolatesLanes ? Lanes.groupSendLane(convo.id) : Outgoing.lane(for: convo.persona)
+            // On the persona's sending lane, whose connection lasts one burst of sending (`SendLanes`).
+            let base = Outgoing.lane(for: convo.persona)
             let lane = sendLanes.current(base)
             if let retired = lane.retired { RelayClient.retire(lane: retired) }
             guard let client = client(nil, lane: lane.name) else { continue }
@@ -154,19 +153,10 @@ extension AppModel {
                     if let i = index(of: id) { data.conversations[i].shared?.outbox.removeAll { $0.id == next.id } }
                     continue
                 }
-                // The first post this device makes to a mailbox may be the one that starts it: that carries a proof of
-                // work over Tor, so nobody can start endless mailboxes for free.
-                let first = !(convo.shared?.postedTo.contains(next.sendID.hex) ?? false)
-                    && !(index(of: id).flatMap { data.conversations[$0].shared?.postedTo.contains(next.sendID.hex) } ?? false)
                 groupPostsGoing.insert(next.id)
                 defer { groupPostsGoing.remove(next.id) }
                 do {
-                    do {
-                        try await client.depositGroup(next.blob, to: next.sendID, days: next.days, wake: next.wake, prove: first)
-                    } catch let refused as RelayRefused where refused.status == 429 && !first {
-                        // The mailbox may have run out on the relay (or it lost it): starting it again needs the proof.
-                        try await client.depositGroup(next.blob, to: next.sendID, days: next.days, wake: next.wake, prove: true)
-                    }
+                    try await client.depositGroup(next.blob, to: next.sendID, days: next.days, wake: next.wake)
                     if let i = index(of: id) { data.conversations[i].shared?.postedTo.insert(next.sendID.hex) }
                 } catch is RelayTooLarge {
                     // Never going to fit: drop it rather than hold up everything behind it. It isn't marked sent: the message it
@@ -293,12 +283,11 @@ extension AppModel {
     /// hundreds of mailboxes they go in several requests (`RelayClient.groupsPerFetch`).
     func groupCursors(for lane: Lane) -> [(key: Data, after: UInt64, convo: UUID, epoch: Int)] {
         guard lane.relay == nil else { return [] }
-        let count = liveGroups.count
         var current: [(key: Data, after: UInt64, convo: UUID, epoch: Int)] = []
         var staffBoxes: [(key: Data, after: UInt64, convo: UUID, epoch: Int)] = []
         var older: [(key: Data, after: UInt64, convo: UUID, epoch: Int)] = []
         for convo in data.conversations {
-            guard let shared = convo.shared, !shared.gone, groupLane(convo, among: count) == lane.name else { continue }
+            guard let shared = convo.shared, !shared.gone, groupLane(convo) == lane.name else { continue }
             let readable = shared.readable
             for (n, epoch) in readable.enumerated() {
                 let cursor = (epoch.receiveKey, shared.cursors[String(epoch.number)] ?? 0, convo.id, epoch.number)

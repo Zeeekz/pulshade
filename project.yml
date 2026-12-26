@@ -27,17 +27,12 @@ targets:
       - path: ios/Assets.xcassets
       - path: Resources/PrivacyInfo.xcprivacy
     dependencies:
-      # Tor (Arti). Build it first with ./scripts/build-tor.sh.
-      - framework: tor/build/PulshadeTor.xcframework
-        embed: false
       - sdk: Security.framework
-      - sdk: SystemConfiguration.framework
-      - sdk: libresolv.tbd
       # The notification helper (two ticks while the phone is locked), carried inside the app.
       - target: PulshadeNotify
       # Argon2id for the passcode (Sources/CArgon2/README.md).
       - target: CArgon2
-    # A Release build with no relay would fall back to this machine and leave Tor off by default. Fail before compiling.
+    # A Release build with no relay would fall back to this machine. Fail before compiling.
     preBuildScripts:
       - name: Check relay
         basedOnDependencyAnalysis: false
@@ -51,8 +46,8 @@ targets:
             *) echo "error: PULSHADE_RELAY must be an http(s) URL: $PULSHADE_RELAY"; exit 1 ;;
           esac
           if [ "$CONFIGURATION" = "Release" ]; then
-            # A release must never point into this machine or a private network, and plain http only for an onion
-            # service (Tor encrypts it end to end). Anything else would be reachable in the clear.
+            # A release must never point into this machine or a private network. PULSHADE_RELAY is the name codes and saved
+            # accounts give the relay, still its onion address; PULSHADE_RELAY_DIRECT is the https address it is reached at.
             scheme="${PULSHADE_RELAY%%://*}"
             rest="${PULSHADE_RELAY#*://}"
             authority="${rest%%/*}"
@@ -68,6 +63,18 @@ targets:
             if [ "$scheme" = "http" ] && [ "${host%.onion}" = "$host" ]; then
               echo "error: a release relay over plain http must be an .onion: $PULSHADE_RELAY"; exit 1
             fi
+            direct="${PULSHADE_RELAY_DIRECT#https://}"
+            direct="${direct%%/*}"
+            direct="${direct##*@}"
+            direct="${direct%%:*}"
+            case "$PULSHADE_RELAY_DIRECT" in
+              https://?*) ;;
+              *) echo "error: PULSHADE_RELAY_DIRECT must be the relay's https address; without it a release can't connect."; exit 1 ;;
+            esac
+            case "$direct" in
+              ""|\[*|localhost|0.0.0.0|127.*|10.*|192.168.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[0-1].*|*.local|*.onion)
+                echo "error: PULSHADE_RELAY_DIRECT must be a public https address."; exit 1 ;;
+            esac
             # Without these a release ships unpinned, or with report and announcement authenticity checks silently off.
             [ -n "$PULSHADE_RELAY_PIN" ] || { echo "error: PULSHADE_RELAY_PIN is empty; a release build must pin its relay."; exit 1; }
             [ -n "$PULSHADE_ADMIN_KEY" ] || { echo "error: PULSHADE_ADMIN_KEY is empty; a release build must carry it."; exit 1; }
@@ -124,11 +131,6 @@ targets:
         NSLocalNetworkUsageDescription: Reach a Pulshade relay running on your own network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
-          # An onion relay can use plain http: Tor already encrypts it end to end.
-          NSExceptionDomains:
-            onion:
-              NSIncludesSubdomains: true
-              NSExceptionAllowsInsecureHTTPLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.pulshade.ios
@@ -137,7 +139,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_PREVIEWS: NO
-        # Tor is built for Apple silicon simulators only.
+        # Apple silicon simulators only.
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         # Where `import CArgon2` finds its module map.
         SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/Sources/CArgon2/include"
@@ -170,7 +172,7 @@ targets:
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
 
   # Pulshade's notification helper: iOS runs it when a message push arrives, even while the phone is locked, so a
-  # friend's message can get its second tick (LockedDelivery). Only what it needs: no Tor, no vault, no chats.
+  # friend's message can get its second tick (LockedDelivery). Only what it needs: no vault, no chats.
   PulshadeNotify:
     type: app-extension
     platform: iOS

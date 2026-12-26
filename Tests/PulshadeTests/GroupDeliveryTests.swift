@@ -266,8 +266,8 @@ struct GroupDeliveryTests {
     @Test func moreThan256GroupMailboxesAreAllRead() async throws {
         let relay = RelayClient(base: try #require(URL(string: AppData.defaultRelay)), lane: "many-groups")
         let keys = (0..<300).map { _ in Data.random(32) }
-        try await relay.depositGroup(Data("first".utf8), to: Mailbox.sendID(for: keys[0]), days: 1, wake: false, prove: true)
-        try await relay.depositGroup(Data("last".utf8), to: Mailbox.sendID(for: keys[299]), days: 1, wake: false, prove: true)
+        try await relay.depositGroup(Data("first".utf8), to: Mailbox.sendID(for: keys[0]), days: 1, wake: false)
+        try await relay.depositGroup(Data("last".utf8), to: Mailbox.sendID(for: keys[299]), days: 1, wake: false)
         let answer = try await relay.fetch([Data.random(32)], groups: keys.map { ($0, 0) })
         #expect(Set(answer.groups.map(\.receiveKey)) == [keys[0], keys[299]], "the mailbox past the 256th is read too")
         #expect(!answer.more && answer.readToEnd == Set(keys))

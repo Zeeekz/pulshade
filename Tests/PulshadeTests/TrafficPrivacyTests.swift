@@ -32,82 +32,29 @@ import UniformTypeIdentifiers
 
     // MARK: Fetch lanes
 
-    @Test func aMailboxAlwaysGoesOnTheSameOfThreeLanes() {
-        let salt = Data.random(32)
-        let keys = (0..<300).map { _ in Data.random(32) }
-        let buckets = keys.map { Lanes.bucket(of: $0, salt: salt, count: 3) }
-        #expect(Set(buckets) == [0, 1, 2], "spread over all three")
-        #expect(keys.map { Lanes.bucket(of: $0, salt: salt, count: 3) } == buckets, "and always the same one")
-        // Roughly even: none of the three gets less than a fifth.
-        for b in 0..<3 { #expect(buckets.count { $0 == b } > 60) }
-        #expect(Lanes.fetchLane(persona: nil, bucket: 0) == "main")
-        #expect(Lanes.fetchLane(persona: nil, bucket: 2) == "main/2")
-    }
-
-    @Test func overTorAPersonasMailboxesAreSplitAndGroupsReadAlone() async throws {
+    @Test func aPersonasMailboxesAndGroupsAreReadOnOneLane() async throws {
         let model = try await makeModel()
         defer { model.lock() }
-        model.isolateLanesForTests = true
         let persona = UUID()
-        model.data.contacts = (0..<30).map { _ in contact() } + (0..<6).map { _ in contact(persona: persona) }
-        var groups: [Conversation] = []
-        for _ in 0..<3 {
-            var g = Conversation(kind: .group, title: "G", members: [])
-            g.shared = Self.shared()
-            groups.append(g)
-        }
-        model.data.conversations = groups
+        model.data.contacts = (0..<10).map { _ in contact() } + [contact(persona: persona)]
+        var g = Conversation(kind: .group, title: "G", members: [])
+        g.shared = Self.shared()
+        model.data.conversations = [g]
         let lanes = model.currentLanes()
-        let main = lanes.filter { $0.key.name == "main" || $0.key.name.hasPrefix("main/") }
-        #expect(main.count == 3, "the main persona's thirty mailboxes go on three lanes")
-        #expect(main.values.allSatisfy { $0.count < 30 }, "none of them names every contact")
-        #expect(main.values.reduce(Set<Data>()) { $0.union($1) }.count == 30)
-        let theirs = lanes.filter { $0.key.name.hasPrefix(persona.uuidString) }
-        #expect(theirs.values.reduce(Set<Data>()) { $0.union($1) }.count == 6)
-        #expect(Set(theirs.values.flatMap { $0 }).isDisjoint(with: Set(main.values.flatMap { $0 })), "personas never share a lane")
-        for g in groups {
-            let lane = AppModel.Lane(relay: nil, name: model.groupLane(g, among: groups.count))
-            #expect(lanes[lane] == [], "a group's lane carries no one-to-one mailbox")
-            #expect(lane.name == "group|" + g.id.uuidString, "each group on its own lane")
-        }
-        // The same account on another device spreads them the same way.
-        #expect(model.currentLanes() == lanes)
-    }
-
-    @Test func overAFastConnectionLanesStayAsTheyWere() async throws {
-        let model = try await makeModel()
-        defer { model.lock() }
-        model.data.contacts = (0..<10).map { _ in contact() }
-        let lanes = model.currentLanes()
-        #expect(lanes.keys.map(\.name) == ["main"], "no splitting without Tor")
+        #expect(Set(lanes.keys.map(\.name)) == ["main", persona.uuidString], "personas never share a connection")
         #expect(lanes[AppModel.Lane(relay: nil, name: "main")]?.count == 10)
-    }
-
-    @Test func pastSixteenGroupsTheyShareSixteenLanesAmongThemselves() async throws {
-        let model = try await makeModel()
-        defer { model.lock() }
-        model.isolateLanesForTests = true
-        var groups: [Conversation] = []
-        for _ in 0..<40 {
-            var g = Conversation(kind: .group, title: "G", members: [])
-            g.shared = Self.shared()
-            groups.append(g)
-        }
-        model.data.conversations = groups
-        let names = Set(groups.map { model.groupLane($0, among: groups.count) })
-        #expect(names.count <= Lanes.maxGroupLanes && names.allSatisfy { $0.hasPrefix("groups/") })
     }
 
     // MARK: Sending lanes
 
-    @Test func aSendingLaneKeepsItsCircuitForOneBurstOnly() {
+    @Test func aSendingLaneKeepsItsConnectionForOneBurstOnly() {
         var lanes = SendLanes()
         let t0 = Date()
         let first = lanes.current("send", now: t0)
         #expect(first.retired == nil && first.name.hasPrefix("send~"))
         #expect(lanes.current("send", now: t0.addingTimeInterval(30)).name == first.name, "the same burst")
         let later = lanes.current("send", now: t0.addingTimeInterval(30 + SendLanes.idle + 1))
-        #expect(later.name != first.name && later.retired == first.name, "a fresh circuit after a quiet spell")
+        #expect(later.name != first.name && later.retired == first.name, "a fresh connection after a quiet spell")
         // Kept busy, it moves on after `maxAge` anyway, but never while something is on its way.
         let began = t0.addingTimeInterval(30 + SendLanes.idle + 1)
         var t = began
@@ -130,18 +77,12 @@ import UniformTypeIdentifiers
 
     // MARK: Receipts
 
-    @Test func receiptsWaitOneToFiveSecondsOrWhatTheBackgroundAllows() {
+    @Test func aReceiptGoesAlmostAtOnceOrInWhatTheBackgroundAllows() {
         for _ in 0..<200 {
-            let wait = Lanes.receiptWait(room: nil)
-            #expect((1...5).contains(wait))
-            let short = Lanes.receiptWait(room: 3)
-            #expect((0.5...3).contains(short))
+            #expect((0.3...1.2).contains(Lanes.receiptWait(room: nil)))
+            #expect((0.5...1.2).contains(Lanes.receiptWait(room: 3)))
             #expect(Lanes.receiptWait(room: -4) == 0.5, "out of time: as soon as it can")
         }
-    }
-
-    @Test func overADirectConnectionAReceiptGoesAtOnce() {
-        for _ in 0..<200 { #expect((0.3...1.2).contains(Lanes.receiptWait(room: nil, spread: false))) }
     }
 
     /// A receipt waiting when the app is put away is due inside the time iOS gives, and one far off is brought forward.
@@ -149,7 +90,6 @@ import UniformTypeIdentifiers
         let model = AppModel.demo()
         defer { model.lock() }
         model.trafficShaping = true
-        model.isolateLanesForTests = true
         let friend = try #require(model.data.contacts.first)
         model.queueReceipt(UUID(), to: friend)
         let due = try #require(model.receiptsDueForTests.first)
@@ -439,27 +379,11 @@ import UniformTypeIdentifiers
 
     // MARK: Wake-ups and the directory
 
-    @Test func wakeUpsAreRegisteredInPartsWithEachGroupAlone() async throws {
-        let model = try await makeModel()
-        defer { model.lock() }
-        model.isolateLanesForTests = true
-        model.data.contacts = (0..<12).map { _ in contact() }
-        let parts = model.pushParts()
-        #expect(parts.count >= 2 && parts.count <= 3, "one-to-one mailboxes in the same parts they're fetched in")
-        model.data.conversations = (0..<2).map { _ in
-            var g = Conversation(kind: .group, title: "G", members: [])
-            g.shared = Self.shared()
-            return g
-        }
-        #expect(model.pushKeys().count == 12)
-    }
-
     /// Over a direct connection every request comes from one address, which the relay allows 60 wake-up requests an hour:
     /// a part per group (renewed every 15 minutes) used that up. There it is one part, sent 256 mailboxes at a time.
     @Test func overADirectConnectionWakeUpsGoInOnePart() async throws {
         let model = try await makeModel()
         defer { model.lock() }
-        #expect(!model.isolatesLanes, "the test relay is reached directly")
         model.data.contacts = (0..<12).map { _ in contact() }
         model.data.conversations = (0..<20).map { _ in
             var g = Conversation(kind: .group, title: "G", members: [])
@@ -469,8 +393,6 @@ import UniformTypeIdentifiers
         let parts = model.pushParts()
         #expect(parts.count == 1)
         #expect(parts.first == model.pushKeys())
-        model.isolateLanesForTests = true
-        #expect(model.pushParts().count > 1, "over Tor the parts are kept apart")
     }
 
     /// A mailbox the relay has never taken goes first, with no pause, and a round cut short carries on where it stopped.

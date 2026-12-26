@@ -14,7 +14,7 @@ see the [Privacy Policy](privacy-policy.md).
 
 **What is Pulshade?**
 An end-to-end encrypted messenger for iPhone. There is no phone number, email address or username
-to sign up with. The first time you open it you choose how it connects: privately through Tor, built in, or Fast.
+to sign up with.
 
 **Who is it for?**
 Anyone who wants to talk without handing over who they are. It has not had an independent security audit yet, so
@@ -37,8 +37,8 @@ what you download, as with any app. See the Privacy Policy, "Outside the app".
 ## Getting started
 
 **Do I need a phone number or email?**
-No. Your account is a set of keys made on your device, and you give us nothing that identifies you. (On Fast the server
-does see your IP address; see below.)
+No. Your account is a set of keys made on your device, and you give us nothing that identifies you. (The server
+does see your IP address, as any server does; see below.)
 
 **What is the recovery code?**
 The only way back into your account if you lose the device or forget the passcode. We never see it and can't
@@ -59,16 +59,16 @@ passes on sealed envelopes.
 
 **What does the server know about me?**
 That a sealed envelope arrived at a random mailbox, when, and roughly how large. It has no accounts, no names, no
-contacts, no sender on envelopes and no request logs. On Tor it doesn't see your IP address either. On Fast it does,
+contacts, no sender on envelopes and no request logs. It does see your IP address
 while you're connected, but doesn't write it down. While notifications are on (the default) it also keeps your phone's
 Apple device token with the mailboxes it wakes, so it can tell those mailboxes belong to one phone. A @handle, if you
 claim one, is public.
 
 **Does the server log my IP address?**
 No. There is no request log, the web proxy in front of it keeps no access log, and rate limits keep only a hash of your
-address that is thrown away every hour (after a day for the limits that count by the day). On Fast your address is still in the server's memory while you're connected,
-and in principle a server could match who sent a message with who collected it; ours doesn't record that, but if it
-matters, use Tor.
+address that is thrown away every hour (after a day for the limits that count by the day). Your address is still in the server's memory while you're connected,
+and in principle a server could match who sent a message with who collected it. Ours doesn't record that. If it
+matters to you, a VPN hides your address from us (the VPN company sees it instead).
 
 **Is anything on the server readable?**
 Nothing private. Messages, files and backups are sealed on phones before they arrive. What you publish (a @handle, its
@@ -86,8 +86,8 @@ Not in a one-to-one chat: nothing you say there is signed, so a message can't be
 you. A group post is signed with a key made for that group alone, so members can show it came from that key.
 
 **What are personas?**
-Separate identities with their own keys, mailboxes, contacts and chats. With Tor on the server can't tie them to each
-other by address, because each connects over its own circuit (timing is not hidden). On Fast they share your IP address, so the server could tie them together.
+Separate identities with their own keys, mailboxes, contacts and chats. They share your
+IP address, so the server could tie them together; the people you talk to can't.
 Burners are personas that destroy themselves on a timer.
 
 **Do you read my address book?**
@@ -230,19 +230,18 @@ once to answer before your messages reach them; until then the chat says it is s
 ## Network
 
 **How does Pulshade connect?**
-The first time you open the app you choose Tor or Fast. Tor is built in, with nothing to install, and hides your IP
-address from the server. Fast skips it and is quicker, but the server then sees your IP address (it doesn't log it).
+Straight to its own server, over an encrypted connection. The server sees your IP address, as any server does, and
+doesn't log it. Your friends never see it.
 
-**Can I change it later?**
-Yes, in Settings → Network. Turning Tor off is for speed, and the app explains first: the server then sees your IP address and your personas
-could be tied together by it.
+**Can I hide my IP address from the server?**
+Use a VPN. The server then sees the VPN's address, and the VPN company sees yours.
 
-**My network blocks Tor.**
-Turn on bridges in Settings → Network → Bridges. Without bridges, your network can see you use Tor, though not that it
-is Pulshade.
+**What happened to Tor?**
+Older versions could connect through Tor. It made messages arrive late and sometimes failed to connect, so it was removed. If you
+had it on, the app tells you after the update, and nothing connects until you agree.
 
-**How can I see what the server sees?**
-Settings → Network → Anonymity Report shows the address the server sees for you.
+**My network blocks Pulshade.**
+Try another network, or a VPN.
 
 ## Notifications
 

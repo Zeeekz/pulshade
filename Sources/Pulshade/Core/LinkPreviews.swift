@@ -80,9 +80,8 @@ enum LinkPreviews {
         return out
     }
 
-    /// Previews are never built with Tor on (or for an onion link): visiting a site from a Tor user's phone is a risk
-    /// not worth a picture. Only the page and one picture are fetched.
-    static var available: Bool { !Tor.enabled }
+    /// Not before the person has agreed that Pulshade connects from this phone (`Connection`). Only the page and one picture are fetched.
+    static var available: Bool { Connection.allowed }
 
     /// Whether the system sends web traffic through a proxy (set for the Wi-Fi network, or by a profile). A preview's
     /// connection goes straight to the address it checked, which would go around that proxy and show the site the
@@ -101,7 +100,7 @@ enum LinkPreviews {
     }
 
     static func fetch(_ url: URL) async -> LinkPreview? {
-        guard available, !Tor.uses(url), !systemProxySet else { return nil }
+        guard available, !Invite.isOnion(url.absoluteString), !systemProxySet else { return nil }
         // The start of the page is enough: that is where it names its title and picture. Some large sites put a lot in
         // front of them (a video page names its title 900 KB in), so the start is generous.
         guard let (data, mime, page) = await get(url, limit: pageLimit, cut: true), (mime ?? "text/html").contains("html") else { return nil }
@@ -119,12 +118,12 @@ enum LinkPreviews {
 
     static let pageLimit = 2 * 1024 * 1024
 
-    /// Whether a preview may fetch this at all: https, to a site named by name, and nothing Tor should carry. (Plain
+    /// Whether a preview may fetch this at all: https, to a site named by name, and never an onion address. (Plain
     /// http was never fetched: the system refuses it. A link that is a bare number has no name for the site's
     /// certificate to be checked against.)
     static func fetchable(_ url: URL) -> Bool {
         guard isWebLink(url.absoluteString), url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
-              let host = url.host()?.lowercased(), !Invite.isLocal(host), !Tor.uses(url) else { return false }
+              let host = url.host()?.lowercased(), !Invite.isLocal(host), !host.hasSuffix(".onion") else { return false }
         let bare = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         var v4 = in_addr(), v6 = in6_addr()
         return inet_aton(bare, &v4) != 1 && inet_pton(AF_INET6, bare, &v6) != 1

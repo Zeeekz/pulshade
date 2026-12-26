@@ -163,18 +163,16 @@ import Foundation
         #expect(Invite.allowedRelay("http://192.168.1.20:7878") == nil, "Not even one on your own network")
     }
 
-    /// With a direct address, Pulshade's relay is reached by onion over Tor and directly with Tor off;
-    /// without one, always by onion. Other relays never change.
-    @Test func pulshadesRelayIsRoutedByTheTorSetting() throws {
-        let onion = AppData.defaultRelay
-        #expect(Invite.route(onion, overTor: false) == onion, "No direct address yet: onion only")
+    /// Pulshade's relay is reached at its https address, whichever of its names was given. Other relays never change.
+    @Test func pulshadesRelayIsReachedAtItsHttpsAddress() throws {
+        let name = AppData.defaultRelay
+        #expect(Invite.route(name) == name, "A build with a relay of its own: just that")
         setenv("PULSHADE_TEST_RELAY_DIRECT", "https://relay.pulshade.example", 1)
         defer { unsetenv("PULSHADE_TEST_RELAY_DIRECT") }
-        #expect(Invite.route(onion, overTor: true) == onion)
-        #expect(Invite.route(onion, overTor: false) == "https://relay.pulshade.example")
-        #expect(Invite.route("https://relay.pulshade.example", overTor: true) == onion, "Either address, same relay")
+        #expect(Invite.route(name) == "https://relay.pulshade.example")
+        #expect(Invite.route("https://relay.pulshade.example") == "https://relay.pulshade.example", "Either address, same relay")
         #expect(Invite.isPulshadeRelay("https://relay.pulshade.example/"))
-        #expect(Invite.route("https://other.example", overTor: false) == "https://other.example")
+        #expect(Invite.route("https://other.example") == "https://other.example")
         let was = Invite.officialRelaysOnly
         Invite.officialRelaysOnly = true
         defer { Invite.officialRelaysOnly = was }

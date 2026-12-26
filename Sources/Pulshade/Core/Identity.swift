@@ -221,8 +221,8 @@ struct Invite: Equatable {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, text.count <= 200,
               let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host()?.lowercased(), !host.isEmpty else { return nil }
-        // Plain http only where nobody in between can read it: your own network, or an onion service,
-        // which Tor encrypts end to end.
+        // Plain http only where nobody in between can read it: your own network. An onion address is
+        // let through as a name only: nothing is ever sent to one (`route`).
         if scheme == "http" && !isLocal(host) && !host.hasSuffix(".onion") { return nil }
         return text
     }
@@ -242,14 +242,20 @@ struct Invite: Equatable {
         return !officialRelaysOnly || isPulshadeRelay(relay) ? relay : nil
     }
 
-    /// The address to connect to: Pulshade's own relay by its onion address over Tor, or by its direct one
-    /// with Tor off (when it has one). Any other relay as it is.
-    static func route(_ relay: String, overTor: Bool) -> String {
-        guard isPulshadeRelay(relay), let direct = AppData.directRelay else { return relay }
-        return overTor ? AppData.defaultRelay : direct
+    /// Whether an address is a Tor onion service, which Pulshade can't reach.
+    static func isOnion(_ relay: String) -> Bool {
+        URL(string: relay)?.host()?.lowercased().hasSuffix(".onion") == true
     }
 
-    /// The built-in relay, by its onion address or its direct one.
+    /// The address to connect to. Pulshade's own relay is still named by its onion address in codes, contacts and saved
+    /// accounts, as every build has written it, so friends on any version read them: whichever name is given, it is reached
+    /// at its https address. Any other relay as it is. Nil for an onion service there is no other way to.
+    static func route(_ relay: String) -> String? {
+        let address = isPulshadeRelay(relay) ? AppData.directRelay ?? relay : relay
+        return isOnion(address) ? nil : address
+    }
+
+    /// The built-in relay, by its onion address (its name in codes) or its https one.
     static func isPulshadeRelay(_ relay: String) -> Bool {
         func plain(_ s: String) -> String {
             var out = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

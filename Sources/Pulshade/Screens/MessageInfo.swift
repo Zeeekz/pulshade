@@ -109,9 +109,8 @@ struct MessageInfoSheet: View {
         m.status.rank >= MessageStatus.sent.rank && m.shownStatus.rank < MessageStatus.delivered.rank
     }
 
-    /// Why a message can sit on one tick with nothing wrong. Said of nobody in particular: this iPhone doesn't know
-    /// whether a friend uses Tor, and shouldn't.
-    static let oneTick = "On the server. If they use Tor, the full pulse comes when they open PULSHADE."
+    /// Why a message can sit on one tick with nothing wrong. Said of nobody in particular.
+    static let oneTick = "On the server. The full pulse comes once it reaches their iPhone."
 
     static func footer(for kind: ConversationKind, readReceiptsOn: Bool, waiting: Bool = false) -> String? {
         let said = footer(for: kind, readReceiptsOn: readReceiptsOn)

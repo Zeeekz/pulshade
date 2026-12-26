@@ -160,13 +160,9 @@ import PulshadeShared
         #expect(adopted.lockedDeliveryChoice == false)
     }
 
-    @Test func confirmingDeliveryWhileLockedIsOnWithFastAndOffWithTor() throws {
-        var fast = SecuritySettings()
-        fast.tor = false
-        #expect(fast.lockedDeliveryChosen, "nothing chosen, fast connection: on")
-        var tor = fast
-        tor.tor = true
-        #expect(!tor.lockedDeliveryChosen, "nothing chosen, Tor: off")
+    @Test func confirmingDeliveryWhileLockedIsOnUnlessTurnedOff() throws {
+        let fast = SecuritySettings()
+        #expect(fast.lockedDeliveryChosen, "nothing chosen: on")
         // A vault from when nothing was saved reads the same way.
         let old = try JSONDecoder().decode(SecuritySettings.self, from: try JSONEncoder().encode(fast))
         #expect(old.lockedDeliveryChoice == nil && old.lockedDeliveryChosen)

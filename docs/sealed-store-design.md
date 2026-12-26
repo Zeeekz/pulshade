@@ -124,7 +124,7 @@ iPhone (to measure, not measured). Fine for deletes, not for every save.
   written at its place, and the chunk map saved. Only after every piece is checked and the sha256 matches does it send
   `done` (the relay then erases it). Relay protocol is unchanged.
 - **Resume:** after a kill, the relaunch finds partial items and asks the relay for the missing pieces (`head`, `Range`).
-  This works as long as the relay still holds the file. Honest limit: Tor runs inside the app (Arti), so nothing downloads
+  This works as long as the relay still holds the file. Honest limit: nothing downloads
   while the app is not running. "Resume" means on next launch, not in the background.
 - **Play and open:** `ClipLoader` today reads a `Data` in memory. Make it read from a small `ByteSource` (count, read a
   range). Add `ShelfSource` that opens only the pieces a range needs and keeps a few in a small memory cache. Plain bytes
@@ -324,7 +324,7 @@ fix these first.
 | **Coerced passcode** | Everything. | Decoy and panic passcodes | Shelf size gives away a lot (question A). |
 | **Forensic recovery from flash** | Stale ciphertext of deleted files, old index copies, possibly old Keychain rows. | Item keys destroyed; Keychain wrapper replaced after each delete | Needs the passcode plus an old Keychain row plus the old index. Not zero, and not provable. |
 | **Seized or hostile relay host, disk only** | Sealed journal, sealed segments, sealed blobs. Nothing opens: the storage key is not on the disk. A key that once was (a new server's, until it is moved into memory) is replaced with the relay's re-key command, which seals every file again with a new one; segments and blobs from before that keep their own keys until they expire. | Storage key in a RAM-only folder and on the operator's Mac, in a locked page in the relay; the relay won't run with swap on a disk | Like any disk copy, it shows sizes and times of mail. |
-| **Hostile host, RAM snapshot or live access** | The storage key and all mail in RAM, still end-to-end sealed. They can read metadata: which mailbox, when, how big, and, in Fast mode, IP addresses. | End-to-end encryption; Tor hides addresses | Cannot be fully fixed on a rented server. Say so; the privacy page already does. A host could also copy the sealed group mail for later (a reason not to keep it longer than a week). |
+| **Hostile host, RAM snapshot or live access** | The storage key and all mail in RAM, still end-to-end sealed. They can read metadata: which mailbox, when, how big, and, IP addresses. | End-to-end encryption; Tor hides addresses | Cannot be fully fixed on a rented server. Say so; the privacy page already does. A host could also copy the sealed group mail for later (a reason not to keep it longer than a week). |
 | **Hostile group member** | Everything they were sent while a member; keys they hold; can post junk; can keep a copy forever. | Removal makes a new epoch they never get; sender chains; signed settings | Cannot be un-sent; a screenshot cannot be stopped; a member who was removed keeps what they had. Hostile admins can disrupt (already in the design). |
 | **Another person's phone** | Everything you sent them. | Nothing technical | Disappearing messages are a request, not a force. |
 
@@ -395,7 +395,7 @@ is folded into the stages in section 7.
 
 **Threat table gaps** (to add to section 6): crafted media from a malicious contact or member (parser attack surface, disk
 fill); plain bytes in memory and in swap (the shelf's read cache); Spotlight and QuickLook thumbnails and app-switcher snapshots; file sizes and
-modification times on disk; linking of resumed `Range` fetches of one blob id across launches (Fast mode shows the IP
+modification times on disk; linking of resumed `Range` fetches of one blob id across launches (the relay sees the IP
 address); someone deleting or rolling back the index, which loses data. Also: the row "needs the passcode plus an old
 Keychain row plus the old index" is overstated, since anyone with the passcode and the device can already open the
 current vault. Reword it to say what old copies add (deleted items).

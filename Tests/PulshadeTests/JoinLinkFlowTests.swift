@@ -620,7 +620,7 @@ struct JoinLinkFlowTests {
 
         // What the relay could make: a note in the first box naming the request, and a copy of the request beside it.
         _ = try await relay.depositGroup(try #require(JoinHeldBox.decided([digest], secrets)), to: JoinHeldBox.sendID(secrets),
-                                         days: JoinHeldBox.days, wake: false, prove: true)
+                                         days: JoinHeldBox.days, wake: false)
         _ = try await relay.depositGroup(try #require(JoinHeldBox.sealRequest(blob, secrets)), to: JoinHeldBox.sendID(secrets),
                                          days: JoinHeldBox.days, wake: false)
         #expect(try await relay.fetch([], groups: [(JoinHeldBox.receiveKey(secrets), 0)]).groups.count == 2, "both are in the first box")
@@ -635,7 +635,7 @@ struct JoinLinkFlowTests {
         // The same two in the second box, which only an admin can write to, do count: another admin decided.
         let box = try #require(JoinHeldBox.sendID(secrets, second: true))
         _ = try await relay.depositGroup(try #require(JoinHeldBox.sealRequest(blob, secrets, second: true)), to: box,
-                                         days: JoinHeldBox.days, wake: false, prove: true)
+                                         days: JoinHeldBox.days, wake: false)
         _ = try await relay.depositGroup(try #require(JoinHeldBox.decided([digest], secrets, second: true)), to: box,
                                          days: JoinHeldBox.days, wake: false)
         await until([alice], seconds: 30) { alice.heldJoins(group.id).isEmpty }

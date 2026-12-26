@@ -93,7 +93,7 @@ import Foundation
         #expect(Invite.validRelay("http://192.168.1.20:7878") != nil)
         #expect(Invite.validRelay("http://127.0.0.1:7878") != nil)
         #expect(Invite.validRelay("http://my-computer.local:7878") != nil)
-        // Tor encrypts an onion service end to end, so plain http is fine there.
+        // An onion address is only a name, never connected to (`Invite.route`): codes still carry Pulshade's.
         #expect(Invite.validRelay("http://pulshadexyz.onion") != nil)
         #expect(Invite.validRelay("http://relay.onion.example.com") == nil)
     }

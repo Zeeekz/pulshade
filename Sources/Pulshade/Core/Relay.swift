@@ -94,70 +94,10 @@ enum RelayClock {
     }
 }
 
-/// Proof of work for onion requests, so that building fresh Tor circuits doesn't buy fresh rate-limit allowances.
-/// Tied to one request and used once. How much work depends on the route (`light`, `heavy`) and, when the relay is busy
-/// or one circuit has been asking a lot, on what the relay asks for: it answers a request whose proof was too light
-/// with `X-Pulshade-Pow-Bits`, and the request is made again with that much work (see `RelayClient.load`).
-/// The relay's `pow.rs` has the same table; the hash is SHA-256 over `pulshade.pow.v2|<bound>|<seconds>|<nonce>`, and
-/// the header reads `2:<seconds>:<nonce>`. The first form (`<seconds>:<nonce>`, 18 bits) is no longer accepted.
+/// Proof of work: the price of collecting something from a drop, so nobody takes many shares of one with keys made by the
+/// thousand. The hash is SHA-256 over `pulshade.pow.v2|<bound>|<seconds>|<nonce>`, and a proof reads `2:<seconds>:<nonce>`;
+/// the relay's `pow.rs` checks it.
 enum Work {
-    static let light = 21
-    static let heavy = 23
-    /// The most work ever done for one request: a few seconds on a recent iPhone, asked for only of a caller already
-    /// sending far more than an ordinary account does, or when the relay is under a flood.
-    static let ceiling = 27
-
-    /// Routes that cost the relay more (a claim, a backup, a burn, a push registration, a new group mailbox).
-    private static let heavyRoutes: Set<Substring> = ["claim", "retire", "backup", "burn", "push", "group"]
-
-    static func baseBits(for bound: String) -> Int {
-        heavyRoutes.contains(bound.split(separator: "|", maxSplits: 1).first ?? "") ? heavy : light
-    }
-
-    /// What the relay last said it wants, by route, so the next request starts there: for ten minutes at most, and one bit
-    /// lower for every `decayEvery` of requests that go through at it (`accepted`), so a flood that has passed stops costing
-    /// every request seconds of work well before the ten minutes are up. If the relay still wants more, it says so again.
-    private static let learned = OSAllocatedUnfairLock(initialState: [String: (bits: Int, until: Date, stepped: Date)]())
-    static let decayEvery: TimeInterval = 60
-    /// The route each header was made for, until its answer is in, so a refusal can be made again.
-    private static let made = OSAllocatedUnfairLock(initialState: [String: String]())
-
-    private static func route(_ bound: String) -> String { String(bound.split(separator: "|", maxSplits: 1).first ?? "") }
-
-    static func bits(for bound: String) -> Int {
-        let known = learned.withLock { $0[route(bound)].flatMap { $0.until > Date() ? $0.bits : nil } } ?? 0
-        return min(max(baseBits(for: bound), known), ceiling)
-    }
-
-    static func learn(_ bits: Int, for bound: String, now: Date = Date()) {
-        guard (1...ceiling).contains(bits) else { return }
-        learned.withLock { $0[route(bound)] = (bits, now.addingTimeInterval(600), now) }
-    }
-
-    /// A request about `bound` was accepted: if what is being asked for is above the route's base, step it down one bit once
-    /// `decayEvery` has passed since it was raised or last lowered, and forget it when it reaches the base.
-    static func accepted(_ bound: String, now: Date = Date()) {
-        let key = route(bound), base = baseBits(for: bound)
-        learned.withLock { table in
-            guard let entry = table[key] else { return }
-            guard entry.until > now, entry.bits > base else { table[key] = nil; return }
-            guard now.timeIntervalSince(entry.stepped) >= decayEvery else { return }
-            table[key] = entry.bits - 1 > base ? (entry.bits - 1, entry.until, now) : nil
-        }
-    }
-
-    /// Tells `accepted` about the proof a request carried, once its answer shows it was taken.
-    static func accepted(header value: String) {
-        if let bound = bound(ofHeader: value) { accepted(bound) }
-    }
-
-    /// The `X-Pulshade-Pow` value for a request about `bound`, stamped by the relay's clock.
-    static func header(for bound: String, bits: Int? = nil) -> String {
-        let proof = proof(for: bound, bits: bits ?? self.bits(for: bound))
-        made.withLock { if $0.count > 64 { $0.removeAll() }; $0[proof] = bound }
-        return proof
-    }
-
     /// The most work this app does for a drop, and what a waiting drop wants when the relay doesn't say a number.
     static let dropCeiling = 26
     static let dropDefault = 22
@@ -172,8 +112,6 @@ enum Work {
 
     /// What a collectibles drop's proof is tied to: the collector key asking, so one proof can't serve another key.
     static func dropBound(_ key: String) -> String { "drop|\(key)" }
-
-    static func bound(ofHeader value: String) -> String? { made.withLock { $0.removeValue(forKey: value) } }
 
     static func proof(for bound: String, bits: Int) -> String {
         let ts = UInt64(max(0, RelayClock.now.timeIntervalSince1970))
@@ -229,12 +167,11 @@ enum Work {
     static func leadingZeroBits(_ digest: SHA256.Digest) -> Int { leadingZeroBits(Array(digest)) }
 }
 
-/// Pins the built-in relay's certificate on its direct, plain-HTTPS address (Tor off), as a second check
+/// Pins the built-in relay's certificate on its https address, as a second check
 /// behind ordinary WebPKI trust. Only ever for that one host: any other relay, a self-hosted one for
 /// development among them, is reached on WebPKI alone, because its certificate isn't known ahead of time —
 /// Pulshade can point at someone's own relay (`PulshadeRelayDirect` in a build of your own), and there's
-/// nothing here to pin it to. An onion address needs none of this either: Tor already authenticates the
-/// service end to end by its address, and the direct connection to it is kept to plain `http://`.
+/// nothing here to pin it to.
 ///
 /// Off unless a build sets `PulshadeRelayPin` to one or more base64 SHA-256 hashes, comma-separated, each of
 /// either the relay's leaf certificate (DER) or its public key (SubjectPublicKeyInfo). A certificate hash is
@@ -393,14 +330,14 @@ final class RelayPinning: NSObject, URLSessionDataDelegate {
     }
 }
 
-/// Talks to a relay over HTTP, directly or over Tor. No cookies, no cache, no identifying headers.
+/// Talks to a relay over HTTP. No cookies, no cache, no identifying headers.
 struct RelayClient {
     /// Mailboxes of message requests from strangers: fetched as "quiet", so the relay doesn't note that their mail
     /// reached this phone (`/v1/collected`), which would tell the stranger when it was picked up. Set by `AppModel`.
     private static let quietKeys = OSAllocatedUnfairLock(initialState: Set<Data>())
     static func setQuiet(_ keys: Set<Data>) { quietKeys.withLock { $0 = keys } }
     /// Every mailbox is fetched as quiet: the relay is never told to note when mail reached this phone (the owner turned
-    /// delivery confirmation by the relay off, or uses Tor). Friends still get the phone's own sealed receipt.
+    /// delivery confirmation by the relay off). Friends still get the phone's own sealed receipt.
     private static let quietAll = OSAllocatedUnfairLock(initialState: false)
     static func setQuietAll(_ on: Bool) { quietAll.withLock { $0 = on } }
     static func quietIndexes(of keys: [Data]) -> [Int] {
@@ -411,8 +348,7 @@ struct RelayClient {
     }
 
     var base: URL
-    /// Requests on different lanes never share a connection, so the relay can't group them by it. Over Tor
-    /// each lane also has its own circuits, so they arrive from different addresses.
+    /// Requests on different lanes never share a connection, so the relay can't group them by it.
     var lane = "main"
 
     /// Caps on what a single answer may be. Envelopes are padded to a few fixed sizes, the largest 2 MiB; a
@@ -422,18 +358,8 @@ struct RelayClient {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var sessions: [String: URLSession] = [:]
-    /// Lanes whose route has carried a request. Over Tor, a lane's first request builds its route into the onion
-    /// service, which through a bridge or on a slow network can take well over a minute; given less, it gives up
-    /// and starts again just before it would have got there, every time.
-    nonisolated(unsafe) private static var established: Set<String> = []
-    /// Through bridges everything is slower, so the first request there is given longer.
-    private static var firstRequestTimeout: TimeInterval { Bridges.active ? 150 : 90 }
-
-    /// Whether this lane already has a working route.
-    var isEstablished: Bool { Self.lock.withLock { Self.established.contains(sessionName) } }
-
-    /// This lane's connections, and over Tor its circuits too: Tor isolates by this name.
-    private var sessionName: String { "\(lane)|\(base.host() ?? "")|\(Tor.uses(base))" }
+    /// This lane's connections.
+    private var sessionName: String { "\(lane)|\(base.host() ?? "")" }
 
     /// Makes a request's task on this lane's session, opening the session if there is none. Done under the lock
     /// that takes sessions out of use: a session is only invalidated after it has left `sessions`, so a task is
@@ -454,9 +380,7 @@ struct RelayClient {
         }
     }
 
-    /// Every request goes through here. When one fails over Tor, the lane gets a fresh circuit and connection:
-    /// a circuit into an onion service can stay up while carrying nothing, and every request after would hang
-    /// on it until it timed out.
+    /// Every request goes through here. When one fails, the lane gets a fresh connection.
     ///
     /// A request that only reads (a GET) and failed because the connection itself broke, not because it ran out of
     /// time, is made once more on the fresh connection before anyone is told: a connection the system kept alive
@@ -464,7 +388,6 @@ struct RelayClient {
     private func load(_ request: URLRequest, body: Data? = nil, limit: Int = RelayClient.maxResponse, again: Bool = false) async throws -> (Data, URLResponse) {
         let name = sessionName
         var request = request
-        if Tor.uses(base), !isEstablished { request.timeoutInterval = max(request.timeoutInterval, Self.firstRequestTimeout) }
         // The session the last attempt went out on, which is the one to retire if it fails.
         var used: URLSession?
         func attempt(_ request: URLRequest) async throws -> (Data, URLResponse) {
@@ -473,37 +396,20 @@ struct RelayClient {
             return try await RelayPinning.shared.collect(made.task, limit: limit)
         }
         do {
-            var answer = try await attempt(request)
-            // Too little work for this route right now: the relay says how much, and the request is made once more with it.
-            if let http = answer.1 as? HTTPURLResponse, http.statusCode == 429,
-               let bits = http.value(forHTTPHeaderField: "X-Pulshade-Pow-Bits").flatMap(Int.init),
-               let sent = request.value(forHTTPHeaderField: "X-Pulshade-Pow"), let bound = Work.bound(ofHeader: sent),
-               (1...Work.ceiling).contains(bits) {
-                Work.learn(bits, for: bound)
-                let again = await Task.detached(priority: .userInitiated) { Work.header(for: bound, bits: bits) }.value
-                request.setValue(again, forHTTPHeaderField: "X-Pulshade-Pow")
-                answer = try await attempt(request)
-            }
-            if let http = answer.1 as? HTTPURLResponse, http.statusCode != 429, http.statusCode != 426,
-               let sent = request.value(forHTTPHeaderField: "X-Pulshade-Pow") {
-                Work.accepted(header: sent)
-            }
-            Self.lock.withLock { _ = Self.established.insert(name) }
+            let answer = try await attempt(request)
             // Every answer carries the relay's boot mark, so a restart is noticed whatever the app was doing.
             if let boot = (answer.1 as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Pulshade-Boot") { Self.note(boot: boot, of: base) }
             return answer
         } catch {
-            // A request cancelled because another one already got through says nothing about the circuit.
+            // A request cancelled because another one already got through says nothing about the connection.
             // Requests still under way on it are left to finish or time out: they may be other routes racing this one.
             // A big upload that ran out of time was slow, not proof the route is dead: throwing the route away
             // would make the next request build a new one, which can take a minute.
             let slowUpload = (error as? URLError)?.code == .timedOut && (body?.count ?? 0) > 65_536
-            // Over Tor the circuit is thrown away; on a plain connection the session is, so a dead connection kept
+            // The session is thrown away, so a dead connection kept
             // alive by the system (after a network change, say) isn't reused by every request that follows.
             if !Task.isCancelled, !slowUpload {
-                if Tor.uses(base) { Tor.renew(lane: name) }
                 let retired = Self.lock.withLock { () -> URLSession? in
-                    Self.established.remove(name)
                     guard let used, Self.sessions[name] === used else { return nil }
                     Self.sessions[name] = nil
                     return used
@@ -521,35 +427,22 @@ struct RelayClient {
     /// Failures that say the connection broke, as opposed to the server being slow or the phone being offline.
     private static let brokenConnection: Set<URLError.Code> = [.networkConnectionLost, .cannotConnectToHost, .secureConnectionFailed]
 
-    /// Points the lane's next connection at a fresh circuit, leaving those already open alone.
-    func freshCircuit() {
+    /// Opens the lane's next request on a new connection. Requests already under way on the old one finish or time out
+    /// beside it.
+    func freshConnection() {
         let name = sessionName
-        if Tor.uses(base) {
-            Tor.renew(lane: name)
-            Self.lock.withLock { _ = Self.established.remove(name) }
-        } else {
-            // No circuits on a plain connection: a new session opens new connections, and requests already under
-            // way on the old one finish or time out beside it.
-            let old = Self.lock.withLock { () -> URLSession? in
-                Self.established.remove(name)
-                defer { Self.sessions[name] = nil }
-                return Self.sessions[name]
-            }
-            old?.finishTasksAndInvalidate()
-        }
+        Self.lock.withLock { Self.sessions.removeValue(forKey: name) }?.finishTasksAndInvalidate()
     }
 
     /// Lets go of one lane's connections once what's under way on them has finished: a lane used for one thing, or a
-    /// sending lane whose turn is over (see `Lanes`). Over Tor its circuit is left to close by itself once idle; nothing
-    /// will be sent on it again, since its name is never used again.
+    /// sending lane whose turn is over (see `Lanes`).
     static func retire(lane: String) {
         let prefix = lane + "|"
         func isLane(_ name: String) -> Bool {
-            // A session's name is the lane, the relay's host and whether it goes over Tor; hosts have no "|".
-            name.hasPrefix(prefix) && name.dropFirst(prefix.count).split(separator: "|", omittingEmptySubsequences: false).count == 2
+            // A session's name is the lane and the relay's host; hosts have no "|".
+            name.hasPrefix(prefix) && !name.dropFirst(prefix.count).contains("|")
         }
         let old = lock.withLock { () -> [URLSession] in
-            established = established.filter { !isLane($0) }
             let names = sessions.keys.filter(isLane)
             return names.compactMap { sessions.removeValue(forKey: $0) }
         }
@@ -558,14 +451,14 @@ struct RelayClient {
 
     /// Lanes with connections open now, for tests.
     static var openLanes: [String] {
-        lock.withLock { sessions.keys.map { name in name.split(separator: "|", omittingEmptySubsequences: false).dropLast(2).joined(separator: "|") } }
+        lock.withLock { sessions.keys.map { name in name.split(separator: "|", omittingEmptySubsequences: false).dropLast().joined(separator: "|") } }
     }
 
-    /// Drops every lane's connections, so the next requests open new ones (after Tor is switched on or off).
+    /// Drops every lane's connections, so the next requests open new ones.
     /// `finishing` lets requests already under way end on the old ones instead of cutting them off.
     static func closeAll(finishing: Bool = false) {
         let old = lock.withLock {
-            defer { sessions = [:]; established = [] }
+            defer { sessions = [:] }
             return sessions.values
         }
         // They have left `sessions` under the lock, so no new task can be made on them (see `task(for:body:)`):
@@ -573,8 +466,10 @@ struct RelayClient {
         old.forEach { finishing ? $0.finishTasksAndInvalidate() : $0.invalidateAndCancel() }
     }
 
-    /// The same plain configuration everywhere, calls included, over Tor when it's on.
+    /// The same plain configuration everywhere, calls included. Nothing reaches the server without passing here, so this is
+    /// where someone who used Tor in an older build is asked first (`Connection`): until they have agreed, there is none.
     static func configuration(for url: URL, lane: String) throws -> URLSessionConfiguration {
+        guard Connection.allows(lane: lane) else { throw URLError(.dataNotAllowed) }
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieStorage = nil
         config.httpShouldSetCookies = false
@@ -582,15 +477,13 @@ struct RelayClient {
         // A constant user agent and language, so the relay can't fingerprint a build or a locale through them.
         config.httpAdditionalHeaders = ["User-Agent": "pulshade", "Accept-Language": "en"]
         config.timeoutIntervalForRequest = 20
-        if Tor.uses(url) { try Tor.route(config, to: url, lane: lane) }
         return config
     }
 
     func health() async -> Bool {
-        // Short, so a relay that's gone shows as gone quickly. Over Tor, a new circuit into the onion often takes 10
-        // to 20 seconds on a phone, so less than that would count a relay that's only slow to reach as gone.
+        // Short, so a relay that's gone shows as gone quickly.
         var request = URLRequest(url: base.appending(path: "v1/health"))
-        request.timeoutInterval = Tor.uses(base) ? 45 : 15
+        request.timeoutInterval = 15
         guard let (_, response) = try? await load(request) else { return false }
         if let boot = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Pulshade-Boot") { Self.note(boot: boot, of: base) }
         return (response as? HTTPURLResponse)?.statusCode == 200
@@ -627,13 +520,6 @@ struct RelayClient {
         return lock.withLock { restarted.remove(host) != nil }
     }
 
-    /// The address the relay sees this lane's requests come from. Nil if it can't be reached or doesn't say.
-    func seen() async -> String? {
-        guard let (data, response) = try? await load(URLRequest(url: base.appending(path: "v1/seen"))),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     /// `wake` says whether this is a real message, which may wake a locked iPhone; typing signals, receipts and
     /// the rest say no, so they don't make a banner. A relay from before this ignores it.
     /// `recall` stamps the envelope so a Burn can take it back (see docs/burn-order.md).
@@ -643,7 +529,7 @@ struct RelayClient {
                  life: Int? = nil, collapse: Data? = nil) async throws {
         var request = URLRequest(url: base.appending(path: "v1/q/\(sendID.hex)"))
         request.httpMethod = "PUT"
-        // A send stuck on a slow circuit gives up sooner and is tried again on the next beat. A big one is
+        // A send stuck on a slow connection gives up sooner and is tried again on the next beat. A big one is
         // given time to go: a photo is a couple of megabytes, which a slow route needs well over 20 seconds for.
         request.timeoutInterval = max(20, 20 + Double(blob.count) / 25_000)
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
@@ -702,14 +588,13 @@ struct RelayClient {
     /// Posts into a group mailbox (see docs/groups-design.md). Says the envelope's number, so the sender's own cursor
     /// can move past it.
     @discardableResult
-    func depositGroup(_ blob: Data, to sendID: Data, days: Int, wake: Bool, prove first: Bool = false) async throws -> UInt64? {
+    func depositGroup(_ blob: Data, to sendID: Data, days: Int, wake: Bool) async throws -> UInt64? {
         var request = URLRequest(url: base.appending(path: "v1/g/\(sendID.hex)"))
         request.httpMethod = "PUT"
         request.timeoutInterval = max(20, 20 + Double(blob.count) / 25_000)
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         request.setValue(wake ? "1" : "0", forHTTPHeaderField: "X-Pulshade-Wake")
         request.setValue(String(min(max(days, 1), 7)), forHTTPHeaderField: "X-Pulshade-Days")
-        if first { await prove(&request, "group|\(sendID.hex)") }
         let (_, response) = try await load(request, body: blob)
         let http = response as? HTTPURLResponse
         if http?.statusCode == 507 { throw RelayMailboxFull() }
@@ -795,7 +680,7 @@ struct RelayClient {
     /// older relay (no such route), or an old mailbox with no standing to give, says no.
     func moveMailbox(from: Data, to: Data) async -> Bool {
         guard let body = try? JSONEncoder().encode(["from": from.hex, "to": to.hex]),
-              let (_, response) = try? await post("v1/move", body, work: "move") else { return false }
+              let (_, response) = try? await post("v1/move", body) else { return false }
         return (response as? HTTPURLResponse)?.statusCode == 204
     }
 
@@ -805,7 +690,7 @@ struct RelayClient {
     func collected(_ hashes: [Data]) async -> Set<Data>? {
         struct Answer: Decodable { var collected: [String] }
         guard !hashes.isEmpty, let body = try? JSONEncoder().encode(["stamps": hashes.map(\.hex)]),
-              let (data, _) = try? await post("v1/collected", body, work: "collected"),
+              let (data, _) = try? await post("v1/collected", body),
               let answer = try? JSONDecoder().decode(Answer.self, from: data) else { return nil }
         return Set(answer.collected.compactMap { Data(hexString: $0) })
     }
@@ -815,7 +700,7 @@ struct RelayClient {
     /// Whether this relay can send wake-up pushes at all.
     func pushEnabled() async -> Bool {
         var request = URLRequest(url: base.appending(path: "v1/push"))
-        request.timeoutInterval = Tor.uses(base) ? 45 : 15
+        request.timeoutInterval = 15
         guard let (data, response) = try? await load(request), (response as? HTTPURLResponse)?.statusCode == 200,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
         return object["enabled"] as? Bool ?? false
@@ -827,7 +712,6 @@ struct RelayClient {
         struct Body: Encodable { var keys: [String]; var token: String; var sandbox: Bool; var sound: Bool; var tone: String?; var voip: String? }
         var request = URLRequest(url: base.appending(path: "v1/push"))
         request.httpMethod = "PUT"
-        await prove(&request, "push")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body = try JSONEncoder().encode(Body(keys: keys.map(\.hex), token: token, sandbox: sandbox, sound: sound, tone: tone.relayName, voip: voip))
         let (_, response) = try await load(request, body: body)
@@ -839,12 +723,12 @@ struct RelayClient {
     /// for one mailbox: every member of a group); relays from before take it off for every phone.
     func unregisterPush(keys: [Data], token: String? = nil) async throws {
         struct Body: Encodable { var keys: [String]; var token: String? }
-        _ = try await post("v1/push/off", JSONEncoder().encode(Body(keys: keys.map(\.hex), token: token)), work: "push")
+        _ = try await post("v1/push/off", JSONEncoder().encode(Body(keys: keys.map(\.hex), token: token)))
     }
 
     /// Everything the relay holds for this device's token, for when there are no keys to name mailboxes with.
     func forgetPush(token: String) async throws {
-        _ = try await post("v1/push/forget", JSONEncoder().encode(["token": token]), work: "push")
+        _ = try await post("v1/push/forget", JSONEncoder().encode(["token": token]))
     }
 
     // MARK: Directory
@@ -858,17 +742,9 @@ struct RelayClient {
 
     enum DirectoryError: Error { case taken, reserved, held, full, invalid, unreachable }
 
-    /// Over the onion service, rate-limited requests carry a proof of work.
-    private func prove(_ request: inout URLRequest, _ bound: String) async {
-        guard Tor.isOnion(base) else { return }
-        let proof = await Task.detached(priority: .userInitiated) { Work.header(for: bound) }.value
-        request.setValue(proof, forHTTPHeaderField: "X-Pulshade-Pow")
-    }
-
     func claim(_ handle: String, _ entry: DirectoryEntry) async throws {
         var request = URLRequest(url: base.appending(path: "v1/dir/\(handle)"))
         request.httpMethod = "PUT"
-        await prove(&request, "claim|\(handle)")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         guard let (_, response) = try? await load(request, body: JSONEncoder().encode(entry)),
               let status = (response as? HTTPURLResponse)?.statusCode else { throw DirectoryError.unreachable }
@@ -885,7 +761,6 @@ struct RelayClient {
     /// Nil when nobody has that handle.
     func lookup(_ handle: String) async throws -> DirectoryEntry? {
         var request = URLRequest(url: base.appending(path: "v1/dir/\(handle)"))
-        await prove(&request, "lookup|\(handle)")
         guard let (data, response) = try? await load(request),
               let status = (response as? HTTPURLResponse)?.statusCode else { throw DirectoryError.unreachable }
         if status == 404 { return nil }
@@ -899,7 +774,6 @@ struct RelayClient {
         struct Proved: Decodable { var proof: NameProof? }
         var request = URLRequest(url: base.appending(path: "v1/dir/\(handle)"))
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        await prove(&request, "lookup|\(handle)")
         guard let (data, response) = try? await load(request),
               let status = (response as? HTTPURLResponse)?.statusCode else { throw DirectoryError.unreachable }
         let proof = (try? JSONDecoder().decode(Proved.self, from: data))?.proof
@@ -912,7 +786,6 @@ struct RelayClient {
     func nameHead() async throws -> NameHead? {
         var request = URLRequest(url: base.appending(path: "v1/names/head"))
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        await prove(&request, "names")
         guard let (data, response) = try? await load(request),
               let status = (response as? HTTPURLResponse)?.statusCode else { throw DirectoryError.unreachable }
         if status == 404 { return nil }
@@ -924,7 +797,6 @@ struct RelayClient {
     func nameWitnessed() async throws -> NameWitnessed? {
         var request = URLRequest(url: base.appending(path: "v1/names/witnessed"))
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        await prove(&request, "names")
         guard let (data, response) = try? await load(request),
               let status = (response as? HTTPURLResponse)?.statusCode else { throw DirectoryError.unreachable }
         if status == 404 { return nil }
@@ -939,7 +811,6 @@ struct RelayClient {
         guard let made = url?.url else { throw DirectoryError.unreachable }
         var request = URLRequest(url: made)
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        await prove(&request, "names")
         guard let (data, response) = try? await load(request), (response as? HTTPURLResponse)?.statusCode == 200,
               data.count <= 2 * 1024 * 1024 else { throw DirectoryError.unreachable }
         return try JSONDecoder().decode([NameEntry].self, from: data)
@@ -960,7 +831,6 @@ struct RelayClient {
         var request = URLRequest(url: base.appending(path: "v1/announcements"))
         request.cachePolicy = .reloadIgnoringLocalCacheData
         if let version { request.setValue(version, forHTTPHeaderField: "X-Pulshade-Version") }
-        await prove(&request, "announcements")
         guard let (data, response) = try? await load(request), let http = response as? HTTPURLResponse else {
             throw DirectoryError.unreachable
         }
@@ -973,7 +843,7 @@ struct RelayClient {
     func owned(key: String, sig: String, ts: UInt64) async throws -> [(handle: String, entry: DirectoryEntry)] {
         struct Proof: Encodable { var key: String; var sig: String; var ts: UInt64 }
         struct Owned: Decodable { var handle: String; var entry: DirectoryEntry }
-        let (data, _) = try await post("v1/mine", JSONEncoder().encode(Proof(key: key, sig: sig, ts: ts)), work: "mine")
+        let (data, _) = try await post("v1/mine", JSONEncoder().encode(Proof(key: key, sig: sig, ts: ts)))
         return try JSONDecoder().decode([Owned].self, from: data).map { ($0.handle, $0.entry) }
     }
 
@@ -985,7 +855,6 @@ struct RelayClient {
         var request = URLRequest(url: base.appending(path: "v1/catalog"))
         request.cachePolicy = .reloadIgnoringLocalCacheData
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
-        await prove(&request, "catalog")
         guard let (data, response) = try? await load(request, limit: CollectibleList.maxManifest * 2),
               let http = response as? HTTPURLResponse else { throw DirectoryError.unreachable }
         if http.statusCode == 304 || http.statusCode == 404 { return nil }
@@ -999,7 +868,6 @@ struct RelayClient {
               (1...CollectibleList.maxVideo).contains(file.bytes) else { throw DirectoryError.invalid }
         var request = URLRequest(url: base.appending(path: "v1/catalog/art/\(file.sha256)"))
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        await prove(&request, "catalog")
         guard let (data, response) = try? await load(request, limit: file.bytes),
               (response as? HTTPURLResponse)?.statusCode == 200 else { throw DirectoryError.unreachable }
         guard CollectibleList.matches(data, file) else { throw DirectoryError.invalid }
@@ -1021,7 +889,7 @@ struct RelayClient {
     func collectibles(key: String, sig: String, ts: UInt64, dropWork: String? = nil) async throws -> (copies: [HeldCopy], dropBits: Int?) {
         struct Proof: Encodable { var key: String; var sig: String; var ts: UInt64 }
         let (data, response) = try await post("v1/collectibles", JSONEncoder().encode(Proof(key: key, sig: sig, ts: ts)),
-                                              work: "collectibles", headers: dropWork.map { ["X-Pulshade-Drop-Pow": $0] } ?? [:])
+                                              headers: dropWork.map { ["X-Pulshade-Drop-Pow": $0] } ?? [:])
         let bits = Work.dropBits(said: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Pulshade-Drop-Pow-Bits"))
         return (try JSONDecoder().decode([HeldCopy].self, from: data), bits)
     }
@@ -1033,7 +901,7 @@ struct RelayClient {
     func releaseCollectible(key: String, sig: String, ts: UInt64, item: String, serial: UInt32) async -> Released {
         struct Release: Encodable { var key: String; var sig: String; var ts: UInt64; var item: String; var serial: UInt32 }
         guard let body = try? JSONEncoder().encode(Release(key: key, sig: sig, ts: ts, item: item, serial: serial)),
-              let (_, status) = try? await postForStatus("v1/collectibles/release", body, work: "collectibles") else { return .unknown }
+              let (_, status) = try? await postForStatus("v1/collectibles/release", body) else { return .unknown }
         switch status {
         case 200..<300: return .released
         case 404: return .notHeld
@@ -1046,7 +914,7 @@ struct RelayClient {
     func giftCollectible(key: String, sig: String, ts: UInt64, item: String, serial: UInt32, claim: String) async -> GiftParked {
         struct Park: Encodable { var key: String; var sig: String; var ts: UInt64; var item: String; var serial: UInt32; var claim: String }
         guard let body = try? JSONEncoder().encode(Park(key: key, sig: sig, ts: ts, item: item, serial: serial, claim: claim)),
-              let (_, status) = try? await postForStatus("v1/collectibles/gift", body, work: "collectibles") else { return .unknown }
+              let (_, status) = try? await postForStatus("v1/collectibles/gift", body) else { return .unknown }
         // Only 204 means the copy has left. A no in the 400s, or "too many waiting" (507), moved nothing; anything else
         // (503: it couldn't be saved) is found out later with the token.
         if status == 204 { return .parked }
@@ -1057,7 +925,7 @@ struct RelayClient {
     func claimCollectible(key: String, sig: String, ts: UInt64, token: Data) async -> GiftClaimed {
         struct Claim: Encodable { var key: String; var sig: String; var ts: UInt64; var token: String }
         guard let body = try? JSONEncoder().encode(Claim(key: key, sig: sig, ts: ts, token: token.base64EncodedString())),
-              let (data, status) = try? await postForStatus("v1/collectibles/claim", body, work: "collectibles") else { return .unknown }
+              let (data, status) = try? await postForStatus("v1/collectibles/claim", body) else { return .unknown }
         if status == 404 { return .gone }
         guard status == 200, let copy = try? JSONDecoder().decode(HeldCopy.self, from: data) else { return .unknown }
         return .taken(copy.copy)
@@ -1066,14 +934,14 @@ struct RelayClient {
     /// For an account that's burning: its handles stay unclaimable for a while, but no longer point back to its key.
     func retire(key: String, sig: String, ts: UInt64) async throws {
         struct Proof: Encodable { var key: String; var sig: String; var ts: UInt64 }
-        _ = try await post("v1/retire", JSONEncoder().encode(Proof(key: key, sig: sig, ts: ts)), work: "retire")
+        _ = try await post("v1/retire", JSONEncoder().encode(Proof(key: key, sig: sig, ts: ts)))
     }
 
     /// The handles held for a key it no longer lists, and when each frees up.
     func held(key: String, sig: String, ts: UInt64) async throws -> [(handle: String, until: Date)] {
         struct Proof: Encodable { var key: String; var sig: String; var ts: UInt64 }
         struct Held: Decodable { var handle: String; var until: UInt64 }
-        let (data, _) = try await post("v1/held", JSONEncoder().encode(Proof(key: key, sig: sig, ts: ts)), work: "held")
+        let (data, _) = try await post("v1/held", JSONEncoder().encode(Proof(key: key, sig: sig, ts: ts)))
         return try JSONDecoder().decode([Held].self, from: data).map { ($0.handle, Date(timeIntervalSince1970: TimeInterval($0.until))) }
     }
 
@@ -1104,7 +972,6 @@ struct RelayClient {
         request.setValue(String(ts), forHTTPHeaderField: "X-Pulshade-Ts")
         // A hash of the delete-only token the panic passcode holds; the relay keeps it beside the backup.
         if let forgetHash { request.setValue(forgetHash.hex, forHTTPHeaderField: "X-Pulshade-Forget") }
-        await prove(&request, "backup|\(key.hex)")
         guard let (_, response) = try? await load(request, body: blob),
               let status = (response as? HTTPURLResponse)?.statusCode else { throw BackupError.unreachable }
         guard (200..<300).contains(status) else { throw BackupError.refused }
@@ -1167,7 +1034,6 @@ struct RelayClient {
         request.timeoutInterval = 120
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         // A take is counted as a read.
-        if action == "get" || action == "take" { await prove(&request, "backup-read|\(key.hex)") }
         let body = try JSONEncoder().encode(Proof(sig: sig.base64EncodedString(), ts: ts))
         guard let (data, response) = try? await load(request, body: body, limit: limit),
               let status = (response as? HTTPURLResponse)?.statusCode else { throw BackupError.unreachable }
@@ -1176,9 +1042,8 @@ struct RelayClient {
 
     @discardableResult
     /// A POST whose answer's status matters to the caller: the body and the status, whatever it is.
-    private func postForStatus(_ path: String, _ body: Data, work: String? = nil) async throws -> (Data, Int) {
+    private func postForStatus(_ path: String, _ body: Data) async throws -> (Data, Int) {
         var request = URLRequest(url: base.appending(path: path))
-        if let work { await prove(&request, work) }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await load(request, body: body)
@@ -1188,12 +1053,11 @@ struct RelayClient {
         return (data, status)
     }
 
-    private func post(_ path: String, _ body: Data, timeout: TimeInterval? = nil, work: String? = nil,
+    private func post(_ path: String, _ body: Data, timeout: TimeInterval? = nil,
                       headers: [String: String] = [:]) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: base.appending(path: path))
         if let timeout { request.timeoutInterval = timeout }
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-        if let work { await prove(&request, work) }
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await load(request, body: body)
@@ -1269,7 +1133,7 @@ extension RelayClient {
     /// Nil when the relay doesn't have the file (never uploaded, erased or expired).
     func blobHead(_ id: String) async throws -> BlobHead? {
         var request = URLRequest(url: base.appending(path: "v1/blob/\(id)/head"))
-        request.timeoutInterval = Tor.uses(base) ? 45 : 15
+        request.timeoutInterval = 15
         let (data, response) = try await load(request)
         let status = (response as? HTTPURLResponse)?.statusCode
         if status == 404 { return nil }
@@ -1310,7 +1174,7 @@ extension RelayClient {
     func blobReaders(_ id: String, secret: Data, readers: [(hash: Data, uses: Int)]) async throws {
         var request = URLRequest(url: base.appending(path: "v1/blob/\(id)/readers"))
         request.httpMethod = "PUT"
-        request.timeoutInterval = Tor.uses(base) ? 60 : 20
+        request.timeoutInterval = 20
         request.setValue(secret.hex, forHTTPHeaderField: "X-Pulshade-Blob-Secret")
         var body = Data()
         for reader in readers { body += reader.hash; body.append(UInt8(max(1, min(16, reader.uses)))) }
@@ -1322,7 +1186,7 @@ extension RelayClient {
     func blobDone(_ id: String, token: Data) async throws {
         var request = URLRequest(url: base.appending(path: "v1/blob/\(id)/done"))
         request.httpMethod = "POST"
-        request.timeoutInterval = Tor.uses(base) ? 60 : 20
+        request.timeoutInterval = 20
         let (_, response) = try await load(request, body: token)
         guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw URLError(.badServerResponse) }
     }
@@ -1331,7 +1195,7 @@ extension RelayClient {
     func burn(_ body: Data) async throws {
         var request = URLRequest(url: base.appending(path: "v1/burn"))
         request.httpMethod = "POST"
-        request.timeoutInterval = Tor.uses(base) ? 90 : 30
+        request.timeoutInterval = 30
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (_, response) = try await load(request, body: body)
         guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw URLError(.badServerResponse) }
@@ -1341,7 +1205,7 @@ extension RelayClient {
     func blobDelete(_ id: String, secret: Data) async throws {
         var request = URLRequest(url: base.appending(path: "v1/blob/\(id)/delete"))
         request.httpMethod = "POST"
-        request.timeoutInterval = Tor.uses(base) ? 60 : 20
+        request.timeoutInterval = 20
         let (_, response) = try await load(request, body: secret)
         guard (response as? HTTPURLResponse)?.statusCode == 204 else { throw URLError(.badServerResponse) }
     }

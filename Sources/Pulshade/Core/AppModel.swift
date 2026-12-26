@@ -178,7 +178,7 @@ final class AppModel {
     /// Random gaps between fetches, receipts and call joins, so the relay can't line up what one person does.
     /// Off in tests, which need things to happen at once.
     var trafficShaping = true
-    /// Unlocked, and the relay hasn't answered yet (over Tor, when it's on). The chats are open meanwhile, with
+    /// Unlocked, and the relay hasn't answered yet. The chats are open meanwhile, with
     /// a bar saying so; anything sent waits in the outbox.
     private(set) var connecting = false
     /// The main relay couldn't be reached on the last checks: a strip at the top says so until it can be again.
@@ -189,11 +189,6 @@ final class AppModel {
     /// For the Network page: when the relay last answered, and when mail last arrived. Memory only.
     private(set) var lastRelayReached: Date?
     private(set) var lastMailReceived: Date?
-    /// When Automatic last moved Tor between direct and Snowflake, and how many times since the relay last answered.
-    private(set) var bridgeSwitchedAt: Date?
-    private var autoSwitches = 0
-    private var pathMonitor: NWPathMonitor?
-    private var lastPath: String?
     private var unlockedAt = Date()
     /// The Pulshade Admin app's key, built into the app: announcements and the reports mailbox count only if it signed
     /// them.
@@ -293,75 +288,27 @@ final class AppModel {
             }
         }
         #endif
-        // Tor takes a moment to connect: start it now, in the background, so it's ready by the first request.
-        let onionOnly = URL(string: AppData.defaultRelay).map(Tor.isOnion) == true && AppData.directRelay == nil
-        // With no account here, nothing connects until its owner has chosen between Tor and a direct connection.
-        let awaitingChoice = !vault.exists && Tor.needsChoice
-        if (Tor.enabled && !awaitingChoice) || onionOnly {
-            DispatchQueue.global(qos: .utility).async { Tor.start() }
-        } else {
-            #if os(iOS)
-            DispatchQueue.global(qos: .utility).async { Tor.clearOldBridges() }
-            #endif
-        }
+        // What the Tor library of builds before 31 left on the phone goes, once.
+        if Self.holdsEveryFileKey(vault) { DispatchQueue.global(qos: .utility).async { Connection.clearTorFiles() } }
     }
 
     // MARK: Phone lifecycle
 
     private var backgroundedAt: Date?
-    /// When the app last came back to the front. Tor's own connections die while it's suspended, and new
-    /// ones take up to half a minute on a phone, so failures for a while after are reconnecting, not the relay.
+    /// When the app last came back to the front.
     private var resumedAt: Date?
 
     /// iPhone: going to the background starts the auto-lock clock (the app can't tick while suspended).
-    /// While locked, opens the main lane's way to the relay, so unlocking doesn't then wait for Tor to reach the
-    /// onion service. The check says nothing about the account, and it's the lane that account polls on anyway.
-    func warmUp() {
-        guard phase == .locked, !warming, let url = URL(string: AppData.defaultRelay), Tor.uses(url) else { return }
-        warming = true
-        Task { [weak self] in
-            _ = await Self.reach(RelayClient(base: url, lane: "main"))
-            self?.warming = false
-        }
-    }
-    private var warming = false
-
-    /// One health check that doesn't wait on a bad circuit. A new circuit into an onion service usually answers in
-    /// a few seconds, but often enough it's one that carries nothing and only times out. So past a few seconds,
-    /// a second check races it on a fresh circuit of the same lane, and the first answer counts.
+    /// One health check that doesn't wait on a dead connection. One that went dead (a network change, say) can sit until
+    /// its own timeout, so a new one joins the first after `patience`, and whichever answers first wins.
     nonisolated static func reach(_ client: RelayClient, patience: Double = 5) async -> Bool {
-        guard Tor.uses(client.base) else {
-            // A plain connection that went dead (a network change, say) can sit until its own timeout. A new one
-            // joins the first after `patience`, and whichever answers first wins.
-            return await withTaskGroup(of: Bool.self) { group in
-                group.addTask { await client.health() }
-                group.addTask {
-                    try? await Task.sleep(for: .seconds(patience))
-                    guard !Task.isCancelled else { return false }
-                    client.freshCircuit()
-                    return await client.health()
-                }
-                for await reached in group where reached {
-                    group.cancelAll()
-                    return true
-                }
-                return false
-            }
-        }
-        // A route into an onion service usually connects in seconds, but now and then one gets stuck for good, and
-        // through a bridge or on a slow network that's common. So the first attempt keeps going (it may yet get
-        // there) while fresh routes join it: one after 5 seconds on a lane that has worked before; on one that
-        // hasn't, where everything is slower, two, further apart. Whichever answers first wins.
-        let joins: [Double] = client.isEstablished ? [patience] : [20, 50]
-        return await withTaskGroup(of: Bool.self) { group in
+        await withTaskGroup(of: Bool.self) { group in
             group.addTask { await client.health() }
-            for delay in joins {
-                group.addTask {
-                    try? await Task.sleep(for: .seconds(delay))
-                    guard !Task.isCancelled else { return false }
-                    client.freshCircuit()
-                    return await client.health()
-                }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(patience))
+                guard !Task.isCancelled else { return false }
+                client.freshConnection()
+                return await client.health()
             }
             for await reached in group where reached {
                 group.cancelAll()
@@ -417,8 +364,8 @@ final class AppModel {
     @ObservationIgnored private(set) var sentBehindCount = 0
 
     /// Put away with something unsent: Pulshade asks iOS for a little time and keeps its connections until the outbox
-    /// is empty (or the time is nearly up), then closes them as it would have at once. Over Tor a message takes some
-    /// seconds to leave, and a phone put down straight after pressing send used to keep it until the app was opened
+    /// is empty (or the time is nearly up), then closes them as it would have at once. On a slow network a message takes
+    /// some seconds to leave, and a phone put down straight after pressing send used to keep it until the app was opened
     /// again, often only when the answer to something else arrived.
     private func finishSendingBehind() {
         guard sendingBehind == nil else { return }
@@ -453,15 +400,14 @@ final class AppModel {
     /// A call push woke Pulshade. If it is unlocked, it reconnects and fetches at once, so the caller's name reaches the
     /// call screen while it is still ringing.
     func callPushArrived() {
-        if phase == .unlocked { reconnect(urgent: true) } else if phase == .locked { warmUp() }
+        if phase == .unlocked { reconnect() }
     }
 
     /// A message push woke Pulshade. Unlocked, it reconnects and fetches at once, then stays awake until the message
-    /// has come in and its delivery receipt has gone out (not for a fixed time: after a spell asleep Tor can take
-    /// longer than that to carry anything), so the sender's second tick comes when this phone gets the message.
+    /// has come in and its delivery receipt has gone out (not for a fixed time), so the sender's second tick comes when this phone gets the message.
     /// iOS allows about 30 seconds in all.
     func messagePushArrived() async {
-        guard phase == .unlocked else { warmUp(); return }
+        guard phase == .unlocked else { return }
         let started = Date()
         pushHandlingSince = started
         defer { if pushHandlingSince == started { pushHandlingSince = nil } }
@@ -493,7 +439,6 @@ final class AppModel {
         #if os(iOS)
         reconnect()
         #endif
-        if phase == .locked { warmUp() }
         refreshPush()
         if phase == .unlocked { resendOverdueMessages(force: true) }
         // A save made while the iPhone was locked can't read the file back, so the key of the copy before it is kept
@@ -521,59 +466,38 @@ final class AppModel {
         markRead(open)
     }
 
-    /// After a spell in the background, where iOS shuts Tor's port and lets connections die: Tor listens again,
-    /// the dead connections go, and the lanes check in again, the main one at once and each of the others at its own
-    /// random moment (`staggerLanes`), or within a few seconds when a wake-up push is waiting for its message (`urgent`).
-    /// Until then a failure is the background's fault, not the relay's, so the offline strip waits.
-    private func reconnect(urgent: Bool = false) {
+    /// After a spell in the background, where iOS lets connections die: the dead ones go, and the lanes check in again.
+    private func reconnect() {
         relayFailures = 0
         lastRelayContact = Date()
         resumedAt = Date()
-        // On a direct connection nothing waits on Tor: the dead connections go and the lanes check in now. Waiting for
-        // Tor first (which can take three seconds, and which a phone that once used it still has running) and only then
-        // dropping the connections cut off the check that had just begun, some seconds after the app was opened.
-        if !overTor {
-            if phase == .unlocked, trafficShaping { staggerLanes(urgent: urgent) }
-            RelayClient.closeAll()
-            if phase == .unlocked, !trafficShaping { Task { await syncOnce() } }
-            nextAnnouncementCheck = Date()
-            Task.detached(priority: .utility) { Tor.wake() }
-            return
-        }
-        Task.detached(priority: .userInitiated) {
-            Tor.wake()
-            await MainActor.run {
-                if self.phase == .unlocked, self.trafficShaping { self.staggerLanes(urgent: urgent) }
-                RelayClient.closeAll()
-                // Tests have no lanes running on their own: one full round does it there.
-                if self.phase == .unlocked, !self.trafficShaping { Task { await self.syncOnce() } }
-                // Anything announced while it was away, now rather than at the next minute.
-                self.nextAnnouncementCheck = Date()
-            }
-        }
+        if phase == .unlocked, trafficShaping { restartLanes() }
+        RelayClient.closeAll()
+        // Tests have no lanes running on their own: one full round does it there.
+        if phase == .unlocked, !trafficShaping { Task { await syncOnce() } }
+        // Anything announced while it was away, now rather than at the next minute.
+        nextAnnouncementCheck = Date()
     }
 
-    /// Pull down on the chats: what coming back from the background does (Tor woken, stale connections dropped, the main
-    /// lane checked at once and the others each at their own moment), and the call waits for the main one, up to a few
-    /// seconds, so the spinner has something to show.
+    /// Pull down on the chats: what coming back from the background does (stale connections dropped, every lane checked),
+    /// and the call waits for the main one, up to a few seconds, so the spinner has something to show.
     func refresh() async {
         guard phase == .unlocked else { return }
         relayFailures = 0
         lastRelayContact = Date()
         resumedAt = Date()
         nextAnnouncementCheck = Date()
-        // The work carries on by itself if it's slow (Tor can take a while); the spinner never waits past six seconds
+        // The work carries on by itself if it's slow; the spinner never waits past six seconds
         // for it. (A task group would: it waits for every child, whichever finished first.)
         var finished = false
         Task {
-            await Task.detached(priority: .userInitiated) { Tor.wake() }.value
             guard trafficShaping else {
                 RelayClient.closeAll()
                 await syncOnce()
                 finished = true
                 return
             }
-            staggerLanes()
+            restartLanes()
             RelayClient.closeAll()
             let main = Lane(relay: nil, name: "main")
             await poll(main, keys: currentLanes()[main] ?? [])
@@ -589,19 +513,23 @@ final class AppModel {
 
     // MARK: Identity lifecycle
 
-    /// What was chosen before sign-up (Tor or a direct connection) is what this device's account uses, whatever
-    /// another device or a backup said.
-    private func adoptConnectionChoice(in data: inout AppData, fresh: Bool = false) {
-        let on = Tor.enabled
-        if fresh {
-            data.security.tor = on
-            data.security.torSince = on ? Date() : nil
-            data.security.torFromStart = on
-        } else if data.security.tor != on {
-            data.security.tor = on
-            data.security.torSince = on ? Date() : nil
-            data.security.torFromStart = false
-        }
+    /// Whether this account is waiting for a yes before Pulshade connects straight to the server: it used Tor in a build
+    /// that had it (`Connection`). Until then nothing is sent or fetched, and the chats already here can be read.
+    var asksBeforeConnecting: Bool { data.security.usedTor }
+
+    /// The person has read what connecting directly shows the server, and agreed.
+    func agreeToConnect() {
+        data.security.leaveTor()
+        Connection.settle(askFirst: false)
+        RelayClient.closeAll()
+        save()
+        relayFailures = 0
+        lastRelayContact = Date()
+        resumedAt = Date()
+        relayUnreachable = false
+        awaitRelay()
+        resync()
+        refreshPush()
     }
 
     func create(identity: Identity, profile: Profile, passcode: String) async throws {
@@ -612,7 +540,7 @@ final class AppModel {
         first.profile = profile
         // Sign-up no longer stops to show the recovery code: the chats list asks for it to be saved.
         first.recoveryUnsaved = true
-        adoptConnectionChoice(in: &first, fresh: true)
+        first.security.usedTor = false
         if let chosen = PendingPrivacy.chosen { first.security.adopt(chosen) }
         try await makeVault(for: identity, passcode: passcode, settings: settings, holding: first)
         pendingLockStyle = nil
@@ -660,7 +588,8 @@ final class AppModel {
         if first.bornAt == nil { first.bornAt = Date() }
         // Whoever got in with the recovery code has it.
         first.recoveryUnsaved = nil
-        adoptConnectionChoice(in: &first)
+        // Finding the backup already meant connecting from this phone, with whatever it was asked first.
+        if first.security.usedTor { first.security.leaveTor() }
         try await makeVault(for: identity, passcode: passcode, settings: settings, holding: first)
         pendingLockStyle = nil
         openedWithShortDigits = LockStyle.isShortDigits(passcode)
@@ -909,7 +838,7 @@ final class AppModel {
     /// for new keys the ordinary way. A few at a time, each slot on its own connection.
     private func takeSpares(_ targets: [SpareTarget]) async {
         var found: [Int: FoundSpare] = [:]
-        // Each slot on its own connection (over Tor, its own circuit), and spread out over a few seconds: the relay
+        // Each slot on its own connection, and spread out over a few seconds: the relay
         // must not see one connection, or one moment, read the spares of all your friends.
         let spread = trafficShaping ? Self.spareSpread : 0
         let clients = targets.map { target in target.slots.map { client(target.relay, lane: Self.spareLane($0.keys)) } }
@@ -1358,7 +1287,7 @@ final class AppModel {
                 // Nor its notification settings and the announcements it had seen, kept outside the vault.
                 AnnouncementWatch.forget()
                 // The real account's mailboxes can't be named any more: take this phone's token off the relay instead.
-                withdrawPush()
+                withdrawPush(erasing: true)
                 let stored = try storedData(landing)
                 try? await Task.sleep(until: settled)
                 self.identity = landing
@@ -1389,7 +1318,11 @@ final class AppModel {
     private func storedData(_ identity: Identity) throws -> AppData {
         do {
             unreadableReason = nil
-            return try vault.load(with: identity) ?? AppData()
+            if let kept = try vault.load(with: identity) { return kept }
+            // Nothing says what this account had chosen: whether to ask before connecting stays as it was.
+            var fresh = AppData()
+            fresh.security.usedTor = Connection.asksFirst
+            return fresh
         } catch {
             dataUnreadable = true
             unreadableReason = Self.unreadableReason(error)
@@ -1451,11 +1384,12 @@ final class AppModel {
         facadeWipeAfter = nil
         facadeBackupAt = isPrimary ? nil : Date().addingTimeInterval(-Double.random(in: 300...3000))
         // A device that was linked, or an account recovered, polled the relay before there was an account. From
-        // here on nothing may share a circuit or connection with that pre-account traffic.
-        Tor.newRoutes()
+        // here on nothing may share a connection with that pre-account traffic.
+        // Whether anything may connect at all is this account's to say, before anything tries.
+        if Connection.asksFirst != data.security.usedTor || Connection.needsWriting { Connection.settle(askFirst: data.security.usedTor) }
         RelayClient.closeAll(finishing: true)
         lastRelayContact = Date()
-        moveToOnionRelay()
+        leaveLocalRelay()
         forgetUnusableRelays()
         purgeExpired()
         migrateInlineMedia()
@@ -1480,17 +1414,9 @@ final class AppModel {
             openAfterUnlock = nil
             requestedConversation = pending
         }
-        connecting = true
         withAnimation(.smooth(duration: 0.6)) { phase = .unlocked }
         scheduleBackup()
-        // Ask straight away, and again until it answers, so the wait is only as long as Tor needs.
-        readyTask?.cancel()
-        readyTask = Task { [weak self] in
-            while let self, !Task.isCancelled, self.connecting, self.phase == .unlocked, let client = self.client(nil) {
-                self.noteRelay(reached: await Self.reach(client))
-                if self.connecting { try? await Task.sleep(for: .seconds(1)) }
-            }
-        }
+        awaitRelay()
         startSync()
         startTicking()
         // The relay may have restarted while the app was closed: a request that hasn't been answered goes again.
@@ -1593,21 +1519,28 @@ final class AppModel {
         if unusable(data.inviteRelay) { data.inviteRelay = nil }
     }
 
-    /// When this build's relay is an onion service, a local relay address is that same relay reached the old way
-    /// (a local or Wi-Fi address), which Tor can't reach: switch to the onion address and Tor. The mailboxes
-    /// don't change, only the way there. Contacts or messages that named a local address by hand use the default.
-    private func moveToOnionRelay() {
-        let onion = AppData.defaultRelay
-        guard let url = URL(string: onion), Tor.isOnion(url) else { return }
+    /// Asks the relay whether it's there, straight away and again until it answers, with the strip saying "Connecting"
+    /// meanwhile. Not while the person hasn't agreed to connect: there is nothing to wait for then.
+    private func awaitRelay() {
+        readyTask?.cancel()
+        connecting = !asksBeforeConnecting
+        readyTask = Task { [weak self] in
+            while let self, !Task.isCancelled, self.connecting, self.phase == .unlocked, let client = self.client(nil) {
+                self.noteRelay(reached: await Self.reach(client))
+                if self.connecting { try? await Task.sleep(for: .seconds(1)) }
+            }
+        }
+    }
+
+    /// A build with a relay of its own on the internet: an address on your own network saved by an earlier one is that
+    /// same relay reached the old way. The mailboxes don't change, only the way there. Contacts or messages that named a
+    /// local address by hand use the default.
+    private func leaveLocalRelay() {
         func local(_ relay: String?) -> Bool {
             relay.flatMap { URL(string: $0)?.host() }.map { Invite.isLocal($0.lowercased()) } ?? false
         }
-        if local(data.relay) {
-            data.relay = onion
-            if !data.security.tor { data.security.torSince = Date() }
-            data.security.tor = true
-        }
-        if data.security.torSince == nil { data.security.torSince = Date() }
+        guard AppData.directRelay != nil, !local(AppData.defaultRelay) else { return }
+        if local(data.relay) { data.relay = AppData.defaultRelay }
         for i in data.contacts.indices where local(data.contacts[i].relay) { data.contacts[i].relay = nil }
         for i in data.invites.indices where local(data.invites[i].relay) { data.invites[i].relay = nil }
         for i in data.outbox.indices where local(data.outbox[i].relay) { data.outbox[i].relay = nil }
@@ -1714,10 +1647,9 @@ final class AppModel {
         tendStoryUpload()
     }
 
-    /// Wipes this device. `leavingNoTrace` (Burn and Detach) also deletes the Keychain items, the folder, Tor's saved
-    /// state and every setting Pulshade keeps outside the vault, bridges and the Tor switch included. Without it (a
-    /// device signed out because its account moved to another) those stay, since the device still needs them to reach
-    /// the relay.
+    /// Wipes this device. `leavingNoTrace` (Burn and Detach) also deletes the Keychain items, the folder and
+    /// every setting Pulshade keeps outside the vault, whether it may connect included. Without it (a device signed out
+    /// because its account moved to another) those stay.
     func destroyEverything(leavingNoTrace: Bool = false, keepingBurnOrder: Bool = false) {
         // A wipe the app is killed in the middle of is finished at the next launch (`finishCutShortWipe`).
         Self.markWipeDue(burnStore, keepingSettings: !leavingNoTrace)
@@ -1760,7 +1692,7 @@ final class AppModel {
             UserDefaults.standard.removeObject(forKey: key)
         }
         if leavingNoTrace {
-            Tor.forget()
+            Connection.forget()
             // `vault.destroy` removed the Keychain keys of the files it found. One whose file had already gone (a key
             // left under a file's older name, or by a pass cut short) would still say an account was here: every file
             // key goes. The burn order's key and the notification helper's are kept elsewhere and aren't touched.
@@ -1802,7 +1734,7 @@ final class AppModel {
     /// sent, so a phone taken in the seconds the network takes holds nothing that opens. What the relay work needs (the
     /// keys, sessions and outbox) stays in memory only, and the rest of what's there (messages, stories, requests, images)
     /// is dropped from memory too. The wipe-due mark is set first, so a launch after the app dies here finishes the wipe;
-    /// `destroyEverything` does the rest (memory, settings, Tor's state) once the relay work is done or has given up.
+    /// `destroyEverything` does the rest (memory, settings) once the relay work is done or has given up.
     func wipeDiskFirst(leavingNoTrace: Bool) {
         Self.markWipeDue(burnStore, keepingSettings: !leavingNoTrace)
         // Nothing more comes in (a fetch would write media to the disk again) and no backup goes out.
@@ -1911,7 +1843,7 @@ final class AppModel {
     }
 
     /// Detach: wipes this device at once, with no questions and no waiting on the network. Everything is overwritten
-    /// and deleted (the vault, Keychain items, Tor's state, settings, caches and temporary files) and Pulshade
+    /// and deleted (the vault, Keychain items, settings, caches and temporary files) and Pulshade
     /// starts over as if it had just been installed. Nothing is sent: other devices keep the account, and the relay
     /// is not told.
     func wipeNow() {
@@ -2001,10 +1933,9 @@ final class AppModel {
         }
     }
 
-    /// Whoever opens Pulshade next starts on new Tor circuits and new connections, so the relay can't tie two
-    /// accounts on this device together by the circuit their requests share.
+    /// Whoever opens Pulshade next starts on new connections, so the relay can't tie two accounts on this device together
+    /// by a connection their requests share.
     private func forgetRoutes() {
-        Tor.newRoutes()
         RelayClient.closeAll(finishing: !cutOffOnLock)
     }
 
@@ -2867,8 +2798,6 @@ final class AppModel {
     @ObservationIgnored var joinOpened: [String: (request: JoinRequest, at: Date)] = [:]
     /// When a request through someone else's link was first seen, for stepping in if their phone is away.
     @ObservationIgnored var joinFirstSeen: [String: Date] = [:]
-    /// Held boxes (`JoinHeldBox`) this device has posted to since it started (a first post to one carries a proof of work).
-    @ObservationIgnored var joinBoxesStarted: Set<Data> = []
     /// As the owner: links without a second secret (`LinkSecrets.pq`) that this device tried to give one since it
     /// started and couldn't post (a hash of the links and their keys).
     @ObservationIgnored var secondSecretsFailed: Set<Data> = []
@@ -3243,7 +3172,7 @@ final class AppModel {
     @ObservationIgnored private var blobSpending: Set<Data> = []
 
     /// A connection for one file transfer (or one erase, or one token), used for nothing else (`Lanes.once`): the relay
-    /// can't link two files, or a file and a persona's mail, by the circuit they came on. Let go of when done
+    /// can't link two files, or a file and a persona's mail, by the connection they came on. Let go of when done
     /// (`RelayClient.retire(lane:)`).
     func blobClient() -> RelayClient? { client(nil, lane: Lanes.once("blob")) }
 
@@ -4639,8 +4568,6 @@ final class AppModel {
 
     /// Typing signals are throttled to one every few seconds (every `groupTypingGap` in a group's mailbox) and never stored.
     func noteTyping(in id: Conversation.ID) {
-        // Whether or not typing is shown to them: the message being written will need its connection.
-        readySendLane(for: id)
         guard data.security.typingIndicators, let convo = conversation(id), convo.kind == .direct || convo.kind == .group,
               convo.isRequest != true else { return }
         // In a group typing stays in the mailbox for the epoch's life like everything else (a shorter one would mark it
@@ -4933,12 +4860,7 @@ final class AppModel {
             groupPostsGoing.insert(post.id)
             defer { groupPostsGoing.remove(post.id) }
             do {
-                do {
-                    try await client.depositGroup(post.blob, to: post.sendID, days: post.days, wake: post.wake, prove: !next.known)
-                } catch let refused as RelayRefused where refused.status == 429 && next.known {
-                    // The mailbox may have run out on the relay (or it lost it): starting it again needs the proof.
-                    try await client.depositGroup(post.blob, to: post.sendID, days: post.days, wake: post.wake, prove: true)
-                }
+                try await client.depositGroup(post.blob, to: post.sendID, days: post.days, wake: post.wake)
             } catch is RelayTooLarge {
                 // Never going to fit: dropped.
             } catch is RelayMailboxFull {
@@ -7051,10 +6973,10 @@ final class AppModel {
         return keys
     }
 
-    /// Whether the relay is kept from noting when mail reached this phone, for every mailbox: with Tor, or with
+    /// Whether the relay is kept from noting when mail reached this phone, for every mailbox: with
     /// "Confirm delivery when locked" off. Anyone who can write to a mailbox could otherwise ask the relay, unseen, when
     /// its phone last collected. The phone's own sealed delivery receipt still goes to the friend who wrote.
-    var hidesCollection: Bool { data.security.tor || !data.security.lockedDeliveryChosen }
+    var hidesCollection: Bool { !data.security.lockedDeliveryChosen }
 
     /// Whether the other person in a one-to-one chat is someone not in your contacts.
     func isStranger(in convo: Conversation) -> Bool {
@@ -7241,8 +7163,7 @@ final class AppModel {
     func makeChatCode(for link: ChatLink) async -> ChatCode? {
         let code = ChatCode.make()
         let (receiveKey, seal) = await Task.detached { code.keys() }.value
-        // Sent like any message, on the sending lane, whose circuit is usually ready: a fresh one to an onion
-        // relay can take a while, more so just after Tor starts. A few tries before giving up.
+        // Sent like any message, on the sending lane, whose connection is usually ready. A few tries before giving up.
         guard let client = client(nil, lane: "chatcode-send"), let blob = ChatCode.seal(link, with: seal) else { return nil }
         var sent = false
         for attempt in 0..<3 where !sent {
@@ -7447,11 +7368,6 @@ final class AppModel {
     private func mirrorSecurity() {
         UserDefaults.standard.set(data.security.blockCapture, forKey: "pulshade.blockCapture")
         UserDefaults.standard.set(data.security.blurWhenInactive, forKey: "pulshade.blur")
-        if Tor.enabled != data.security.tor {
-            Tor.enabled = data.security.tor
-            // Connections already open went the other way; drop them.
-            RelayClient.closeAll()
-        }
     }
 
     var blurWhenInactive: Bool {
@@ -7466,18 +7382,6 @@ final class AppModel {
         change(&data.security)
         if data.security.onlineStatus != before.onlineStatus {
             if data.security.onlineStatus { resetPresenceSchedule() } else { sendPresence(false); online = [:] }
-        }
-        if data.security.tor != before.tor {
-            data.security.torSince = data.security.tor ? Date() : nil
-            if !data.security.tor { data.security.torFromStart = false }
-            if data.security.tor {
-                // The helper runs outside Tor. Turning Tor on turns collecting-while-locked off, and takes its
-                // keys out of the Keychain now rather than at the next housekeeping pass. Its inbox stays: the
-                // relay has already handed those envelopes over.
-                drainHelperInbox()
-                HelperStore.clearDelivery()
-                helperWritten = nil
-            }
         }
         if data.security.notifications && !before.notifications { Notifier.shared.start() }
         if pushWanted != (before.pushWake && before.notifications) { refreshPush(turningOff: !pushWanted) }
@@ -7543,6 +7447,7 @@ final class AppModel {
         decoyData.profile.name = data.profile.name
         decoyData.theme = data.theme
         decoyData.relay = data.relay
+        decoyData.security.usedTor = data.security.usedTor
         try await Task.detached { try vault.setSlot(1, identity: decoy, passcode: passcode) }.value
         do {
             // Locked meanwhile (the stretching takes a while): this account can't note the decoy any more.
@@ -7691,6 +7596,7 @@ final class AppModel {
         landingData.profile.name = data.profile.name
         landingData.theme = data.theme
         landingData.relay = data.relay
+        landingData.security.usedTor = data.security.usedTor
         // What the landing account needs to take the real account's relay backup away after the panic passcode.
         landingData.pendingBackupForget = backupProof("pulshade.backup.get.v1", main).key
         try await Task.detached { try vault.setSlot(2, identity: landing, passcode: passcode, panic: true) }.value
@@ -8205,7 +8111,7 @@ final class AppModel {
     #endif
 
     /// How old a typing signal may be, from when it reached the relay, and still be shown: long enough to cross a slow
-    /// Tor circuit, short enough that it means something when it lands. ("I'm here" has its own, `presenceLife`.)
+    /// connection, short enough that it means something when it lands. ("I'm here" has its own, `presenceLife`.)
     static let signalLife: TimeInterval = 20
 
     /// Whether a signal that reached the relay at `deposited` (by this device's clock) is still worth showing. One
@@ -8465,10 +8371,10 @@ final class AppModel {
     static var lockedDeliveryAvailable = true
 
     /// Whether the notification helper hands back wake-ups while this iPhone is locked, so friends get their second tick.
-    /// Never with Tor: the helper connects directly, which would show the relay this phone's address.
+    /// Not before the person has agreed to connect (`Connection`): the helper connects by itself.
     var lockedDeliveryOn: Bool {
         let s = data.security
-        guard Self.lockedDeliveryAvailable, pushWanted, s.lockedDeliveryChosen, !s.tor, AppData.directRelay != nil
+        guard Self.lockedDeliveryAvailable, pushWanted, s.lockedDeliveryChosen, !s.usedTor, AppData.directRelay != nil
         else { return false }
         return true
     }
@@ -8700,7 +8606,7 @@ final class AppModel {
     /// with their mail when they are back.
     static let collectedSlowAfter: TimeInterval = 600
     /// How many questions go over one connection before a fresh one is made. One question after another names the same
-    /// envelopes, so the relay can tell they are one phone's whatever they come over, and a new Tor circuit for each
+    /// envelopes, so the relay can tell they are one phone's whatever they come over, and a new connection for each
     /// (many seconds, and now and then one that never answers) only made the tick late. Not kept for ever: the relay
     /// asks more work of a connection that keeps asking (`pow::caller_extra`), from the eighth request in ten minutes.
     static let collectedLaneUses = 6
@@ -8933,7 +8839,7 @@ final class AppModel {
     @ObservationIgnored private var handshakeTries: [String: Int] = [:]
 
     /// How long new keys wait for the other side before asking again. Long enough that an answer on its way over a
-    /// slow Tor circuit isn't overtaken by a second ask (which would leave it with nothing to open it).
+    /// slow connection isn't overtaken by a second ask (which would leave it with nothing to open it).
     static var keysPatience: TimeInterval = 5 * 60
 
     /// When a contact answered this device's ask for new keys, by contact and device. Memory only.
@@ -9392,7 +9298,6 @@ final class AppModel {
     private func startSync() {
         syncTask?.cancel()
         resumeStoryUploads()
-        if trafficShaping { watchNetwork() }
         guard trafficShaping else {
             // Tests: one round at a time, at a steady pace.
             syncTask = Task { [weak self] in
@@ -9404,7 +9309,7 @@ final class AppModel {
             }
             return
         }
-        // Each lane checks its mailboxes on its own random clock, so a lane whose Tor circuit is slow holds up
+        // Each lane checks its mailboxes on its own random clock, so a slow lane holds up
         // nobody else, and no two lanes' checks line up. Sending and housekeeping run on their own beat.
         syncTask = Task { [weak self] in
             await withTaskGroup(of: Void.self) { group in
@@ -9422,37 +9327,29 @@ final class AppModel {
         }
     }
 
-    /// A lane of mailboxes fetched together, on its own connection and Tor circuit.
+    /// A lane of mailboxes fetched together, on its own connection.
     struct Lane: Hashable, Sendable { var relay: String?; var name: String }
     /// Lanes with a polling loop running.
     private var polling: Set<Lane> = []
     /// Mailboxes being fetched right now, so two fetches never collect (and handle) the same envelope.
     private var fetching: Set<Data> = []
-    /// Which circuit each sending lane is on now (`SendLanes`). Memory only.
+    /// Which connection each sending lane is on now (`SendLanes`). Memory only.
     @ObservationIgnored var sendLanes = SendLanes()
 
     /// Mailboxes grouped by relay and by who they belong to. Each persona, each public profile's request
     /// mailbox and the reports mailbox is its own lane, so the relay can't tell from one request that
-    /// they're the same person. Over Tor a persona's one-to-one mailboxes are spread over a few lanes, and every shared
-    /// group is read on its own (see `Lanes`).
+    /// they're the same person.
     func currentLanes() -> [Lane: Set<Data>] {
         func name(_ persona: UUID?) -> String { persona?.uuidString ?? "main" }
-        let split = isolatesLanes
-        let salt = laneSalt
-        func fetchLane(_ persona: UUID?, _ key: Data) -> String {
-            split ? Lanes.fetchLane(persona: persona, bucket: Lanes.bucket(of: key, salt: salt)) : name(persona)
-        }
         var lanes: [Lane: Set<Data>] = [Lane(relay: nil, name: "main"): []]
-        for c in data.contacts { for key in Self.mailboxes(of: c) { lanes[Lane(relay: c.relay, name: fetchLane(c.persona, key)), default: []].insert(key) } }
+        for c in data.contacts { for key in Self.mailboxes(of: c) { lanes[Lane(relay: c.relay, name: name(c.persona)), default: []].insert(key) } }
         for invite in data.invites {
-            let lane = invite.isPublic ? "public-" + name(invite.persona) : fetchLane(invite.persona, invite.receiveKey)
+            let lane = invite.isPublic ? "public-" + name(invite.persona) : name(invite.persona)
             lanes[Lane(relay: invite.relay, name: lane), default: []].insert(invite.receiveKey)
         }
-        // Shared groups are read on lanes of their own over Tor; otherwise they ride along on their persona's lane, which
-        // a persona whose only mail is in groups still needs.
-        let groups = liveGroups
-        for convo in groups {
-            let lane = Lane(relay: nil, name: groupLane(convo, among: groups.count))
+        // Shared groups ride along on their persona's lane, which a persona whose only mail is in groups still needs.
+        for convo in liveGroups {
+            let lane = Lane(relay: nil, name: groupLane(convo))
             if lanes[lane] == nil { lanes[lane] = [] }
         }
         return lanes
@@ -9461,35 +9358,8 @@ final class AppModel {
     /// Shared groups still in use on this device.
     var liveGroups: [Conversation] { data.conversations.filter { $0.shared.map { !$0.gone } == true } }
 
-    /// The lane a shared group is read on: over Tor, its own while there are at most `Lanes.maxGroupLanes`, otherwise one
-    /// of that many shared only with other groups; over a direct connection, its persona's.
-    func groupLane(_ convo: Conversation, among count: Int) -> String {
-        guard isolatesLanes else { return convo.persona?.uuidString ?? "main" }
-        guard count > Lanes.maxGroupLanes else { return "group|" + convo.id.uuidString }
-        return "groups/" + String(Lanes.bucket(of: Data(convo.id.uuidString.utf8), salt: laneSalt, count: Lanes.maxGroupLanes))
-    }
-
-    /// Whether traffic is spread over separate lanes (`Lanes`). Over Tor each lane is a circuit of its own; over a direct
-    /// connection they all come from one address, so spreading buys nothing and only uses up the relay's allowance of
-    /// waiting fetches for that address.
-    var isolatesLanes: Bool {
-        #if DEBUG
-        if isolateLanesForTests { return true }
-        #endif
-        return reachable(nil).flatMap(URL.init(string:)).map(Tor.uses) ?? false
-    }
-    #if DEBUG
-    /// Tests run without Tor: this has them use the lanes Tor would.
-    @ObservationIgnored var isolateLanesForTests = false
-    #endif
-
-    /// Which of a persona's fetch lanes each mailbox goes on: made from the account's seed, so every device of the account
-    /// (and the account restored) spreads them the same way, and the relay never sees one mailbox read beside different
-    /// others. Without an identity, nothing is fetched anyway.
-    private var laneSalt: Data {
-        guard let seed = identity?.seed else { return Data(count: 32) }
-        return Data(HMAC<SHA256>.authenticationCode(for: Data("pulshade.lanes.v1".utf8), using: SymmetricKey(data: seed)))
-    }
+    /// The lane a shared group is read on: its persona's.
+    func groupLane(_ convo: Conversation) -> String { convo.persona?.uuidString ?? "main" }
 
     /// One lane's loop: check, wait a random moment, check again, until the lane goes away or Pulshade locks. A lane that
     /// goes away (a group left, say) lets go of its connections.
@@ -9499,8 +9369,6 @@ final class AppModel {
             if currentLanes()[lane] == nil { RelayClient.retire(lane: lane.name) }
         }
         let owner = identity?.fingerprint
-        // The first check waits its turn too (see `staggerLanes`): main at once, the rest each at their own moment.
-        if trafficShaping, laneResumeAt[lane] == nil { laneResumeAt[lane] = Date().addingTimeInterval(resumeDelay(lane, urgent: false)) }
         while !Task.isCancelled, phase == .unlocked, identity?.fingerprint == owner {
             if let at = laneResumeAt[lane], at > Date() {
                 try? await Task.sleep(for: .seconds(min(at.timeIntervalSinceNow, 60)))
@@ -9511,7 +9379,7 @@ final class AppModel {
             let waited = await poll(lane, keys: keys)
             // A fetch that waited on the relay already spent its time there: go straight back, with a moment's
             // jitter. One that didn't (an older relay, an error, an empty lane) waits its turn as before, unless the
-            // lanes were started again meanwhile (`staggerLanes`): then the fetch was cut off with its connection, or
+            // lanes were started again meanwhile (`restartLanes`): then the fetch was cut off with its connection, or
             // had failed while the app was away, and the pause would only be time spent deaf.
             if waited {
                 try? await Task.sleep(for: .seconds(Double.random(in: 0.1...0.6)))
@@ -9527,7 +9395,7 @@ final class AppModel {
     #if DEBUG
     /// Tests: what coming back to the front does to the lanes (the phone's own `reconnect` isn't built off iOS).
     func restartLanesForTests() {
-        staggerLanes()
+        restartLanes()
         RelayClient.closeAll()
     }
     #endif
@@ -9535,21 +9403,13 @@ final class AppModel {
     /// When each lane may next ask the relay, after a reconnect. Memory only.
     @ObservationIgnored private var laneResumeAt: [Lane: Date] = [:]
 
-    private func resumeDelay(_ lane: Lane, urgent: Bool) -> TimeInterval {
-        // Over a direct connection every lane comes from the one address: spreading them hides nothing (`isolatesLanes`).
-        guard isolatesLanes else { return 0 }
-        let mainPersona = lane.name == "main" || lane.name.hasPrefix("main/")
-        return Lanes.resumeDelay(lane: lane.name, mainPersona: mainPersona, urgent: urgent)
-    }
-
-    /// After coming back to the front, a refresh or an unlock: each lane starts again at its own random moment rather
-    /// than all in the same second, which would show the relay they're one phone's. `urgent` (a wake-up push, waiting
-    /// for its message) keeps the spread to a few seconds.
-    private func staggerLanes(urgent: Bool = false) {
+    /// After coming back to the front, a refresh or an unlock: every lane checks in again now. They all come from the one
+    /// address, so spreading them out would hide nothing.
+    private func restartLanes() {
         guard trafficShaping else { return }
         laneRound += 1
         let now = Date()
-        laneResumeAt = Dictionary(uniqueKeysWithValues: currentLanes().keys.map { ($0, now.addingTimeInterval(resumeDelay($0, urgent: urgent))) })
+        laneResumeAt = Dictionary(uniqueKeysWithValues: currentLanes().keys.map { ($0, now) })
     }
 
     /// How long a lane's fetch asks the relay to wait for mail. Tests use plain checks, at a steady beat.
@@ -9570,12 +9430,6 @@ final class AppModel {
         guard !mine.isEmpty || hasGroups else { return false }
         fetching.formUnion(mine)
         defer { fetching.subtract(mine) }
-        // A lane with no working route yet (after a launch, or coming back from the background) finds one first,
-        // racing fresh circuits, rather than letting the fetch sit for minutes on one that carries nothing.
-        if Tor.uses(client.base), !client.isEstablished, !(await Self.reach(client)) {
-            if lane.relay == nil { noteRelay(reached: false) }
-            return false
-        }
         let wait = fetchWait
         do {
             // The relay answers with a limited amount at a time, so a plain check (no waiting) asks again until it
@@ -9672,7 +9526,6 @@ final class AppModel {
         tendStoryUpload()
         tendSentMedia()
         refreshPush()
-        watchTor()
         watchStall()
         if pruneHandshakeSecrets() { save() }
         resumeKeyFetch()
@@ -9788,58 +9641,6 @@ final class AppModel {
                              mailboxes: Set(items.map(\.sendID)).count)
     }
 
-    /// Under Automatic bridges: when the relay hasn't answered for a while over Tor, try the other way in. Plain Tor
-    /// is tried for 40 seconds, then Snowflake for 75 (it connects slower), and so on, a few times. A network that
-    /// blocks Tor then gets Snowflake without anyone opening a setting, and the choice is remembered.
-    private func watchTor() {
-        #if os(iOS)
-        if backgroundedAt != nil { return }
-        #endif
-        guard phase == .unlocked, trafficShaping, Bridges.current == .auto, overTor, autoSwitches < 4 else { return }
-        // A send that went through means the way in works, even if a big upload has the fetches waiting behind it.
-        let since = [lastRelayReached, lastDepositOK, bridgeSwitchedAt, resumedAt, unlockedAt].compactMap { $0 }.max() ?? unlockedAt
-        guard Date().timeIntervalSince(since) > (Bridges.autoUsesSnowflake ? 75 : 40) else { return }
-        autoSwitches += 1
-        bridgeSwitchedAt = Date()
-        let toSnowflake = !Bridges.autoUsesSnowflake
-        Task.detached(priority: .userInitiated) { [weak self] in
-            Bridges.switchAuto(toSnowflake: toSnowflake)
-            await MainActor.run { if let self, self.phase == .unlocked { self.resync() } }
-        }
-    }
-
-    /// A new network (wifi to mobile data, or a different cell) kills the connections Tor had open. Rather than
-    /// letting each lane find that out by timing out, drop them at once and look again.
-    private func watchNetwork() {
-        guard pathMonitor == nil else { return }
-        let monitor = NWPathMonitor()
-        pathMonitor = monitor
-        monitor.pathUpdateHandler = { [weak self] path in
-            let kinds = [NWInterface.InterfaceType.wifi, .cellular, .wiredEthernet].filter { path.usesInterfaceType($0) }
-            let now = "\(path.status)|\(kinds.map(\.hashValue))"
-            Task { @MainActor in
-                guard let self else { return }
-                defer { self.lastPath = now }
-                guard let before = self.lastPath, before != now, path.status == .satisfied, self.phase == .unlocked,
-                      self.overTor else { return }
-                self.resumedAt = Date()
-                self.autoSwitches = 0
-                Task.detached(priority: .userInitiated) {
-                    // A new network gets a fresh try at plain Tor. Snowflake, which an earlier network may have forced,
-                    // is a good deal slower, and left alone it would carry on being used here for as long as it answers.
-                    // If plain Tor doesn't get through within 40 seconds, Automatic moves to Snowflake again by itself.
-                    if Bridges.current == .auto, Bridges.autoUsesSnowflake { _ = Bridges.switchAuto(toSnowflake: false) }
-                    Tor.wake()
-                    await MainActor.run {
-                        RelayClient.closeAll()
-                        if self.phase == .unlocked { self.resync() }
-                    }
-                }
-            }
-        }
-        monitor.start(queue: DispatchQueue(label: "pulshade.path", qos: .utility))
-    }
-
     /// Sends right away instead of waiting for the next poll.
     func kick() {
         guard phase == .unlocked else { return }
@@ -9847,43 +9648,29 @@ final class AppModel {
     }
 
     /// The relay counts as unreachable after two failures in a row with nothing getting through for 20 seconds,
-    /// so one dropped request doesn't cover the app. Failures while Tor itself is still connecting don't count,
-    /// nor do those in the background or the first minute back from it: the strip says it's reconnecting instead.
+    /// so one dropped request doesn't cover the app. Failures in the background don't count, nor those before the person has
+    /// agreed to connect.
     private func noteRelay(reached: Bool) {
         if reached {
             relayFailures = 0
             lastRelayContact = Date()
             lastRelayReached = Date()
-            autoSwitches = 0
             // Back in touch: files still waiting to be erased on the relay go now.
             if link == .offline, !data.blobWipes.isEmpty { runBlobWipes() }
             link = .online
             if relayUnreachable { withAnimation(.smooth) { relayUnreachable = false } }
             if connecting { withAnimation(.smooth(duration: 0.5)) { connecting = false } }
         } else {
-            // Only for the first minute: if Tor never connects, that's the relay being out of reach too.
-            if overTor && (0..<100).contains(Tor.progress)
-                && Date().timeIntervalSince(unlockedAt) < 60 {
-                lastRelayContact = Date()
-                return
-            }
+            if asksBeforeConnecting { return }
             #if os(iOS)
             if backgroundedAt != nil { return }
             #endif
-            if overTor, let resumedAt, Date().timeIntervalSince(resumedAt) < 60 {
-                lastRelayContact = Date()
-                if !relayUnreachable, !connecting { withAnimation(.smooth) { connecting = true } }
-                return
-            }
             relayFailures += 1
             guard relayFailures >= 2, Date().timeIntervalSince(lastRelayContact) > 20 else { return }
             link = .offline
             if !relayUnreachable { withAnimation(.smooth) { relayUnreachable = true } }
         }
     }
-
-    /// Whether the main relay is reached over Tor.
-    var overTor: Bool { reachable(nil).flatMap(URL.init(string:)).map(Tor.uses) ?? false }
 
     /// Tries the main relay now, from the offline screen.
     func retryRelay() async {
@@ -9897,15 +9684,14 @@ final class AppModel {
         if reached { resync() }
     }
 
-    /// Everything checked again: each lane at its own moment (`staggerLanes`), the main one at once. In tests, which have
+    /// Everything checked again, every lane now (`restartLanes`). In tests, which have
     /// no lanes running on their own, one full round.
-    private func resync(urgent: Bool = false) {
-        if trafficShaping { staggerLanes(urgent: urgent) } else { Task { await syncOnce() } }
+    private func resync() {
+        if trafficShaping { restartLanes() } else { Task { await syncOnce() } }
     }
 
     /// The check the app makes by itself. Gentler: a connection busy with a big upload answers slowly, which isn't
     /// the same as being dead, so a fresh route is only tried if the check still hasn't answered after 15 seconds.
-    /// Throwing the route away every few seconds, as the first version did, left Tor no time to connect at all.
     private func autoCheck() async {
         guard !autoChecking, let client = client(nil) else { return }
         autoChecking = true
@@ -9953,7 +9739,7 @@ final class AppModel {
     /// When the last time the app checked the connection by itself.
     @ObservationIgnored private var lastAutoRetry = Date.distantPast
 
-    /// What pressing "Check connection" does, done for you, over Tor or not: when something has waited to send for 15 seconds,
+    /// What pressing "Check connection" does, done for you: when something has waited to send for 15 seconds,
     /// or the relay has been silent for 40 (a fetch waits up to 25 for mail, so a quiet but healthy connection can't
     /// be told from a dead one sooner), look again on fresh routes and then send and fetch at once. A route that died
     /// quietly would take a minute to time out on its own. Every 5 seconds while it lasts (a check still under way is
@@ -9963,7 +9749,7 @@ final class AppModel {
         #if os(iOS)
         if backgroundedAt != nil { return }
         #endif
-        guard phase == .unlocked, trafficShaping, !retryingRelay, !autoChecking else { return }
+        guard phase == .unlocked, !asksBeforeConnecting, trafficShaping, !retryingRelay, !autoChecking else { return }
         let now = Date()
         let since = [resumedAt, unlockedAt].compactMap { $0 }.max() ?? unlockedAt
         // Silence counts, not how long something has waited: a big upload legitimately takes a while.
@@ -9992,6 +9778,7 @@ final class AppModel {
     /// A device token to take off the relay as soon as Apple hands this launch one, after a wipe, a panic passcode
     /// or a decoy, where there's no account to say whose mailboxes they were.
     private var pushForgetPending = false
+    private var pushForgetErases = false
     /// The token being taken off the relay, kept until the relay has said it's gone, and when it may be asked again.
     @ObservationIgnored private var pushForgetToken: String?
     @ObservationIgnored private var pushForgetRetryAt: Date?
@@ -10001,42 +9788,28 @@ final class AppModel {
     /// muted. Anyone who knows a mailbox can write to it, so a banner for it would otherwise be theirs to ring.
     func pushKeys() -> Set<Data> { Set(pushParts().flatMap { $0 }) }
 
-    /// The same mailboxes, in the parts they're registered in, each with a request of its own on a connection of its own
-    /// (`refreshPush`): your @handle's request mailbox, your one-to-one mailboxes spread as they are for fetching
-    /// (`Lanes.bucket`), and each shared group on its own. So no one request names everything this phone is woken for.
-    /// (The relay still holds one token for them all: see docs/push-notifications.md.)
-    /// Only where lanes are kept apart (`isolatesLanes`, over Tor). Over a direct connection every request comes from the
-    /// same address, so splitting hides nothing, and a part per group soon used up the relay's 60 wake-up requests an hour
-    /// for that address (renewed every 15 minutes): there it is one part, sent 256 mailboxes at a time as before build 22.
+    /// The same mailboxes as they're registered: in one part, sent 256 at a time (`refreshPush`). They all come from the one
+    /// address, so splitting them would hide nothing, and a request for each group soon used up the relay's 60 an hour.
+    /// (The relay holds one token for them all: see docs/push-notifications.md.)
     func pushParts() -> [Set<Data>] {
-        var parts: [Set<Data>] = []
-        // Friend requests arrive at the public mailbox of your @handle, which has a lane of its own so the relay can't
-        // tell it belongs to the same person.
+        var all: Set<Data> = []
+        // Friend requests arrive at the public mailbox of your @handle.
         if data.security.pushRequests {
-            let handle = Set(data.invites.filter { $0.isPublic && $0.persona == nil && $0.relay == nil }.map(\.receiveKey))
-            if !handle.isEmpty { parts.append(handle) }
+            all.formUnion(data.invites.filter { $0.isPublic && $0.persona == nil && $0.relay == nil }.map(\.receiveKey))
         }
-        var direct: [Int: Set<Data>] = [:]
-        let salt = laneSalt
         for c in data.contacts where c.persona == nil && c.relay == nil {
             let muted = data.conversations.contains { $0.kind == .direct && $0.persona == nil && $0.members == [c.fingerprint] && $0.muted }
             if muted || data.blocked.contains(c.fingerprint) { continue }
-            for key in Self.mailboxes(of: c) { direct[Lanes.bucket(of: key, salt: salt), default: []].insert(key) }
+            all.formUnion(Self.mailboxes(of: c))
         }
         for invite in data.invites where !invite.isPublic && invite.persona == nil && invite.relay == nil {
-            direct[Lanes.bucket(of: invite.receiveKey, salt: salt), default: []].insert(invite.receiveKey)
+            all.insert(invite.receiveKey)
         }
-        parts += direct.keys.sorted().compactMap { direct[$0] }
         // Shared groups wake the phone through their current mailbox, unless muted.
         for convo in data.conversations where convo.persona == nil && !convo.muted {
-            if let shared = convo.shared, !shared.gone, let epoch = shared.current { parts.append([epoch.receiveKey]) }
+            if let shared = convo.shared, !shared.gone, let epoch = shared.current { all.insert(epoch.receiveKey) }
         }
-        parts = parts.filter { !$0.isEmpty }
-        guard isolatesLanes else {
-            let all = parts.reduce(into: Set<Data>()) { $0.formUnion($1) }
-            return all.isEmpty ? [] : [all]
-        }
-        return parts
+        return all.isEmpty ? [] : [all]
     }
 
     /// The requests that take mailboxes no longer covered (`keys`) off the relay: those of each part they were registered
@@ -10070,7 +9843,7 @@ final class AppModel {
 
     /// The parts to send now, in order. First those with a mailbox the relay has never taken (`fresh`: a new friend, a
     /// new group, a first registration), which go one after another with no pause: until they are in, mail there wakes
-    /// nobody. Then renewals, the longest unrenewed first, so a round cut short (the app put away, Tor slow) carries on
+    /// nobody. Then renewals, the longest unrenewed first, so a round cut short (the app put away, a slow network) carries on
     /// next time where it stopped rather than starting over at random. A part renewed within `pushRenewAfter` is left out.
     static func pushRound(parts: [Set<Data>], confirmed: [String: Date], now: Date) -> [(part: Set<Data>, fresh: Bool)] {
         var fresh: [Set<Data>] = []
@@ -10109,11 +9882,13 @@ final class AppModel {
                     defer { pushForgetting = false }
                     // Asked again until the relay has answered: given up after one try with no connection, the account
                     // open now registered the same token, and the real one's mail went on ringing here.
-                    guard let client = client(nil, lane: "push"), (try? await client.forgetPush(token: token)) != nil else {
+                    guard let client = client(nil, lane: pushForgetErases ? Lanes.once("forget") : "push"),
+                          (try? await client.forgetPush(token: token)) != nil else {
                         pushForgetRetryAt = Date().addingTimeInterval(Self.pushRetryWait(refused: false))
                         return
                     }
                     pushForgetPending = false
+                    pushForgetErases = false
                     pushForgetToken = nil
                     pushForgetRetryAt = nil
                     // The relay has none of this account's mailboxes now, whatever it took earlier.
@@ -10174,7 +9949,7 @@ final class AppModel {
                 let background = BackgroundTime(named: "wake-ups")
                 defer { background.end() }
                 // Whether the relay sends wake-ups at all is asked only until it has taken one: the question costs a
-                // connection of its own, and over Tor that is time a new mailbox spends unregistered.
+                // connection of its own, and that is time a new mailbox spends unregistered.
                 if confirmed.isEmpty {
                     let check = Lanes.once("push")
                     defer { RelayClient.retire(lane: check) }
@@ -10262,8 +10037,12 @@ final class AppModel {
     /// Takes this phone's wake-ups off the relay without needing to know whose mailboxes they were. Used when an
     /// account is wiped, and when a decoy opens (whose empty account must not buzz for the real one). The real account
     /// registers again the next time it's unlocked.
-    private func withdrawPush() {
+    ///
+    /// `erasing` is for the panic passcode: like its word to erase the backup, this goes even if nobody has agreed to
+    /// connect yet, or the wiped account's mail would go on ringing here (`Connection.erasing`).
+    private func withdrawPush(erasing: Bool = false) {
         #if os(iOS)
+        if erasing { pushForgetErases = true }
         pushTold = nil
         pushForgetPending = true
         pushForgetRetryAt = nil
@@ -10275,7 +10054,7 @@ final class AppModel {
     /// is fetched on, so the relay can't tie a handle to a mailbox, or two personas to one account.
     static func directoryLane(_ persona: UUID?) -> String { "dir|" + (persona?.uuidString ?? "main") }
     /// Each persona's collector key talks to the relay on a lane of its own, never the one its signed @handle requests
-    /// use: a shared connection (and Tor circuit) would let the relay tie the handle to what the collector key holds.
+    /// use: a shared connection would let the relay tie the handle to what the collector key holds.
     /// A link tapped somewhere with no question of its own, waiting for "Leave Pulshade?" at the root.
     var externalLink: URL?
 
@@ -10286,38 +10065,10 @@ final class AppModel {
         return RelayClient(base: url, lane: lane)
     }
 
-    /// Sending lanes already made ready (`readySendLane`), so each is asked for once.
-    @ObservationIgnored private var readiedLanes: Set<String> = []
-
-    /// Gets the connection this chat's next message will go out on ready, when the chat is opened or typed in. Over Tor
-    /// a sending lane moves to a fresh circuit after a quiet spell (`SendLanes`), and building one takes 5 to 15 seconds:
-    /// the first message after a pause used to wait for it, and showed up on the other phone that much later. Now the
-    /// circuit is built while the message is being written. Nothing about the message goes with it (the relay's health
-    /// check, which says nothing of who asks), and the relay sees only that the circuit came up a little before the
-    /// mail instead of with it. Over a direct connection there is nothing to build.
-    func readySendLane(for id: Conversation.ID) {
-        guard phase == .unlocked, let convo = conversation(id), convo.kind != .channel,
-              let address = reachable(nil), let url = URL(string: address), Tor.uses(url) else { return }
-        let base = convo.shared != nil && isolatesLanes ? Lanes.groupSendLane(convo.id) : Outgoing.lane(for: convo.persona)
-        let current = sendLanes.current(base)
-        if let retired = current.retired { RelayClient.retire(lane: retired); readiedLanes.remove(retired) }
-        guard !readiedLanes.contains(current.name) else { return }
-        if readiedLanes.count > 64 { readiedLanes.removeAll() }
-        readiedLanes.insert(current.name)
-        let client = RelayClient(base: url, lane: current.name)
-        guard !client.isEstablished else { return }
-        // Counted as in use while it is being built, so the lane isn't moved on from under it.
-        sendLanes.note(current.name, busy: 1)
-        Task { [weak self] in
-            _ = await client.health()
-            self?.sendLanes.note(current.name, busy: -1)
-        }
-    }
-
-    /// Where to actually connect for a relay: never anywhere but an allowed one, whatever a contact or code once
-    /// said, and for Pulshade's own, its onion address with Tor on and its direct one with Tor off.
+    /// Where to actually connect for a relay: never anywhere but an allowed one, whatever a contact or code once said, and
+    /// for Pulshade's own, its https address, whichever of its names was saved (`Invite.route`).
     func reachable(_ relay: String?) -> String? {
-        Invite.allowedRelay(relay ?? data.relay).map { Invite.route($0, overTor: Tor.enabled) }
+        Invite.allowedRelay(relay ?? data.relay).flatMap(Invite.route)
     }
 
     /// One fetch at a time: two overlapping ones could both collect, and handle, the same envelope.
@@ -10419,8 +10170,6 @@ final class AppModel {
                     seenSmall.insert(item.sendID)
                 }
                 guard reachable(item.relay) != nil else { continue }
-                // A lane without a working route finds one first, once: not for every item that's waiting.
-                if routeFinding.contains(lane) { continue }
                 if best == nil || item.weight < best!.item.weight { best = (item, lane) }
             }
             guard let best else { return nil }
@@ -10435,7 +10184,7 @@ final class AppModel {
             while true {
                 while let next = pick() {
                     let item = next.item, lane = next.lane
-                    // The circuit for this lane now: a fresh one after a quiet spell (`SendLanes`). A lane used once
+                    // The connection for this lane now: a fresh one after a quiet spell (`SendLanes`). A lane used once
                     // (a receipt) is already fresh, and is let go of as soon as it's done.
                     let once = lane.hasPrefix(Lanes.oncePrefix)
                     let current = once ? (name: lane, retired: nil) : sendLanes.current(lane)
@@ -10443,8 +10192,6 @@ final class AppModel {
                     guard let client = client(item.relay, lane: current.name) else { tried.insert(item.id); continue }
                     if !once { sendLanes.note(current.name, busy: 1) }
                     let sentOn = current.name
-                    let findsRoute = Tor.uses(client.base) && !client.isEstablished
-                    if findsRoute { routeFinding.insert(lane) }
                     tried.insert(item.id)
                     sendingIDs.insert(item.id)
                     if item.isBulk {
@@ -10455,8 +10202,6 @@ final class AppModel {
                     }
                     running += 1
                     group.addTask {
-                        // As with fetching: a lane without a working route finds one before it sends.
-                        if findsRoute { _ = await Self.reach(client) }
                         do {
                             try await client.deposit(item.blob, to: item.sendID, wake: item.message != nil || item.rings == true || item.wakes == true, ring: item.rings == true,
                                                      recall: item.recallN.flatMap { n in item.recallHash.map { (n, $0) } },
@@ -10468,7 +10213,6 @@ final class AppModel {
                 guard running > 0, let (item, lane, sentOn, error) = await group.next() else { break }
                 running -= 1
                 if lane.hasPrefix(Lanes.oncePrefix) { RelayClient.retire(lane: sentOn) } else { sendLanes.note(sentOn, busy: -1) }
-                routeFinding.remove(lane)
                 sendingIDs.remove(item.id)
                 if sendingBig.remove(item.id) != nil { sendingBigMail.remove(item.sendID) } else { sendingSmallMail.remove(item.sendID) }
                 guard identity?.fingerprint == owner else { aborted = true; group.cancelAll(); continue }
@@ -10547,7 +10291,7 @@ final class AppModel {
         if aborted { return }
         if !down.isEmpty {
             // One send that didn't go through is not the relay being gone: the route it went on may have been a bad one
-            // (a read receipt goes on a route of its own, made that moment, and over Tor a new route often carries
+            // (a read receipt goes on a connection of its own, made that moment, and a new one can carry
             // nothing). The relay is asked first, and only its silence means offline.
             if down.contains(data.relay) { checkAfterFailedSend() }
         }
@@ -10581,8 +10325,6 @@ final class AppModel {
     @ObservationIgnored private var sendingSmallMail: Set<Data> = []
     /// The last time the relay took something we sent.
     @ObservationIgnored private var lastDepositOK: Date?
-    /// Lanes where a send is finding a route right now.
-    @ObservationIgnored private var routeFinding: Set<String> = []
     @ObservationIgnored private var sendingBigMail: Set<Data> = []
     @ObservationIgnored private var sendingBig: Set<UUID> = []
     /// A mailbox the relay said was full (`507`), and when it may be tried again. Kept across flushes so a
@@ -10591,7 +10333,7 @@ final class AppModel {
     @ObservationIgnored private var mailboxBackoff: [Data: (until: Date, failures: Int)] = [:]
 
     /// How long to wait before trying a full mailbox again: 30 s, doubling to at most two minutes. A relay
-    /// that's down is not backed off — a Tor hiccup or waking from sleep shouldn't hold messages back once the
+    /// that's down is not backed off — a network hiccup or waking from sleep shouldn't hold messages back once the
     /// connection is back. Off in tests, like the rest of the traffic shaping, so retries happen at once.
     private func retryDelay(_ failures: Int) -> TimeInterval {
         guard trafficShaping else { return 0 }
@@ -12206,7 +11948,7 @@ final class AppModel {
 
     /// Delivery receipts wait a random while (`Lanes.receiptDelay`, 1 to 5 seconds) and go out together, each on a
     /// connection used for nothing else (`Lanes.once`), so a receipt doesn't follow the fetch that brought the message
-    /// closely enough, or on the same circuit as anything else, to show the relay who was writing to whom.
+    /// closely enough, or on the same connection as anything else, to show the relay who was writing to whom.
     /// Read receipts are batched the same way.
     func queueReceipt(_ id: UUID, to sender: Contact, read: Bool = false, duplicate: Bool = false) {
         lastIncomingAt = Date()
@@ -12217,7 +11959,7 @@ final class AppModel {
             if !pendingReceipts[i].ids.contains(id) { pendingReceipts[i].ids.append(id) }
             return
         }
-        let wait = trafficShaping ? Lanes.receiptWait(room: appActive ? nil : backgroundRoom, spread: isolatesLanes) : 0
+        let wait = trafficShaping ? Lanes.receiptWait(room: appActive ? nil : backgroundRoom) : 0
         pendingReceipts.append(ReceiptBatch(fingerprint: sender.fingerprint, persona: sender.persona, ids: [id], read: read,
                                             due: Date().addingTimeInterval(wait)))
     }
@@ -12240,7 +11982,7 @@ final class AppModel {
         return true
     }
 
-    /// Seconds left of the time iOS gives a wake-up push, less what sending a receipt on a fresh circuit takes. Nil when
+    /// Seconds left of the time iOS gives a wake-up push, less what sending a receipt on a fresh connection takes. Nil when
     /// there is no such limit (the app in front, the macOS test build, or no push being handled).
     private var backgroundRoom: TimeInterval? {
         if let started = pushHandlingSince {
@@ -12266,7 +12008,7 @@ final class AppModel {
     #endif
     /// When the wake-up push being handled now arrived. Memory only.
     @ObservationIgnored private var pushHandlingSince: Date?
-    /// About what iOS allows a woken app, and what a receipt on a fresh circuit needs of it.
+    /// About what iOS allows a woken app, and what a receipt on a fresh connection needs of it.
     static let pushWindow: TimeInterval = 28
     static let receiptSendTime: TimeInterval = 8
 
@@ -12589,6 +12331,9 @@ extension AppModel {
             resumeBurnCleanup()
             throw LeaveError.burnNotSaved
         }
+        // Someone still to agree to connecting has now: the sheet says a Burn does, and it takes back names, links and
+        // messages that nothing else could once the keys are gone.
+        if Connection.asksFirst { Connection.settle(askFirst: false) }
         // The phone's files go before anything is sent: everything the relay side needs is in the sealed order or in
         // memory, so a phone taken while it's under way holds nothing that opens.
         wipeDiskFirst(leavingNoTrace: true)
@@ -12703,7 +12448,7 @@ extension AppModel {
             burnNotice = "Pulshade couldn't finish erasing your account on the server within 30 days. Your phone is wiped, and what is left there can't be opened."
             return true
         }
-        guard let base = URL(string: order.relay) else { burnStore.delete(); burnPending = false; return true }
+        guard let base = Invite.route(order.relay).flatMap(URL.init(string:)) else { burnStore.delete(); burnPending = false; return true }
         let round = burnRound
         if var parts = order.parts {
             // Each part on a connection of its own, in a random order, a random few seconds apart.
@@ -12739,7 +12484,7 @@ extension AppModel {
         // The farewells, a few at a time, each on a connection of its own (sharing one would tie those contacts together);
         // each that is taken is crossed off.
         let left = await BurnOrder.drop(order.farewells) { farewell in
-            guard let url = URL(string: farewell.relay) else { return true }
+            guard let url = Invite.route(farewell.relay).flatMap(URL.init(string:)) else { return true }
             let lane = Lanes.once("farewell")
             defer { RelayClient.retire(lane: lane) }
             do { try await RelayClient(base: url, lane: lane).deposit(farewell.blob, to: farewell.sendID); return true }
@@ -12860,8 +12605,12 @@ extension AppModel {
     }
 
     /// Sends Detach or Burn's farewells from the lock screen, then locks again if they couldn't go.
-    func leaveFromLock(burning: Bool, recoveryCode: String) async throws {
+    /// `agreed`: connecting directly was agreed to on the way here. It counts once the recovery code has shown whose
+    /// account this is, not before: anyone can hold a locked phone.
+    func leaveFromLock(burning: Bool, recoveryCode: String, agreed: Bool = false) async throws {
         do {
+            try open(recoveryCode: recoveryCode)
+            if agreed { Connection.settle(askFirst: false) }
             if burning { try await burn(recoveryCode: recoveryCode) } else { try await detach(recoveryCode: recoveryCode) }
         } catch {
             if phase == .locked {
@@ -13246,7 +12995,8 @@ extension AppModel {
     /// After the panic passcode: asks the relay to erase the real account's backup, trying again at each unlock
     /// until it has answered.
     func forgetPendingBackup() async {
-        guard let key = data.pendingBackupForget, let seed = identity?.seed, let client = client(nil, lane: "backup") else { return }
+        guard let key = data.pendingBackupForget, let seed = identity?.seed, let client = client(nil, lane: Lanes.once("forget")) else { return }
+        defer { RelayClient.retire(lane: client.lane) }
         guard let status = try? await client.forgetBackup(key: key, token: Self.forgetToken(landingSeed: seed)) else { return }
         // 410: nothing to erase. 404 would be a relay that doesn't know this yet, so it is tried again later.
         if (200..<300).contains(status) || status == 410 || status == 401 {
@@ -13388,7 +13138,7 @@ extension AppModel {
         connectCall()
         // The caller hears Pulshade's ringing until they pick up.
         callMedia?.setRinging(true)
-        // Long enough for a locked phone to be answered, unlocked and to fetch the call over Tor.
+        // Long enough for a locked phone to be answered, unlocked and to fetch the call.
         ringFor(seconds: 90, else: "No answer")
     }
 

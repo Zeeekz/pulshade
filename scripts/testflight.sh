@@ -33,8 +33,6 @@ admin_key="${PULSHADE_ADMIN_KEY:-$(cat relay/admin-key.pub 2>/dev/null || true)}
 out=build/testflight
 rm -rf "$out"; mkdir -p "$out"
 
-# PULSHADE_SKIP_TOR_BUILD=1 uses Tor as last built, when tor/ hasn't changed since.
-[[ -n ${PULSHADE_SKIP_TOR_BUILD:-} ]] || ./scripts/build-tor.sh
 xcodegen generate >/dev/null
 
 xcodebuild -project Pulshade.xcodeproj -scheme PulshadeiOS -configuration Release \
@@ -73,8 +71,8 @@ found=""
 for name in "${names[@]}"; do
   [[ -z "$name" ]] && continue
   # A read error matters here: it could hide a leak, so it is not swallowed. Exit 1 is just "no match".
-  # The account name counts only as a whole word, as before build 17: a short one sits inside ordinary words, and the
-  # Tor bridges carry Brotli's built-in dictionary of thousands of them. It's escaped, so still matched literally.
+  # The account name counts only as a whole word: a short one sits inside ordinary words. It's escaped, so still
+  # matched literally.
   if [[ "$name" == "${USER:-}" ]]; then
     pattern="(^|[^a-z])$(printf '%s' "$name" | sed 's/[][\.*^$+?(){}|/]/\\&/g')([^a-z]|\$)"
     flags=-rlaiE

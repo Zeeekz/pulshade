@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 24 December 2026
+Last updated: 26 December 2026
 
 Pulshade is made by Zeekz ("we", "us"). This policy says what Pulshade does with information. It is written to match
 how the app and server really work, which you can check for the app in its open source code (the server's code is not
@@ -9,7 +9,7 @@ published) and in [How Pulshade works](how-it-works.md).
 ## The short version
 
 We can't read your messages, and we don't know who you are. You don't give us a phone number, email address or name
-to use Pulshade, and over Tor the server never sees your IP address. We don't sell data, show ads or track you.
+to use Pulshade. Like any server, ours sees the IP address you connect from, and it doesn't keep it. We don't sell data, show ads or track you.
 
 ## What is stored on our servers
 
@@ -64,7 +64,7 @@ forgets the files within 30 days at most). Burn goes further: see below.
 
 What the server can still see about a file, as with any message: that something was uploaded, its size rounded up to
 a step (from build 22 files are padded, so the server sees roughly how big, not the exact size), when it was uploaded and
-when each copy was collected, and, if you connect without Tor, your IP address while you do. It can't see what it is,
+when each copy was collected, and your IP address while you do. It can't see what it is,
 what it's called or who it is for, and from build 22 its list of collectors always has the same shape, so it doesn't say
 how many people it went to. A picture you send as a file goes without its hidden details (where and when it was taken,
 the camera), and any file goes under a plain name such as "photo.jpg" unless you choose to send its own; documents and
@@ -96,7 +96,7 @@ encrypted copy of your profile, contacts, groups, personas and settings on the s
 after they change, so your recovery code can restore it. We can't open it, and it isn't tied to your account on the
 server. It is deleted when you switch the backup off or Burn, and 180 days after it was last saved if the app never
 saves it again (for instance after a Detach). Chats are never included. The server sees when it was saved and its
-rough size, and, if you connect without Tor, your IP address during the upload, as with any connection.
+rough size, and your IP address during the upload, as with any connection.
 
 **Group join links.** An admin can make a link that lets people join a group without being anyone's contact. The
 group's name, picture, description and number of members are kept, sealed, in the sealed-backup store, at a place
@@ -111,8 +111,8 @@ needs new keys with that friend. So that you don't have to wait for them to open
 to three spare keys for you on the server ahead of time, and yours leaves the same for each of them. It's kept in the sealed-backup store, at a place only the
 two of you can work out, sealed with a key only the two of you can make, and every spare is the same size. The server
 can't open it or tell whose it is. Each one is written and read on its own connection, at random times, so the server
-can't easily tie the spares of one person together, but it does see when a spare is written, read or erased, and if
-you connect without Tor, your IP address during that request. Two of the spares are used once: the server hands
+can't easily tie the spares of one person together, but it does see when a spare is written, read or erased, and
+your IP address during that request. Two of the spares are used once: the server hands
 one out and erases it in the same step, so two of a friend's devices can't both use it. The third is only used when those are gone, and can be used more than once until it's replaced.
 Removing a friend erases yours for them. Otherwise each is replaced every 5 to 10 days, and one nobody updates
 (after a Burn, say) is erased after 180 days; it is no use to anyone without your keys.
@@ -123,20 +123,18 @@ reason and what you wrote. It waits, sealed, on the server until we pick it up (
 our own computer for up to 90 days, or a month after it is dealt with. Older ones are erased when our tool is running or
 next opened. If someone helps us with reports, the list is shared with them, sealed, through the server.
 
-**Network information.** Over Tor, the server sees a made-up address for each connection, not your IP address. If you
-connect on Fast (set at the start unless you choose Tor, and changeable in Settings), the server sees your IP address and roughly where you are, and your personas could be tied
-together by it. To limit abuse, the server counts requests per sender using a hash of the address with a salt that is
+**Network information.** Pulshade connects straight to our server, so the server sees your IP address and roughly where
+you are while you're connected, and your personas could be tied together by it. A VPN hides your address from us (the
+VPN company sees it instead). The people you talk to never see it. To limit abuse, the server counts requests per sender using a hash of the address with a salt that is
 replaced every hour (once a day for limits that count by the day). It never keeps the address itself: there is no request log, and the web proxy in front of the
-server keeps no access log. On Fast your address is still in the server's memory while you're connected, and a server
+server keeps no access log. Your address is still in the server's memory while you're connected, and a server
 could in principle match the address that sent a message with the one that collected it. Ours doesn't record that, but
-on Fast you are trusting us not to; Tor removes the need.
+you are trusting us not to.
 
 **What the server can see about traffic.** It can see that a sealed envelope arrived at a random mailbox, when, and
-how large (within a few set sizes). It can't see who sent it, who you are behind Tor, or what is inside. Over Tor the app
-spreads what it does over separate connections (each chat's mailboxes over a few, each group, each delivery receipt and
-each file on their own), moves to new mailboxes every week and waits a random 1 to 5 seconds before saying a message
-arrived, so the server can't simply read off who talks to whom. It can still try to match them up from timing over a
-long time, as any server that carries both ends can, and the wake-up token above links the mailboxes of one phone.
+how large (within a few set sizes). It can't see what is inside, and nothing on it says who sent it. Because everything your phone does comes
+from one IP address, the server could work out which mailboxes are yours, and match what one address sends with what another
+collects. We don't record that. The app moves to new mailboxes every week, so what is learned about one doesn't last. The wake-up token above also links the mailboxes of one phone.
 
 **Your phone's address book: never.** Pulshade doesn't ask for your contacts and doesn't read them. You add friends
 by scanning a code or sharing a link, so there is no phone-number matching and nothing to upload.
@@ -161,7 +159,7 @@ request counts, the list of handle changes and the reports above). We have no ot
 
 - **Other Pulshade users** see what you send them and what you make public (your handle, picture and banner).
 - **The people who run the server and the network it sits on** can see the same traffic facts as any server: that a
-  sealed envelope arrived, when, and how large, plus your IP address if you connect without Tor.
+  sealed envelope arrived, when, and how large, plus the IP address you connect from.
 - **Hosting.** The server runs on a rented server. The company that rents it can see the machine's network traffic and
   could take it offline. Its disk holds nothing readable, because the key that opens the server's files is kept in memory, not
   stored there (a new server's key is on its disk until we move it, as the table says). Like anyone who controls a running computer, the host could in principle read its memory, which is why
@@ -176,12 +174,10 @@ request counts, the list of handle changes and the reports above). We have no ot
 
 - We don't sell, rent or share your information.
 - We don't use advertising, analytics or tracking, in the app or on the server.
-- We don't build profiles of you. Over Tor we can't link your personas to each other by address; on Fast they connect from the same
-  IP address, which we don't record.
+- We don't build profiles of you. Your personas connect from the same IP address, which we don't record.
 - We don't ask for your phone number, email address, name or contacts.
 - The app has no connection to any analytics or advertising service. What it does connect to besides Pulshade's server is
-  listed under "Outside the app" below: Apple's push service, the sites behind link previews you turn on, the
-  addresses of the Snowflake bridge if you choose it, and any link you tap, which opens in your browser.
+  listed under "Outside the app" below: Apple's push service, the sites behind link previews you turn on, and any link you tap, which opens in your browser.
 
 ## Outside the app
 
@@ -189,18 +185,16 @@ request counts, the list of handle changes and the reports above). We have no ot
   services have their own policies.
 - While notifications are on (the default; you can turn them off in Settings → Notifications), Pulshade
   wakes your locked phone for new messages and friend requests. The app asks Apple's push service for a device token,
-  outside Tor, and notifications go through Apple's service: Apple sees your device token and when a notification is
+  and notifications go through Apple's service: Apple sees your device token and when a notification is
   delivered, never message contents, and Pulshade's server keeps your token, in memory and in a sealed file on its
   disk, linked to your mailboxes (including your public @handle's request mailbox, if you have one) while
   notifications are on. Pulshade recommends turning notifications off if you need the strongest anonymity.
-- On Fast, when Apple wakes your locked phone, Pulshade's helper connects to our server directly and hands back a
+- When Apple wakes your locked phone, Pulshade's helper connects to our server and hands back a
   one-time code from that wake-up, so your friend sees "delivered". It holds no keys and says nothing about the message.
-  It never runs with Tor on. You can turn it off in Settings → Notifications ("Confirm delivery when locked").
+  You can turn it off in Settings → Notifications ("Confirm delivery when locked").
 - Link previews are off by default. When you turn them on, your device fetches the page you link to (and its picture)
-  from that site directly, so the site sees that fetch. With Tor on, or for an onion link, no preview is made at all. The people you send
+  from that site directly, so the site sees that fetch. The people you send
   the preview to never contact it.
-- If you choose the Snowflake bridge, the app reaches the bridge through a content-delivery network's front and uses
-  public STUN servers to set up the connection, and those see your IP address (Tor itself still carries your traffic).
 - A link you tap in a message opens in your browser or another app, which has its own policy.
 - Your phone may keep its own records of notifications and app use, which we can't control. By default,
   notifications say only "New message".
@@ -241,6 +235,11 @@ no accounts, can't tell who is a child. If you think a child is using Pulshade, 
 If we change this policy we'll update the date above, add a line to the list below and tell people in the app's
 announcements. The code and documentation show what the app does at any time.
 
+- **Build 31:** Tor has been removed. Pulshade always connects straight to our server, so the server sees your IP
+  address. If you used Tor, the app tells you after the update and connects to nothing until you agree. Confirming
+  a Burn counts as agreeing, and the app says so. Only the panic passcode doesn't wait: it asks the server to delete your
+  backup and to stop waking this phone. Link previews stay off until you turn them on. What Tor kept on your phone, bridges included, is erased. The
+  Anonymity Report is gone with it.
 - **Build 30 (1.1.3):** photos, videos, voice notes and stories you send are kept on your phone the way received ones are:
   each in an encrypted file with a key of its own. If you use Tor bridges, their details are kept only in Pulshade's own
   encrypted file and in memory. When you unsend something in a group that is still uploading, the upload stops and

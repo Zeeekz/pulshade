@@ -10,9 +10,9 @@ import CryptoKit
 /// The helper opens nothing, collects nothing and signs nothing: what it gets is `HelperBundle`, the relay's address and
 /// nothing else. Builds before 24 gave it this account's signing and agreement keys to confirm by itself; those are
 /// overwritten at the first launch of this build (`HelperStore.forgetOldKeys`).
-/// Shared by the app, its tests and the helper, so nothing here touches Tor, the vault or the chats.
+/// Shared by the app, its tests and the helper, so nothing here touches the vault or the chats.
 struct HelperBundle: Codable, Equatable {
-    /// The relay, reached directly: the helper can't run Tor.
+    /// The relay's https address.
     var relay: String
 }
 
@@ -50,5 +50,5 @@ enum LockedDelivery {
 /// What the switch for confirming delivery while locked says, the same wherever it shows.
 enum LockedDeliveryWarning {
     static let title = "Confirm delivery when locked"
-    static let short = "Friends see their message as delivered as soon as it reaches this iPhone, even while it's locked. To do that, this iPhone tells the server the notification arrived, and nothing more. It stays off with Tor, because it would show the server your IP address. Off, friends see delivered once you open PULSHADE."
+    static let short = "Friends see their message as delivered as soon as it reaches this iPhone, even while it's locked. To do that, this iPhone tells the server the notification arrived, and nothing more. Off, friends see delivered once you open PULSHADE."
 }

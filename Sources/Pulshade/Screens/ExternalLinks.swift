@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Links in chat leave Pulshade (and Tor), so every one of them is confirmed first, with the host it really goes to
+/// Links in chat leave Pulshade, so every one of them is confirmed first, with the host it really goes to
 /// shown, the same as links on a profile.
 extension View {
     /// Asks before opening `url`. Set it to a link to ask; it is cleared when answered.

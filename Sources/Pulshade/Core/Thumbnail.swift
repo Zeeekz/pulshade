@@ -9,7 +9,7 @@ extension AppModel {
     /// A picture shrunk to send inside a message: a group's and its members' pictures in its settings and cards, a
     /// reply's preview, a public name's card. Every member's avatar and the group's own travel in each group
     /// announcement, and full-size ones make it hundreds of kilobytes, many times any message, which is the
-    /// one a slow Tor circuit fails to carry. Small ones go as they are; anything that can't be read as a picture,
+    /// one a slow connection fails to carry. Small ones go as they are; anything that can't be read as a picture,
     /// or claims more than 24 million pixels (a small file can declare gigabytes once opened), is left out. The
     /// picture is shrunk as it's read, never opened at full size, and the answer is remembered so a group of many
     /// people doesn't redo it for each.

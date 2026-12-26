@@ -11,10 +11,10 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "Pulshade",
-            dependencies: ["PulshadeTor", "PulshadeShared", "CArgon2"],
+            dependencies: ["PulshadeShared", "CArgon2"],
             path: "Sources/Pulshade",
             swiftSettings: [.swiftLanguageMode(.v5)],
-            linkerSettings: [.linkedFramework("Security"), .linkedFramework("SystemConfiguration"), .linkedLibrary("resolv")]
+            linkerSettings: [.linkedFramework("Security")]
         ),
         // What the app and Pulshade Admin (which lives in its own folder, outside this repository) both need:
         // announcements, profile links and notes, and sealed reports.
@@ -30,8 +30,6 @@ let package = Package(
             exclude: ["LICENSE", "README.md"],
             cSettings: [.define("ARGON2_NO_THREADS")]
         ),
-        // Tor (Arti). Build it first with ./scripts/build-tor.sh.
-        .binaryTarget(name: "PulshadeTor", path: "tor/build/PulshadeTor.xcframework"),
         .testTarget(
             name: "PulshadeTests",
             dependencies: ["Pulshade", "PulshadeShared", "CArgon2"],

@@ -12,13 +12,11 @@ relay="http://$ip:7878"
 [[ -f relay/pulshade-onion/hostname ]] && relay="http://$(cat relay/pulshade-onion/hostname)"
 
 [[ -f ios/Local.xcconfig ]] || { echo "Put your signing team in ios/Local.xcconfig: DEVELOPMENT_TEAM = <team id>"; exit 1; }
-[[ -n ${PULSHADE_SKIP_TOR_BUILD:-} ]] || # PULSHADE_SKIP_TOR_BUILD=1 uses Tor as last built, when tor/ hasn't changed since.
-[[ -n ${PULSHADE_SKIP_TOR_BUILD:-} ]] || ./scripts/build-tor.sh
 xcodegen generate >/dev/null
 [[ -n "${PULSHADE_RELAY_PIN:-$(cat relay/relay-pin 2>/dev/null)}" ]] \
   || echo "Warning: no relay pin (relay/relay-pin or PULSHADE_RELAY_PIN): this build won't pin the relay's certificate."
 [[ -n "${PULSHADE_RELAY_DIRECT:-$(cat relay/direct-address 2>/dev/null)}" ]] \
-  || echo "Warning: no direct address (relay/direct-address or PULSHADE_RELAY_DIRECT): this build has no direct (non-Tor) address for the relay."
+  || echo "Warning: no direct address (relay/direct-address or PULSHADE_RELAY_DIRECT): this build has no https address to reach the relay at."
 [[ -n "${PULSHADE_RECORD_KEY:-$(cat relay/record-key 2>/dev/null)}" ]] \
   || echo "Warning: no record key (relay/record-key or PULSHADE_RECORD_KEY): this build won't check the name record's signatures."
 xcodebuild -project Pulshade.xcodeproj -scheme PulshadeiOS -destination "id=$device" -derivedDataPath ios/build \

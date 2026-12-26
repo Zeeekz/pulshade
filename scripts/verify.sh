@@ -9,7 +9,6 @@
 # Tests that need a relay live in the full tree, not every copy. If they are absent this script refuses to
 # call a non-relay run "all checks passed": pass --allow-no-relay when that is genuinely all that is here.
 #
-# The app links the Tor bridge, so the binary is built first if it isn't there yet.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,10 +31,6 @@ if ! grep -rqE '(struct|enum|final class) RelayFlowTests' Tests/PulshadeTests 2>
   fi
 fi
 
-if [[ ! -d tor/build/PulshadeTor.xcframework ]]; then
-  echo "Tor isn't built yet; running scripts/build-tor.sh (takes a few minutes)."
-  ./scripts/build-tor.sh
-fi
 
 echo "== tests =="
 swift test "${args[@]}"

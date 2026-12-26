@@ -11,9 +11,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 seconds=${1:-60}
-if [[ ! -d tor/build/PulshadeTor.xcframework ]]; then
-  echo "Build the Tor bridge first: ./scripts/build-tor.sh" >&2
-  exit 1
-fi
 
 PULSHADE_FUZZ_SECONDS="$seconds" swift test --sanitize=address --filter MutationFuzzerTests

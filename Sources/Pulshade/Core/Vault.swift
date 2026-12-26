@@ -1438,7 +1438,7 @@ struct Vault {
         if let caches, let id = Bundle.main.bundleIdentifier, !id.hasPrefix("com.apple.") {
             items.append(caches.appendingPathComponent(id, isDirectory: true))
         }
-        // Tor's relay lists and bridge descriptors live here, separate from the bundle's own cache folder.
+        // Builds with Tor kept its relay lists here, separate from the bundle's own cache folder.
         if let caches { items.append(caches.appendingPathComponent("Pulshade", isDirectory: true)) }
         temporary = contents(of: files.temporaryDirectory).filter { TempFiles.isOurs($0.lastPathComponent) }
         #endif

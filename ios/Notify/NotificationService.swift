@@ -44,7 +44,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
 private enum Helper {
     /// Tells the relay the wake-up reached this phone. Quietly does nothing when there's no bundle: the setting is off
-    /// (Tor, or turned off by hand), or Pulshade hasn't been opened since it was installed.
+    /// (or waiting for a yes to connect), or Pulshade hasn't been opened since it was installed.
     static func handBack(_ code: String) async {
         guard let bundle = HelperStore.load(), let base = URL(string: bundle.relay) else { return }
         let config = URLSessionConfiguration.ephemeral

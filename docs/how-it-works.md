@@ -82,7 +82,7 @@ contact, so mail sent to you while you were detached can't be opened. It is seal
 only the recovery code makes, filed under a throwaway public key derived from the recovery code and from nothing
 else, so the server can't read it or tie it to your account. It is padded to a power of two (at least 64 KB), so its
 size says little. A few minutes after something in it changes (a random 1.5 to 10 minutes, so an upload can't be
-lined up with an edit) the app saves it again, over Tor if Tor is on; it is also saved once a week, which restarts
+lined up with an edit) the app saves it again; it is also saved once a week, which restarts
 the server's 180-day clock. Only the main identity does this, never a decoy or panic account. Settings has a switch:
 off erases the copy at once. Burn erases it too. Restoring with the recovery code brings it back, and it stays on the
 server, saved over as things change. Each backup carries a count and the date it was made inside its seal. Restoring
@@ -123,14 +123,12 @@ encryption, and may keep it after Pulshade clears them, which it does whenever i
 
 **What's on the disk outside the vault.** A few things have to be readable before the passcode, and nothing in them
 is about your account: the theme and the screen-protection switches (so the lock screen looks
-right), in the system's preferences file; the Tor switch and the bridge choice, in `bridges.sealed`, sealed with a
-Keychain key of its own because private bridge lines are worth hiding; what the check for announcements needs while
+right), in the system's preferences file; whether someone who used Tor in an older build
+has agreed to connect directly, in `connection.sealed`, sealed with a Keychain key of its own; what the check for announcements needs while
 Pulshade is locked (how the last opened account wants notifications shown, and which announcements it has already
 shown), in `announcements.sealed`, sealed the same way and readable once the iPhone has been unlocked since it
-started; and Tor's own state and cache of server lists,
-in `Application Support/Pulshade/tor` and `Caches/Pulshade/tor`, so later launches connect faster and keep the same
-guard. Those say that Tor was used and which guards, but not which bridges: from build 30 the Tor library keeps a
-bridge's line, address and settings in memory only, and removes what earlier builds left there. Detach and Burn remove all of them, the Keychain items included; a panic passcode removes the announcements
+started. Builds before 31 also kept Tor's state and lists and the bridges chosen; those are overwritten and removed.
+Detach and Burn remove all of this, the Keychain items included; a panic passcode removes the announcements
 file. Only a device signed out because its account moved to another one keeps the network ones, since it still has
 to reach the server. The system's temporary folder, where iOS puts a photo you share, a file you save or a video you
 pick, is emptied when Pulshade starts and when it locks (after a share, save or pick still under way has finished; anything put there in the last minute goes a minute later, or at the next lock or start). What is there is removed without being overwritten, since the system moves files through that folder on their way elsewhere; Pulshade's own files never pass through it. When Pulshade deletes a file of its own it overwrites it first, but on an SSD that only helps a
@@ -145,8 +143,8 @@ mailboxes belong to one person. Every code a persona gives out carries the same 
 codes posted in different places can be matched to one persona: use a separate persona for each place you want kept
 apart. Each persona's mailboxes, each public profile's request mailbox and the reports mailbox are
 fetched separately, on separate connections, each on its own clock. A fetch asks the server to wait up to 25
-seconds for mail, and the server answers the moment something lands, so messages arrive in about a second even
-over Tor. Sending uses connections of its own too. Delivery receipts wait a random few seconds and go out together,
+seconds for mail, and the server answers the moment something lands, so messages arrive in about a
+second. Sending uses connections of its own too. Delivery receipts wait a random few seconds and go out together,
 so a receipt doesn't pair a fetch with a send.
 
 **Sessions.** Every pair of people talks through a Double Ratchet (the design Signal uses). It starts with a hybrid
@@ -205,8 +203,8 @@ chat and see it: a message that arrives late still shows for its full time, and 
 ## People
 
 **Personas and burners.** Each persona is a separate identity with its own keys, mailboxes, contacts, chats and
-device id, so a friend who knows two of your personas sees two unrelated people. With Tor on, each persona reaches
-the server over its own circuit, from its own exit. A burner is a persona with a timer: when it ends (or you tap
+device id, so a friend who knows two of your personas sees two unrelated people. Each persona uses
+connections of its own, but they all come from your IP address, so the server could tie them together. A burner is a persona with a timer: when it ends (or you tap
 Burn now), it first leaves its groups and channels, so their members take it out, then its keys, contacts and chats
 are destroyed and the other side is told to forget it. Any persona can be burned
 the same way from its profile in Settings: its @handles are retired as in Burn, its chats are deleted for both sides,
@@ -237,9 +235,9 @@ collector key worked out from the identity's seed for this alone, never the sign
 publishes; friends learn it from a certificate the signing key makes, inside the encrypted profile, and the collector
 key signs the signing key back, so a showcase counts only for the account both keys vouch for. Nobody can make a
 copy or show one held by someone else. Each persona holds its own copies under its own collector key and asks for them
-on a connection (and over Tor, a circuit) of its own, apart from the one its @handle uses, at random times of its own,
-so nothing ties two personas together or a collector key to a @handle. In Fast mode the server sees your IP address on
-every request, which ties them anyway. A drop gives a key its copy only once the app has done a proof of work tied to
+on a connection of its own, apart from the one its @handle uses, at random times of its own,
+so no request names two personas, or a collector key and a @handle. The server sees your IP address on
+every request, though, which can tie them. A drop gives a key its copy only once the app has done a proof of work tied to
 that key, so making up keys to empty a drop or draw again for a better number costs real work for each one, and drops
 always leave room in the server's ledger for copies Pulshade gives by hand. All of a new list's pictures
 are fetched at random moments, so fetching says nothing about whose collectibles you looked at. Passing one to a friend
@@ -292,8 +290,7 @@ signature. An app built with witnesses' keys checks those signatures daily and s
 days. The record holds hashes of names and keys, not the names or keys themselves, a key's hash is different for
 each of its names, and a name let go is recorded as let go at a random time up to two days later, so the names of
 one account don't change side by side. Limits: this detects a swap, it doesn't prevent one; until witnesses are in
-place, a server that can tell one phone from another (on Fast it sees the IP address; over Tor each lookup arrives
-on a fresh circuit and it can't) could keep a separate record for that one phone, to be found only when a friend's
+place, a server that can tell one phone from another (it sees the IP address) could keep a separate record for that one phone, to be found only when a friend's
 fingerprint is compared; the chain of changes is public and kept for good, so anyone who guesses a name can see when
 it changed owner; and safety numbers remain the way to be sure of a person. Details in `protocol.md`. A request lands in Requests with an
 optional note; nothing is set up until you accept, and accepting moves the two of you to a private mailbox. Blocked
@@ -344,7 +341,7 @@ each checked against its author's key; disappearing messages and ones marked not
 and someone added back after being in the group gets nothing. The server keeps group mail
 sealed for up to 7 days, whoever has read it. It is given no member list, but it can count the devices that read a
 group's mailbox and how far each has read, and while notifications are on it holds each reading phone's wake-up token
-for that mailbox, so it can tell which phones read one group; on Fast it also sees their IP addresses. Each member's device keeps its own key chain in
+for that mailbox, so it can tell which phones read one group; it also sees their IP addresses. Each member's device keeps its own key chain in
 each group, started from fresh random bytes and moved on with every post, and hands its starting point to the other
 members' devices over private, post-quantum sessions; group keys are handed out sealed with post-quantum keys as well
 as classical ones. So someone who takes a member's phone can't open the posts it had already read from others (its own posts of the
@@ -380,8 +377,8 @@ A contact on an older build can still have more than one device, and messages to
 
 **Link previews.** Off by default. When on, the sender's device builds them while you type and sends them inside the
 encrypted message, like Signal: the person receiving it never contacts the website. The sender's device fetches the
-page and one picture directly, so the website sees that visit. With Tor on (or for an onion link) no preview is ever
-built, whatever the switch says. Links into your own network are never fetched: the name is looked up, every address
+page and one picture directly, so the website sees that visit. No preview is made for
+an onion link. Links into your own network are never fetched: the name is looked up, every address
 it gives must be a public one, and the connection is then made to that address itself (with the certificate still
 checked against the name), so a name that answers with a public address first and a private one a moment later gets
 nowhere. Only https pages are fetched, and only the start of a long one.
@@ -400,8 +397,7 @@ unlocked, or the next time it is. Searching inside a chat reads the messages alr
 type are not saved or sent. A chat can also be given a background of its own, which is kept on the device only.
 
 **Pulshade's servers.** The official app talks to Pulshade's own servers and no others, apart from those listed
-under "Outside the app" in the [Privacy Policy](privacy-policy.md) (Apple's push service, link previews you turn on and
-bridges). An invite, profile,
+under "Outside the app" in the [Privacy Policy](privacy-policy.md) (Apple's push service and link previews you turn on). An invite, profile,
 or friend request that names any other server is refused, and the app never connects to one, whatever a contact once
 said. Every code you scan or open asks before it does anything. The app's code is open, so anyone can check what the app
 does (the server's code is not published); a build someone makes themselves uses its own server, and isn't Pulshade.
@@ -431,47 +427,17 @@ one older than the newest it has seen (it looks for the newest once a day), or t
 ago. Nothing in the admin tools can read anyone's
 messages.
 
-**Onion service.** The server is reached as a Tor onion service, hosted by Arti inside the server itself, so with Tor
-on the traffic never leaves Tor and no exit server sees it. Onion connections carry no IP address, so the server makes
-one up per circuit, and rate limits count each circuit as its own sender. So that building new circuits doesn't buy
-new allowances, a rate-limited request (looking up or claiming a handle, backups, joining a call) carries a proof of
-work: a fraction of a second's hashing, tied to that request and used once. Requests without one, from older apps,
-all share a single allowance. Plain http is used for the onion address,
-which Tor already encrypts end to end.
+**How the app connects.** Straight to the server's https address, whose certificate the app also pins. The server sees your
+IP address, as any server does, and keeps no log of it; the people you talk to never see it. Nothing in the app hides the
+address from the server: a VPN does (the VPN company then sees it instead).
 
-**Tor in the app.** Tor (Arti, Tor's Rust implementation) runs inside the app on the iPhone, built from
-source in `tor/`; there's nothing else to install. It listens on 127.0.0.1 behind a password picked at each launch,
-and every lane (each persona, each public inbox, sending, reports, each call) signs in with its own name,
-so each gets its own circuits and none can be linked to another by address. If a lane's circuit is slow to connect,
-a fresh one races it; if a request fails, the lane gets new circuits. Fetches, deposits, the directory, backups and
-call audio all go through it, and nothing falls back to a direct connection: if Tor can't start or can't reach the
-server, requests fail. (On Fast, confirming delivery while locked is on by default: when a wake-up arrives, the notification
-helper, which holds no keys, hands its one-time code back to the server directly, so the friend sees "delivered". It
-can't run Tor, so it never runs with Tor on, whatever the switch says.) A fresh install, a Detach or a Burn first asks how to connect, Fast or Tor, and nothing
-connects until that is answered.
+**Where Tor went.** Up to build 30 the app could go through Tor to an onion address of the server's. That is gone. Someone
+who had Tor on is told after the update, and nothing connects until they agree: every connection to the server is opened in
+one place (`RelayClient.configuration`), which refuses until then, whether Pulshade is open, locked or woken in the
+background. Two things are let through, because they only erase what has already been asked for: a Burn's requests, and the
+panic passcode's request to delete the server backup. The server is still *named* by its onion address in invites, contacts and saved accounts, so
+every version of the app reads them, but the app never connects to an onion address. The server keeps answering at it
+for people who haven't updated.
 
-**Bridges.** For networks that block Tor or watch for it, Settings → Network → Bridges sends Tor's first hop to a
-bridge instead of a public server, disguised by a pluggable transport: Snowflake (through volunteers, looks like a
-video call) or webtunnel (looks like ordinary HTTPS). The transports come from Tor Project's lyrebird, built into
-the app from `tor/pt` and run inside it, since iOS doesn't let an app start programs of its own; each listens on
-127.0.0.1 and Arti connects through it. Snowflake comes with the bridges Tor Browser ships; you can also paste your
-own webtunnel or Snowflake bridge lines, and private bridges are the hardest to block. obfs4 isn't offered:
-lyrebird's includes GPL-3 code, and Pulshade is MIT.
-The choice is kept outside the vault, since Tor connects before Pulshade is unlocked, sealed with a Keychain key.
-
-**Connecting.** After the passcode, Pulshade shows "Connecting" (with Tor's progress) and opens only once the server
-has answered, so it never lets you into an account it can't reach. While the server can't be reached, a "Server
-offline" screen covers the app, with a Retry button; it lifts by itself once a check gets through.
-
-**Turning Tor off.** Settings → Network. It's for speed, and it asks first, spelling out the cost: the server sees
-your IP address and roughly where you are, your personas can be tied together by it, and your internet provider can
-see you use Pulshade. It also says how long Pulshade has connected only over Tor, since that can't be undone once the
-server has seen your address. With Tor off, the app uses the server's ordinary https address instead of its onion
-one. Switching either way shows what each gives and gives up, the same list as on the first screen, and needs a tick
-to agree before it changes.
-
-**Anonymity report.** Settings → Network → Anonymity Report shows the address the server sees for you (asked on a connection
-of its own; over Tor, a made-up address per circuit), each lane's current Tor circuit with the relays' IP addresses
-(the first, the guard, is the only one that sees yours), and a checklist of the settings that matter: Tor, the kind
-of server, separate circuits, random timing, link previews, notification text and screen protection. Circuits are
-kept in memory only.
+**Connecting.** After the passcode the chats open at once, with a "Connecting" strip above them until the server has
+answered. While it can't be reached the strip says so, with a Retry button, and what you send waits on the phone; it lifts by itself once a check gets through.

@@ -5,7 +5,7 @@ import PulshadeShared
 
 /// The pages Settings opens, each from a row on the main list.
 enum SettingsPage: String, Hashable {
-    case profile, myProfile, profilePreview, profileLinks, profileNotes, profileCollectibles, invite, handles, pinned, privacy, privacyLock, privacyHolds, privacyMessages, privacyPasscodes, privacyBackup, blocked, notifications, appearance, storage, network, networkWaiting, anonymity, account
+    case profile, myProfile, profilePreview, profileLinks, profileNotes, profileCollectibles, invite, handles, pinned, privacy, privacyLock, privacyHolds, privacyMessages, privacyPasscodes, privacyBackup, blocked, notifications, appearance, storage, network, networkWaiting, account
 }
 
 /// Settings, laid out like a phone's own: your profile on top, then a short list of rows,
@@ -97,7 +97,6 @@ struct SettingsView: View {
                     case .storage: StorageSettings()
                     case .network: NetworkSettings()
                     case .networkWaiting: WaitingToSendView()
-                    case .anonymity: AnonymityReport()
                     case .account: AccountSettings()
                     }
                 }
@@ -306,34 +305,17 @@ private struct SecurityToggle: View {
     }
 }
 
-/// Link previews are never built with Tor on, so the switch shows off and can't be turned on until Tor is.
-private struct LinkPreviewsRow: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let tor = model.data.security.tor
-        SettingRow("Link previews") {
-            Toggle("Link previews", isOn: Binding(
-                get: { model.data.security.linkPreviews && !tor },
-                set: { v in withAnimation(.snappy) { model.updateSecurity { $0.linkPreviews = v } } }))
-                .toggleStyle(GlowToggleStyle())
-                .disabled(tor)
-        }
-    }
-}
-
 /// The switch for confirming delivery while locked. Nothing that can open or send messages is kept for it, so it needs
-/// no warning; it can't be on with Tor (the helper connects directly).
+/// no warning.
 private struct LockedDeliveryRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         SettingRow(LockedDeliveryWarning.title, info: LockedDeliveryWarning.short) {
             Toggle(LockedDeliveryWarning.title, isOn: Binding(
-                get: { model.data.security.lockedDeliveryChosen && !model.data.security.tor },
+                get: { model.data.security.lockedDeliveryChosen },
                 set: { v in withAnimation(.snappy) { model.updateSecurity { $0.lockedDeliveryChosen = v } } }))
                 .toggleStyle(GlowToggleStyle())
-                .disabled(model.data.security.tor)
         }
     }
 }
@@ -1143,7 +1125,7 @@ private struct MessagePrivacySettings: View {
     var body: some View {
         SettingsScreen(title: "What others see", back: "Privacy") {
             SettingsGroup("Messages", footer: "Turn one off and you stop seeing theirs too.") {
-                LinkPreviewsRow()
+                SecurityToggle(title: "Link previews", key: \.linkPreviews)
                 RowDivider()
                 SecurityToggle(title: "Read receipts", key: \.readReceipts)
                 RowDivider()
@@ -1166,7 +1148,7 @@ private struct MessagePrivacySettings: View {
                 SecurityToggle(title: "Approve friends' new phones", key: \.holdNewDevices)
             }
             LearnMore(title: "Link previews",
-                      text: "Fetched when you paste or type a link, before you send it. The site sees your IP address, so previews are never made with Tor on.")
+                      text: "Fetched when you paste or type a link, before you send it. The site sees your IP address.")
         }
     }
 }
@@ -1296,12 +1278,6 @@ private struct NotificationSettings: View {
                 // Where it stands: registered with how many mailboxes (yours for friends and for friend requests), or
                 // why not.
                 Text(model.pushStatus)
-                    .font(.system(size: 12)).foregroundStyle(Ink.faint)
-                    .padding(.horizontal, 14)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if on, AppModel.lockedDeliveryAvailable, security.tor {
-                Text("Off while Tor is on, because it would show the server this iPhone's IP address.")
                     .font(.system(size: 12)).foregroundStyle(Ink.faint)
                     .padding(.horizontal, 14)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1520,35 +1496,19 @@ private struct StorageSettings: View {
 
 private struct NetworkSettings: View {
     @Environment(AppModel.self) private var model
-    /// Set while the trade-offs of switching to Tor (true) or to Fast (false) are on screen.
-    @State private var changingTor: Bool?
-    @State private var bridges = Bridges.current
-    @State private var editingBridges = false
-    /// Set when a change of bridges only applies from the next start.
-    @State private var bridgesPending = false
 
     private var relayURL: URL? { URL(string: model.data.relay) }
-    private var onion: Bool { relayURL.map(Tor.isOnion) ?? false }
-    /// Only Tor reaches an onion relay, so the switch stays on until the relay has a direct address too.
-    private var torLocked: Bool { onion && AppData.directRelay == nil }
-    private var localRelay: Bool { relayURL?.host().map(Invite.isLocal) ?? false }
 
     var body: some View {
         SettingsScreen(title: "Network") {
             SettingsGroup("Connection", note: connectionFooter) {
                 SettingRow("Status") { LinkBadge() }
-                RowDivider()
-                SettingRow("Route") { Text(routeText).font(.system(size: 14)).foregroundStyle(Ink.dim) }
-                if torLocked || model.data.security.tor {
-                    RowDivider()
-                    SettingRow("Tor") { TorProgress() }
-                }
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     VStack(spacing: 0) {
                         RowDivider()
                         SettingRow("Last connected") { Self.dim(Self.ago(model.lastRelayReached)) }
                         RowDivider()
-                        SettingRow("Mail received") { Self.dim(Self.ago(model.lastMailReceived)) }
+                        SettingRow("Last message received") { Self.dim(Self.ago(model.lastMailReceived)) }
                         RowDivider()
                         if model.waitingToSend.count > 0 {
                             // Opens what's waiting, why, and for whom.
@@ -1572,105 +1532,32 @@ private struct NetworkSettings: View {
             }
             // Only a relay other than the built-in one is worth naming (a development build pointed elsewhere).
             if model.data.relay != AppData.defaultRelay {
-                SettingsGroup("Relay", footer: "Passes on your encrypted messages. It can't read them.") {
-                    SettingRow("Server") {
+                SettingsGroup("Server", footer: "Passes on your encrypted messages. It can't read them.") {
+                    SettingRow("Address") {
                         Text(relayURL?.host() ?? model.data.relay)
                             .font(.system(size: 14, design: .monospaced)).foregroundStyle(Ink.dim)
                             .lineLimit(1).truncationMode(.middle)
                     }
                 }
             }
-            SettingsGroup("Tor", footer: torShortFooter) {
-                SettingRow("Connect over Tor") {
-                    Toggle("Connect over Tor", isOn: Binding(get: { torLocked || model.data.security.tor },
-                                             set: { v in
-                                                 // Either way asks first, with the trade-offs and a tick: Fast can't
-                                                 // be undone for what the relay sees, and Tor gives things up too.
-                                                 if v != model.data.security.tor { changingTor = v }
-                                             }))
-                        .toggleStyle(GlowToggleStyle())
-                        .disabled(torLocked)
-                }
-            }
-            LearnMore(title: "What Tor does", text: torFooter)
-            if torLocked || model.data.security.tor {
-                SettingsGroup("Bridges", footer: bridgesShortFooter) {
-                    ChoiceRows(values: Bridges.choices, selected: bridges, label: \.title) { choice in
-                        if choice == .custom { editingBridges = true; return }
-                        bridges = choice
-                        bridgesPending = !Bridges.choose(choice)
-                    }
-                    if bridges == .custom {
-                        RowDivider()
-                        Button { editingBridges = true } label: {
-                            SettingRow("Edit bridges") {
-                                Text("\(Bridges.usable(Bridges.customLines))").foregroundStyle(Ink.dim)
-                            }
-                            .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
+            // Only in a build with outside checkers set.
+            if let names = model.nameWitnessStanding() {
+                SettingsGroup(note: names.signed
+                                  ? "Outside checkers last confirmed everyone is shown the same usernames \(names.since.formatted(.relative(presentation: .named)))."
+                                  : "Outside checkers haven't confirmed the usernames yet.") {
+                    SettingRow("Usernames double-checked") {
+                        Image(systemName: names.overdue ? "exclamationmark.triangle" : "checkmark").foregroundStyle(names.overdue ? .orange : Ink.dim)
                     }
                 }
-                LearnMore(title: "About bridges", text: bridgesFooter)
             }
-            SettingsGroup("Route", footer: "What the server and the hops before it can see.") {
-                MenuRow(page: .anonymity, symbol: "eye.slash", title: "Anonymity Report",
-                        value: nil)
-            }
-        }
-        .sheet(isPresented: $editingBridges) {
-            BridgeLinesSheet { lines in
-                bridges = .custom
-                bridgesPending = !Bridges.choose(.custom, custom: lines)
-            }
-        }
-        .sheet(isPresented: Binding(get: { changingTor != nil }, set: { if !$0 { changingTor = nil } })) {
-            if let toTor = changingTor {
-                ConnectionChangeSheet(toTor: toTor, torHistory: toTor ? nil : torHistory) {
-                    withAnimation(.snappy) { model.updateSecurity { $0.tor = toTor } }
-                }
-            }
-        }
-    }
-
-    /// Said before leaving Tor: how long only Tor has reached the server, and that this can't be taken back.
-    private var torHistory: String {
-        let security = model.data.security
-        let since = security.torFromStart ? "Since you created your account, PULSHADE has"
-            : security.torSince.map { "Since \($0.formatted(date: .long, time: .omitted)), PULSHADE has" } ?? "PULSHADE has"
-        return since + " only reached the server over Tor. Once the server sees your address, that can't be undone."
-    }
-
-    private var bridgesFooter: String {
-        let what: String
-        switch bridges {
-        case .auto: what = "Tries Tor directly, then switches to Snowflake by itself if it can't connect in about 40 seconds."
-            + (Bridges.autoUsesSnowflake ? " Using Snowflake now." : "")
-        case .off: what = "Bridges help on networks that block Tor. Off connects to Tor directly."
-        case .snowflake: what = "Disguises Tor as a video call. Works on most networks."
-        case .custom: what = "Your own bridges, such as from bridges.torproject.org. Hardest for a network to block."
-        }
-        let snowflake = bridges == .snowflake || (bridges == .auto && Bridges.autoUsesSnowflake)
-        let stun = snowflake
-            ? " Snowflake also contacts other companies' servers directly, outside Tor, so your network can tell it's in use."
-            : ""
-        return (bridgesPending ? what + " PULSHADE will use them from the next time it opens." : what) + stun
-    }
-
-    private var routeText: String {
-        guard torLocked || model.data.security.tor else { return "Direct" }
-        switch bridges {
-        case .off: return "Tor"
-        case .auto: return Bridges.autoUsesSnowflake ? "Tor via Snowflake" : "Tor"
-        case .snowflake: return "Tor via Snowflake"
-        case .custom: return "Tor via your bridges"
+            LearnMore(title: "What the server sees", text: "The server sees your IP address and roughly where you are. A VPN hides it. Your messages are end-to-end encrypted, so the server can't read them, and your friends never see your IP address.\n\nIf you have personas, each uses its own connection, but the server can tell they come from the same phone.")
         }
     }
 
     private var connectionFooter: String {
         if model.link == .online { return "Everything is sending normally." }
-        if !(torLocked || model.data.security.tor) { return "No connection right now. Messages wait on this iPhone and send by themselves." }
-        return "Tor can take a minute or two to connect. Messages wait on this device until it does."
+        if model.asksBeforeConnecting { return "Not connected. Tap Connect at the top of the screen to start." }
+        return "No connection right now. Messages wait on this iPhone and send by themselves."
     }
 
     private var waitingText: String {
@@ -1693,40 +1580,6 @@ private struct NetworkSettings: View {
         if seconds < 3600 { return "\(seconds / 60) min" + suffix }
         return "\(seconds / 3600) h" + suffix
     }
-
-    /// A line under the Tor row; the detail is under "What Tor does".
-    private var torShortFooter: String {
-        if torLocked { return "Always on: the server is only reachable over Tor." }
-        if model.data.security.tor && localRelay { return "Can't reach a server on your own network." }
-        if !model.data.security.tor { return "Off: the server sees your IP address." }
-        return "Hides your IP from the server. Slower."
-    }
-
-    /// A line under the bridges; the detail is under "About bridges".
-    private var bridgesShortFooter: String {
-        let what: String
-        switch bridges {
-        case .auto: what = "Picks a route automatically."
-        case .off: what = "Connects to Tor directly."
-        case .snowflake: what = "Disguises Tor as a video call."
-        case .custom: what = "Your own bridges."
-        }
-        return bridgesPending ? what + " Applies next time PULSHADE opens." : what
-    }
-
-    private var torFooter: String {
-        if torLocked { return "PULSHADE's server is only reachable over Tor, so Tor is always on. " + Self.torDelivery }
-        if model.data.security.tor && localRelay {
-            return "Tor can't reach a server on your own network, so PULSHADE can't connect. Turn Tor off, or use the server's Tor address."
-        }
-        if !model.data.security.tor {
-            return "Off: faster, but the server sees your IP address (or your VPN's) and can tie your personas together by it."
-        }
-        return "Hides your IP address from the server, separately for each persona. Slower. " + Self.torDelivery
-    }
-
-    /// What Tor costs the people who write to you, as the first-run screen says it (`Onboarding`).
-    static let torDelivery = "Friends see their messages to you as sent, not delivered, until you open PULSHADE. Notifications are not affected."
 }
 
 /// What's waiting on this device to reach the relay: what it is, why it hasn't gone, and who it's for. Nothing here
@@ -1770,52 +1623,6 @@ private struct WaitingToSendView: View {
 
     private static func dim(_ text: String) -> some View {
         Text(text).font(.system(size: 14)).foregroundStyle(Ink.dim).monospacedDigit()
-    }
-}
-
-/// Pasting bridge lines someone gave you.
-private struct BridgeLinesSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    var use: (String) -> Void
-    @State private var lines = Bridges.customLines
-
-    var body: some View {
-        SheetBody(width: 520) {
-            VStack(alignment: .leading, spacing: 18) {
-                SheetHeader(symbol: "point.3.connected.trianglepath.dotted", title: "Your bridges")
-                Text("Paste bridge lines, one per line (webtunnel or Snowflake). Get them from bridges.torproject.org.")
-                    .font(.system(size: 14)).foregroundStyle(Ink.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                TextEditor(text: $lines)
-                    .font(.system(size: 12, design: .monospaced))
-                    .autocorrectionDisabled()
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .frame(minHeight: 140)
-                    .background(Ink.line.opacity(0.4), in: .rect(cornerRadius: 10))
-                let usable = Bridges.usable(lines)
-                Text(usable == 0 ? "No usable bridges yet" : usable == 1 ? "1 usable bridge" : "\(usable) usable bridges")
-                    .font(.system(size: 13, weight: .medium)).foregroundStyle(usable == 0 ? .orange : Ink.dim)
-                Button("Use these bridges") {
-                    use(lines)
-                    dismiss()
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(usable == 0)
-            }
-        }
-    }
-}
-
-/// How far Tor has got connecting.
-private struct TorProgress: View {
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let progress = Tor.progress
-            Text(progress < 0 ? "Couldn't start" : progress >= 100 ? "Connected" : "Connecting… \(progress)%")
-                .font(.system(size: 14)).foregroundStyle(progress < 0 ? Color.orange : Ink.dim)
-                .monospacedDigit()
-        }
     }
 }
 

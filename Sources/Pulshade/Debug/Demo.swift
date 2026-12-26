@@ -25,6 +25,8 @@ extension AppModel {
         d.security.blockCapture = false
         d.security.blurWhenInactive = false
         d.security.autoLockMinutes = 0
+        // PULSHADE_DEMO_USEDTOR=1 shows what someone who had Tor on is asked after the update.
+        d.security.usedTor = ProcessInfo.processInfo.environment["PULSHADE_DEMO_USEDTOR"] != nil
         // PULSHADE_DEMO_THEME=light|dark|pulse picks the theme.
         d.theme = ProcessInfo.processInfo.environment["PULSHADE_DEMO_THEME"] ?? d.theme
         let names = ["Kai", "Rune", "Sable", "Juno", "Wren", "Ash"]

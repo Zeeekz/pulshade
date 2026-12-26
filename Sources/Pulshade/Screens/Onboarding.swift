@@ -1,22 +1,22 @@
 import SwiftUI
 
 struct WelcomeView: View {
-    enum Route { case connection, privacy, home, create, restore }
-    /// With no account on the device, it asks how to connect before it connects to anything, then how private to be.
-    @State private var route: Route = Tor.needsChoice ? .connection : (PendingPrivacy.asked ? .home : .privacy)
+    enum Route { case notice, privacy, home, create, restore }
+    /// How private to be comes first. Before it, for someone who chose Tor here in an older build, what connecting shows now.
+    @State private var route: Route = Connection.asksFirst ? .notice : (PendingPrivacy.asked ? .home : .privacy)
     @State private var appeared = false
 
     var body: some View {
         ZStack {
             switch route {
-            case .connection:
-                ConnectionChoice { tor in
-                    Tor.enabled = tor
+            case .notice:
+                ConnectionNotice(agree: {
+                    Connection.settle(askFirst: false)
                     go(PendingPrivacy.asked ? .home : .privacy)
-                }
+                })
                 .transition(.opacity)
             case .privacy:
-                PrivacyChoice(back: Tor.needsChoice ? { go(.connection) } : nil) { go(.home) }
+                PrivacyChoice(back: nil) { go(.home) }
                     .transition(.opacity)
             case .home: home.transition(.opacity)
             case .create: CreateFlow(back: { go(.home) }).transition(.push(from: .trailing))
@@ -52,183 +52,6 @@ struct WelcomeView: View {
     }
 
     private func go(_ r: Route) { withAnimation(.smooth(duration: 0.45)) { route = r } }
-}
-
-/// The first thing a fresh install asks, before it connects to anything: through Tor, or straight to the server. Fast is
-/// chosen already and recommended; Tor is one tap away for anyone who wants the server never to see their IP address. What each gives and gives up is listed under the choice, and
-/// Continue waits until the person ticks that they understand it (a new choice needs a new tick).
-struct ConnectionChoice: View {
-    var chosen: (_ tor: Bool) -> Void
-    @State private var tor = false
-    @State private var agreed = false
-
-    var body: some View {
-        OnboardingPage(title: "How should PULSHADE connect?",
-                       subtitle: "Fast is set for you and suits most people. Choose Tor if the server should never see your IP address. You can change it later on the Me tab.", back: nil) {
-            VStack(spacing: 14) {
-                option(symbol: "bolt.fill", title: "Fast (recommended)",
-                       detail: "Quick, and friends see their messages as delivered straight away. The server sees your IP address and roughly where you are.", tor: false)
-                option(symbol: "lock.shield.fill", title: "Most private, through Tor",
-                       detail: "The server never sees your IP address. Slower, and friends see their messages as delivered only once you open the app.", tor: true)
-                ConnectionTradeOffs(tor: tor)
-                AgreeBox(text: tor ? "I understand Tor's trade-offs" : "I understand what Fast gives away", agreed: $agreed)
-            }
-        } actions: {
-            Button("Continue") { chosen(tor) }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!agreed)
-        }
-    }
-
-    private func option(symbol: String, title: String, detail: String, tor value: Bool) -> some View {
-        let selected = tor == value
-        return Button {
-            withAnimation(.snappy(duration: 0.2)) {
-                if tor != value { agreed = false }
-                tor = value
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline) {
-                    Label(title, systemImage: symbol)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Ink.text)
-                    Spacer(minLength: 8)
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(selected ? Ink.text : Ink.dim)
-                }
-                Text(branded: detail)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Ink.dim)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Ink.raised, in: .rect(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(selected ? Ink.text : Ink.line, lineWidth: selected ? 2 : 1))
-            .contentShape(.rect(cornerRadius: 14))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityHint(detail)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-/// What a connection gives and gives up, said the same way at the start and in Settings.
-enum ConnectionTerms {
-    static func gains(tor: Bool) -> [String] {
-        tor ? ["The server never sees your IP address or roughly where you are, and can't tie your personas together by it.",
-               "Your internet provider sees Tor, not PULSHADE."]
-            : ["Messages, photos and videos send and arrive quicker.",
-               "Messages sent to you show as delivered even while your phone is locked.",
-               "Link previews, if you turn them on."]
-    }
-
-    static func costs(tor: Bool) -> [String] {
-        tor ? ["Friends see their messages to you as sent, not delivered, until you open PULSHADE. Notifications are not affected.",
-               "Slower: messages can arrive late, and some networks block Tor (Bridges, under Network, can help).",
-               "No link previews."]
-            : ["The server sees your IP address and roughly where you are, and can tie your personas together by it.",
-               "Your internet provider sees you use PULSHADE.",
-               "A VPN hides both, but the VPN company sees them instead."]
-    }
-
-    static let either = "Either way, messages are end-to-end encrypted and the people you talk to never see your address."
-}
-
-/// The trade-offs of one connection: what you get, what you give up, and what holds either way.
-struct ConnectionTradeOffs: View {
-    var tor: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            section(tor ? "With Tor you get" : "With Fast you get", ConnectionTerms.gains(tor: tor), symbol: "plus.circle.fill", tint: .green)
-            section("You give up", ConnectionTerms.costs(tor: tor), symbol: "minus.circle.fill", tint: .orange)
-            Text(branded: ConnectionTerms.either)
-                .font(.system(size: 13)).foregroundStyle(Ink.faint)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Ink.raised, in: .rect(cornerRadius: 14))
-        .animation(.snappy(duration: 0.2), value: tor)
-    }
-
-    private func section(_ title: String, _ lines: [String], symbol: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.dim)
-            ForEach(lines, id: \.self) { line in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(tint)
-                    Text(branded: line)
-                        .font(.system(size: 14)).foregroundStyle(Ink.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
-    }
-}
-
-/// A tick box the person must tick before going on.
-struct AgreeBox: View {
-    var text: String
-    @Binding var agreed: Bool
-
-    var body: some View {
-        Button { withAnimation(.snappy(duration: 0.15)) { agreed.toggle() } } label: {
-            HStack(spacing: 10) {
-                Image(systemName: agreed ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 20))
-                    .foregroundStyle(agreed ? Ink.text : Ink.dim)
-                Text(text).font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.text)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 4)
-            .frame(minHeight: 44)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(text)
-        .accessibilityAddTraits(agreed ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-/// Switching between Tor and Fast in Settings: the same trade-offs as at the start, a tick, then the switch.
-struct ConnectionChangeSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    /// True when switching Tor on.
-    var toTor: Bool
-    /// Leaving Tor: since when only Tor reached the server, said before it can't be taken back.
-    var torHistory: String?
-    var confirm: () -> Void
-    @State private var agreed = false
-
-    var body: some View {
-        SheetBody(width: 440) {
-            VStack(alignment: .leading, spacing: 18) {
-                SheetHeader(symbol: toTor ? "lock.shield.fill" : "bolt.fill", title: toTor ? "Connect over Tor?" : "Switch to Fast?")
-                ConnectionTradeOffs(tor: toTor)
-                if !toTor, let torHistory {
-                    Text(branded: torHistory)
-                        .font(.system(size: 14)).foregroundStyle(Ink.dim)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                AgreeBox(text: toTor ? "I understand Tor's trade-offs" : "I understand what Fast gives away", agreed: $agreed)
-                Button(toTor ? "Connect over Tor" : "Switch to Fast") {
-                    confirm()
-                    dismiss()
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!agreed)
-                Button(toTor ? "Not now" : "Keep Tor on") { dismiss() }
-                    .buttonStyle(SecondaryButtonStyle())
-            }
-        }
-        .presentationDetents([.large])
-    }
 }
 
 /// The shared frame of every sign-in screen: a back button, a title, one line of explanation,
@@ -442,8 +265,7 @@ struct RestoreFlow: View {
     /// The backup the relay gave, waiting for a yes once its date has been shown.
     @State private var found: AppData?
 
-    /// How long to wait for the relay before saying so. Over Tor, a relay that has just moved networks can take a
-    /// few minutes to be reachable again; better to say that than to spin.
+    /// How long to wait for the relay before saying so: a backup can take a while on a slow network.
     private static let patience: Duration = .seconds(75)
 
     private var seed: Data? { Identity.seed(fromRecoveryCode: code) }
@@ -512,7 +334,7 @@ struct RestoreFlow: View {
                     PasscodeField(placeholder: "New passcode", text: $passcode, onSubmit: lookUp)
                 }
                 if working && choices.isEmpty {
-                    LookUpProgress(relay: model.data.relay, since: startedAt)
+                    LookUpProgress(since: startedAt)
                 }
                 if let problem {
                     ProblemText(problem)
@@ -668,23 +490,16 @@ struct RestoreFlow: View {
     }
 }
 
-/// What restoring is waiting on: Tor connecting, then the relay answering.
+/// Shown while restoring looks the account up.
 private struct LookUpProgress: View {
-    var relay: String
     var since: Date
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let tor = URL(string: relay).map(Tor.uses) ?? false
-            let progress = Tor.progress
             let waited = context.date.timeIntervalSince(since)
             VStack(spacing: 3) {
-                Text(!tor ? "Finding your account…"
-                     : progress < 0 ? "Tor couldn't start."
-                     : progress < 100 ? "Connecting to Tor… \(progress)%"
-                     : "Finding your account, over Tor…")
+                Text("Finding your account…")
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.dim)
-                    .monospacedDigit()
                 if waited > 15 {
                     Text("This can take up to a minute.").font(.system(size: 11)).foregroundStyle(Ink.faint)
                 }
@@ -748,7 +563,6 @@ struct UnlockView: View {
                     }
                 })
         }
-        .task { model.warmUp() }
         // Locked on its way off the screen, this appears where Face ID can't be shown: it's asked for on coming back.
         .onAppear { if scenePhase == .background { wasAway = true } else if model.biometricsOn { unlockWithTouchID() } }
         .onChange(of: scenePhase) { _, phase in
@@ -1262,7 +1076,7 @@ struct PrivacyChoice: View {
                 toggle("Online status", $s.onlineStatus, "Shows accepted contacts when PULSHADE is open.")
             }
             group("Links & backup") {
-                toggle("Link previews", $s.linkPreviews, "Builds a preview of a link before you send it, which visits the website. Never with Tor on.")
+                toggle("Link previews", $s.linkPreviews, "Builds a preview of a link before you send it, which visits the website.")
                 toggle("Backup", $s.keepBackup, "An encrypted copy of your profile, contacts and groups (never messages) that only your recovery code opens.")
             }
             group("Notifications") {

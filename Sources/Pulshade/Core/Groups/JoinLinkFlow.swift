@@ -552,9 +552,7 @@ extension AppModel {
                 guard let copy = JoinHeldBox.sealRequest(envelope.blob, secrets, second: second),
                       let box = JoinHeldBox.sendID(secrets, second: second) else { continue }
                 do {
-                    try await client.depositGroup(copy, to: box, days: JoinHeldBox.days, wake: false,
-                                                  prove: !self.joinBoxesStarted.contains(box))
-                    self.joinBoxesStarted.insert(box)
+                    try await client.depositGroup(copy, to: box, days: JoinHeldBox.days, wake: false)
                     done.append(envelope)
                     if let i = self.index(of: group), let n = self.data.conversations[i].shared?.held?.firstIndex(where: {
                         $0.digest == Data(SHA256.hash(data: envelope.blob).prefix(16)) }) {

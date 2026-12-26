@@ -62,7 +62,7 @@ struct BurnOrder: Codable, Equatable {
     var made = Date()
     /// When the signatures were made. The relay accepts them for 30 days.
     var ts: UInt64
-    /// The relay address that was in use (an onion address, or the direct one).
+    /// The relay address that was in use (an onion address in one made by a build with Tor: see `Invite.route`).
     var relay: String
     var backup: Signed?
     var handles: [Signed] = []

@@ -168,46 +168,6 @@ struct BurnLeftoverTests {
     }
 }
 
-extension BridgeStorageTests {
-    /// Right after the iPhone is switched on, before it has been unlocked, the file is there but can't be read.
-    @Test func aChoiceThatCannotBeReadYetIsNeitherForgottenNorWrittenOver() throws {
-        let folder = testDirectory("pulshade-bridges-locked")
-        Bridges.file = folder.appendingPathComponent("bridges.sealed")
-        let files = FileManager.default
-        defer { Bridges.forget(); try? files.removeItem(at: folder) }
-        let line = "webtunnel 192.0.2.7:443 0123456789ABCDEF0123456789ABCDEF01234567 url=https://bridge.example/secret-path"
-        Bridges.remember(.custom, custom: line)
-        Bridges.rememberTor(false)
-        #expect(!Bridges.isLocked)
-
-        try files.setAttributes([.posixPermissions: 0o000], ofItemAtPath: Bridges.file.path)
-        Bridges.reload()
-        #expect(Bridges.isLocked && Bridges.torSwitch == nil && !Bridges.knownTorSwitch.settled)
-        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Bridges.file.path)
-        #expect(!Bridges.isLocked && Bridges.current == .custom && Bridges.customLines == line, "read again once it can be")
-        #expect(Bridges.torSwitch == false)
-
-        // An automatic switch meanwhile leaves the file alone.
-        try files.setAttributes([.posixPermissions: 0o000], ofItemAtPath: Bridges.file.path)
-        Bridges.reload()
-        Bridges.switchAuto(toSnowflake: true)
-        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Bridges.file.path)
-        Bridges.reload()
-        #expect(Bridges.current == .custom && Bridges.customLines == line)
-    }
-
-    @Test func switchingToSnowflakeByItselfKeepsTheTorSwitch() {
-        let folder = testDirectory("pulshade-bridges-switch")
-        Bridges.file = folder.appendingPathComponent("bridges.sealed")
-        defer { Bridges.forget(); try? FileManager.default.removeItem(at: folder) }
-        Bridges.forget()
-        Bridges.rememberTor(true)
-        Bridges.switchAuto(toSnowflake: true)
-        Bridges.reload()
-        #expect(Bridges.torSwitch == true && Bridges.autoUsesSnowflake)
-    }
-}
-
 struct RecoveryCodeLooksTests {
     /// Written down by hand, 0 is easily an O and 1 an I or an L, in the checksum at the end as much as anywhere.
     @Test func lookAlikeLettersAreReadAsDigitsThroughout() {

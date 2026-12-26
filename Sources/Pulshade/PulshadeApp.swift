@@ -35,7 +35,7 @@ struct PulshadeApp: App {
                 // A code scanned with the Camera app. It waits here if Pulshade is locked.
                 .onOpenURL { model.open($0) }
                 // Pulshade's own web links tapped inside Pulshade (in a chat, say) open here, not in the browser. Any
-                // other link leaves Pulshade and Tor, so it is never handed straight to the system: it's asked about
+                // other link leaves Pulshade, so it is never handed straight to the system: it's asked about
                 // first, and only a plain web address can be opened (screens with links in text ask on their own too).
                 .environment(\.openURL, OpenURLAction { url in
                     if WebLinks.parse(url) != nil { model.open(url) } else { model.externalLink = url }
@@ -60,6 +60,8 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var active = true
+    /// The question before connecting (`ConnectionNotice`) was put off, until the next unlock.
+    @State private var putOff = false
     /// Pulshade has left the screen altogether (not just dimmed behind the app switcher or a system sheet).
     @State private var away = false
     /// iPhone: the screen is being recorded, mirrored or shared.
@@ -93,6 +95,7 @@ struct RootView: View {
                 }
             }
             .animation(.smooth(duration: 0.25), value: active)
+            .onChange(of: model.isOpen) { _, open in if !open { putOff = false } }
             #if os(iOS)
             // In the app switcher iOS shows a snapshot; covering the app first keeps chats out of it.
             .onChange(of: scenePhase, initial: true) { _, phase in
@@ -171,10 +174,21 @@ struct RootView: View {
                     UnlockView().transition(.blurReplace)
                 } else {
                     VStack(spacing: 0) {
-                        if model.connecting || model.relayUnreachable {
-                            ConnectionStrip().transition(.move(edge: .top).combined(with: .opacity))
+                        if model.connecting || model.relayUnreachable || model.asksBeforeConnecting {
+                            ConnectionStrip(review: { putOff = false }).transition(.move(edge: .top).combined(with: .opacity))
                         }
                         MainView()
+                    }
+                    // Someone who used Tor in an older build: asked before anything connects. Put off, it's asked again at
+                    // the next unlock, or from the strip.
+                    .overlay {
+                        if model.asksBeforeConnecting, !putOff {
+                            ConnectionNotice(agree: { withAnimation(.smooth) { model.agreeToConnect() } },
+                                             later: { withAnimation(.smooth) { putOff = true } })
+                                .background(Backdrop())
+                                .transition(.opacity)
+                                .accessibilityAddTraits(.isModal)
+                        }
                     }
                     // A 4-digit PIN from an older build is changed before anything else.
                     .sheet(isPresented: Binding(get: { model.isOpen && model.hasShortPIN }, set: { _ in })) {

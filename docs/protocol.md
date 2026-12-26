@@ -19,7 +19,7 @@ aims to make that trust small: the relay only ever handles sealed bytes.
 - Every message is end-to-end encrypted with its own key, used once.
 - The relay is a post box. It holds sealed envelopes until the other phone collects them, then forgets them (group mail
   stays for its epoch's life instead, see 7a). It cannot read an envelope and is not told who sent it.
-- Over Tor the relay cannot see your IP address. In Fast mode it can (see [Tor and Fast](#tor-and-fast)).
+- The relay sees the IP address you connect from (see [How the app connects](#11-how-the-app-connects)).
 - Anything private the relay keeps beyond waiting mail (backups, files, spare keys) is sealed on your phone first, with
   keys the relay never has. Its own working records (wake-up tokens, the handle directory, the name record) are not;
   they are listed under [What the relay stores](#what-the-relay-stores-and-for-how-long).
@@ -393,7 +393,7 @@ and its device id. So:
   nothing, so it adds no device and moves none to another mailbox: only a device already known by that same id is
   asked for new keys, at the mailbox it already has. From a device id not known, it is dropped.
 
-The relay can still see *that* a spare was written, read or erased, and when, and (in Fast mode) the IP address that did
+The relay can still see *that* a spare was written, read or erased, and when, and the IP address that did
 it. It cannot see who the friends are. Each spare is signed by the device's own keys. Its secret half lives in your
 encrypted vault, and **not** in the sealed backup: a copy of the backup must not be able to finish a spare in your
 device's name. A friend who takes a spare the device no longer has is asked for new keys instead.
@@ -476,24 +476,15 @@ compare, the account sent sealed to a one-time key) are in this document's histo
 
 **Personas.** A persona is a separate identity: its own seed, keys, mailboxes, contacts, chats and settings. Its
 device id is an HMAC of the persona's own id, keyed with the device id, so a friend who knows two of your personas
-cannot match them by device id. Over Tor each persona uses its own **lane**: its own circuits and so its own exit.
-Personas are not linked to each other anywhere on the relay, unless you use Fast mode, where they come from the same
-IP address (see [Tor and Fast](#tor-and-fast)).
+cannot match them by device id. Nothing sent to the relay says two personas are linked, but they connect from the
+same IP address, by which it could tie them together.
 
-**Lanes.** The app keeps separate network "lanes": each persona, each public inbox, sending, reports,
-each call. Each lane signs in to Tor under its own name, so each gets its own circuits and none can be tied to another by
-address. Each lane's fetches also run on their own timers. *Code: `Lanes.swift`, `AppModel.currentLanes`, `flush`.*
-Over Tor, from build 22:
+**Lanes.** The app keeps separate connections, or "lanes": each persona, each public inbox, sending, reports, each call.
+*Code: `Lanes.swift`, `AppModel.currentLanes`, `flush`.* They all come from the phone's one address, so a relay that recorded
+addresses could tell they are one phone's; keeping them apart only means no single request or connection says so. A
+persona's groups are read with its one-to-one mailboxes. (Builds 22 to 30 spread these further over separate Tor circuits
+when Tor was on.)
 
-- **Fetching.** A persona's one-to-one mailboxes are spread over three lanes. Which lane a mailbox goes on is worked out
-  from the account's seed and the mailbox, so every device of the account (and the account restored) puts it on the same
-  one, and it never moves while the mailbox lasts: a mailbox seen beside different others on different circuits would tie
-  those lanes together. They are reshuffled as mailboxes move (below): a new mailbox lands on a lane of its own choosing.
-  No single fetch names every contact a persona has. Each shared group is read on a lane of its own, never beside
-  one-to-one mailboxes (past 16 groups, the rest share 16 lanes among groups only). The switch is for all of a device's
-  groups at once: when its count of groups goes past 16 (or back to 16 or fewer), every group moves between its own lane
-  (`group|<id>`) and the shared one its id falls in (`groups/<bucket>`), so the relay sees the device's group reads
-  change circuits together at that moment. *Code: `AppModel.groupLane`.*
 - **Moving mailboxes.** Each device moves to a fresh mailbox for each friend once a week (each friend's week starting at its
   own random moment), and tells each of their devices inside its session with it (`Payload.mailbox`), so only that device
   can say so. The old mailbox is still read until every device of theirs has written to the new one, then for 30 days (as
@@ -511,24 +502,17 @@ Over Tor, from build 22:
   would see anyway once both are read on the same lane, and forgets one moved from after six weeks unused (not twelve).
   A relay without the route (before build 22) says no, and the device stays on its mailbox.
   *Code: `AppModel.tendMailboxes`, `tendMailboxMoves`, `backupChangeDigest`, relay `Store::pass_on`.*
-- **Sending.** A persona's sending lane, and each shared group's posting lane, keeps its circuit for one burst of sending:
-  after 90 seconds quiet, or 5 minutes in use, the next send goes on a fresh circuit. Nothing is sent just to keep a
+- **Sending.** A persona's sending lane keeps its connection for one burst of sending:
+  after 90 seconds quiet, or 5 minutes in use, the next send goes on a fresh one. Nothing is sent just to keep a
   sending lane open (builds before sent a health check on it every 45 seconds, which tied everything it carried
   together).
-- **Used once.** Each delivery or read receipt, each file upload or download, each token spent, each file erased, each
-  part of a wake-up registration and each part of a Burn goes on a lane of its own that is let go of afterwards.
-- **Reconnecting.** Coming back to the front, a refresh, an unlock or a new network: the main lane checks in at once, the
-  main persona's other lanes within 10 seconds, and every other lane at its own random moment within a minute, so the
-  relay doesn't see all of one phone's lanes arrive in the same second. After a wake-up push the spread is a few seconds.
-  Over a direct connection every lane comes from the one address anyway, so there they all check in at once.
+- **Used once.** Each delivery or read receipt, each file upload or download, each token spent, each file erased,
+  each wake-up registration and each part of a Burn goes on a lane of its own that is let go of afterwards.
+- **Reconnecting.** Coming back to the front, a refresh or an unlock: every lane checks in at once.
 
-Over a direct connection (Fast) all lanes come from one address, so the app doesn't spread fetches, groups or wake-up
-registrations: it would buy nothing and use up the relay's allowances for that address (waiting fetches; 60 wake-up
-requests an hour). Mailboxes still move.
-
-**What the relay can still infer.** Lanes hide which mailboxes one request names together, not timing. The relay sees
-when mail lands in a mailbox and which circuit is waiting on it, so mail landing in one of your mailboxes followed by your
-phone's delivery receipt landing in the sender's mailbox 1 to 5 seconds later still pairs the two mailboxes statistically
+**What the relay can still infer.** Lanes hide neither your address nor timing. The relay sees
+when mail lands in a mailbox and which connection is waiting on it, so mail landing in one of your mailboxes followed by your
+phone's delivery receipt landing in the sender's mailbox about a second later still pairs the two mailboxes statistically
 if it watches long enough (as with any relay that sees both ends); moving mailboxes weekly limits how long one pairing
 stays useful, and while an old and a new mailbox are both read they are fetched on the same phone's lanes, which can tie
 them together. A phone's lanes also start and stop together across unlocks and wake-ups, which a patient relay can line
@@ -655,9 +639,7 @@ What it changes, honestly:
 - **The relay** sees one mailbox that many devices read, and can count how often it is read. It can tell the readers
   apart: each member device keeps its own waiting fetch on the mailbox and reads from its own place (its cursor), so the
   relay can count the member devices that read, see how far each has read and when, and see which device posted (posts
-  go on the poster's circuit). Over Tor (from build 22) each group is read on a lane of its own, starting at its own
-  random moment, and posted to on another, so a device's groups and its one-to-one mailboxes aren't named in the same
-  request; but it can still count readers and line up their timing. In Fast mode it also sees their addresses.
+  go on the poster's connection), and their IP addresses.
 - **Admins** can still leave someone out of the settings (but cannot alter a card), and a hostile admin can be a
   nuisance until the owner removes them.
 
@@ -836,7 +818,7 @@ So that Detach can be instant, the app keeps **one backup** of your account on t
 - **Where it is filed:** under a public Ed25519 key that is also derived from the recovery code, and from nothing else.
   The relay cannot tie it to your account or to anything you send. Every read, write and removal must carry a fresh
   signature from that key (a signed label, the key, the time and, for a write, the hash of the body).
-- **When it is saved:** a random 1.5 to 10 minutes after something in it changes, over Tor if Tor is on, and once a
+- **When it is saved:** a random 1.5 to 10 minutes after something in it changes, and once a
   week regardless. Only the main identity does this, never a decoy or panic account. You can switch it off in Settings,
   which erases it at once. Burn erases it too. If you set a panic passcode, each save also gives the relay the hash of
   a delete-only token, so entering the panic passcode can erase the backup without the recovery code's key. The relay
@@ -852,7 +834,7 @@ Honest limits:
   used. It does show your contacts, groups and settings, and the recovery code on its own is still your whole identity
   (someone holding it can take over the account and be sent new sessions, though every friend sees those come from a new
   device). Copies of old versions may linger on the relay's disk or in storage snapshots, sealed.
-- The relay can see *when* a backup was saved, its rough size, and (in Fast mode) the IP that saved it.
+- The relay can see *when* a backup was saved, its rough size, and the IP that saved it.
 - The relay can hand back an older copy it kept instead of the newest. It can't change the date or count inside it;
   see "Count and date" above for what is caught.
 
@@ -884,7 +866,7 @@ and waveform, and the rest follows as a pointer. Older apps still get them insid
    after **30 days at most** (7 in groups). Burn sends the same erase for everything the account uploaded.
 
 The phone never writes a received file to disk unless you tap **Save a copy**. The relay can see that a file of about
-that size was uploaded, when, and when it was collected (and your IP in Fast mode). It cannot see what the file is, its
+that size was uploaded, when, and when it was collected (and your IP address). It cannot see what the file is, its
 name, its type or who it is for.
 
 ### 9a. Calls
@@ -919,8 +901,7 @@ hasn't confirmed goes to it again at once, at most once every ten minutes and at
 Collecting mail while locked was switched off in build 16; from build 24 a locked phone confirms delivery another
 way, with no keys (below).
 
-Ordinary receipts are ratchet messages like any other. A receipt waits a random 1 to 5 seconds (5 to 20 in builds 22 to 26, which made the second tick slow) and goes out batched with others for the same person, on a Tor circuit used for nothing else, so it pairs "a
-message arrived" with "a message was sent" less tightly in time and not by circuit. A phone woken by a push in the
+Ordinary receipts are ratchet messages like any other. A receipt waits a random 0.3 to 1.2 seconds and goes out batched with others for the same person, on a connection used for nothing else. A phone woken by a push in the
 background has about half a minute in all, so there the wait is cut to what is left of that (as little as half a
 second); a receipt still waiting when iOS suspends the app goes when Pulshade next runs. A message that arrives again
 (sent twice) is answered with a receipt at most once a day, and at most 20 times an hour for each contact, so sending
@@ -951,10 +932,9 @@ What this costs, honestly:
   keys, no friends, no mailbox keys. It opens nothing, collects nothing and signs nothing. Builds before 24 gave it the
   account's signing and agreement keys and let it copy short envelopes into a sealed inbox on the phone; those keys are
   overwritten at the first launch of build 24 or later (`HelperStore.forgetOldKeys`).
-- The helper cannot run Tor, so it reaches the relay **directly**, and the relay sees your IP address for that moment
-  and learns that a wake-up reached your phone. So it never runs with Tor on, whatever the switch says. "Confirm
-  delivery when locked" (Settings → Notifications) is on by default on Fast; turning Tor on doesn't change the saved
-  choice, so turning Tor off again brings back what was chosen.
+- The relay sees your IP address for that moment and learns that a wake-up reached your phone. "Confirm delivery when
+  locked" (Me → Notifications) is on by default. For someone who used Tor in an older build it doesn't run until
+  they have agreed to connect directly (section 11).
 - It needs notifications on (they bring wake-ups with them).
 - **Waking a locked iPhone is always on while notifications are on** (iOS asks first for notification permission;
   there is no separate switch from build 19). It covers new messages and friend requests. Apple learns that your phone
@@ -1021,7 +1001,7 @@ big-endian; hashes travel as standard base64, and a hash spelled any other way t
   lookup in that window answers "not listed" with a proof that still shows the owner; the app treats that as
   unchecked, not as a fault. A leaf that is nobody's and no longer held is removed at the next change.
 - **What it does not do.** It detects, it doesn't prevent. Without witnesses, a relay that can single out a device
-  (on Fast, by IP address) can serve it a separate, internally consistent chain; that is found only when a friend's
+  (by IP address, say) can serve it a separate, internally consistent chain; that is found only when a friend's
   head is compared, and a device with no friends on Pulshade has only the chain check. The pages of changes are
   public and kept for good: a place is an unsalted hash of a handle, so anyone who guesses a handle can see when it
   changed owner, and new claims are recorded at once, in order. Short links and public group names are checked by
@@ -1029,44 +1009,38 @@ big-endian; hashes travel as standard base64, and a hash spelled any other way t
   device's starts again from the record as the relay shows it then; dismissing one about a missing proof or silent
   witnesses keeps the checked heads.
 
-## 11. Tor and Fast
+## 11. How the app connects
 
-*Code: `Tor.swift`, `Bridges.swift`, `Relay.swift`.*
+*Code: `Relay.swift`, `Connection.swift`, `Invite.route`.*
 
-Whenever there is no account on the device (a fresh install, after a Detach or a Burn, before restoring), Pulshade
-asks how to connect, and nothing connects until that is answered. Fast is chosen already and marked as recommended (from build 28; Tor was
-chosen already from build 22 to build 27), and Tor is one tap away. The screen lists what each
-choice gives and gives up (`ConnectionTerms`): Tor hides your IP address from the server, but is slower, shows
-"delivered" for messages sent to you only once you open Pulshade, and makes no link previews; Fast is quicker, but the
-server sees your IP address and could tie your personas together by it, and your internet provider sees you use
-Pulshade. You tick that you understand before you can go on.
+The app connects straight to the relay's https address, and pins its certificate as well as checking it the usual way. The
+relay and your internet provider see your **IP address**, and roughly where you are. Nothing on the server keeps an access
+log, and the relay keeps no log of requests or addresses; but **you are trusting us not to record it**, because nothing
+technical prevents it. For rate limiting the relay uses a hash of the address with a salt that is replaced every hour, and
+never keeps the address. Your personas share one IP address, so a watcher on the relay could tie them together (we do not
+record that). A VPN hides your address from the relay and shows it to the VPN company. The people you talk to never see
+it. **Timing is not hidden** either: someone who watches both ends of the network could line up when things happen.
 
-- **Private, through Tor.** Tor (the Arti program, built into the app) is started on the device. Every request goes
-  through it, one lane per kind of use, each on its own circuits. The relay is reached as a Tor *onion service*: the
-  relay itself hosts it, so no exit relay sees the traffic. The relay never sees
-  your IP address; it makes up one address per circuit. Nothing falls back to a direct connection. (The notification
-  helper that confirms delivery while locked connects directly, so it never runs with Tor on: see section 10.) Bridges (Snowflake, webtunnel) can be turned on
-  for networks that block Tor.
-  Because new circuits are cheap, the relay's rate limits want a proof of work on some requests, in the header
-  `X-Pulshade-Pow: 2:<seconds>:<nonce>`, SHA-256 of `pulshade.pow.v2|<what it is for>|<seconds>|<nonce>` with enough
-  leading zero bits, used once. Routes ask for 21 bits (lookups, announcements, reads) or 23 (claims, backups, burns, push,
-  new group mailboxes): about two or eight million hashes, a fraction of a second to about a second on one core of a phone
-  (the app's solver does roughly eight million a second on a laptop core and spreads across up to four cores). A circuit that has
-  made many requests lately is asked for one more bit per doubling past eight in ten minutes, everyone for up to three more
-  while the relay sees hundreds to thousands of onion requests a minute, never more than 27. A proof that is too light
-  counts as none, and the answer (429) carries `X-Pulshade-Pow-Bits`, which the app does once more. The first format (a
-  fixed 18 bits, no version) is answered 426 with `X-Pulshade-Update: required`.
-- **Fast.** The app connects straight to the relay's ordinary https address. This is much quicker and more reliable.
-  The relay and your internet provider see your **IP address**, and roughly where you are. Nothing on the server keeps
-  an access log, and the relay keeps no log of requests or addresses; but on Fast **you are trusting us
-  not to record it**, because nothing technical prevents it. For rate limiting the relay uses a hash of the address with
-  a salt that is replaced every hour, and never keeps the address. On Fast, your personas share one IP address, so a
-  watcher on the relay could tie them together (we do not record that).
+**Tor was removed in build 31.** Builds before could reach the relay through Tor, as an onion service. Someone who had it on
+is told after the update, and nothing connects until they agree:
 
-You can change the choice in Settings. Switching either way shows the same list and needs the same tick; switching to
-Fast also says how long you have used only Tor, because
-once the relay has seen your address that cannot be undone. Either way, **timing is not hidden**: someone who watches
-both ends of the network could still line up when things happen.
+- Every connection to the relay, calls included, is opened through `RelayClient.configuration`, which refuses until then, with
+  the app open, locked or woken in the background. Link previews and the notification helper wait as well.
+- The answer is kept outside the vault, sealed (`Connection.Store`), because it is needed before the vault is open. While it
+  can't be read (an iPhone not unlocked since it was switched on), the answer is no.
+- Confirming a Burn is a yes too, and the screen says so: it takes back names, links and messages that nothing could once
+  the keys are gone. A Detach, "Burn this device only" or a wipe after wrong passcodes is not, and tells the server nothing.
+- The panic passcode's requests go regardless: erase the server backup, and forget this phone's push token. They only
+  erase what the person has already asked to be erased, and nobody may be there to answer. The parts of a Burn an older
+  build left unfinished go the same way. The relay sees the phone's address when they do.
+- What the Tor library and the bridge choice left on the phone is overwritten and removed.
+
+The relay's onion address is still how codes, contacts and saved accounts *name* it, so every version reads them. The app maps
+that name to the https address and never connects to an onion address. The relay goes on answering at it for older builds, and
+asks those callers for a proof of work.
+
+The app does a proof of work in one place: collecting from a collectibles drop (`Work`): SHA-256 of
+`pulshade.pow.v2|<what it is for>|<seconds>|<nonce>` with as many leading zero bits as the relay asks for, 26 at most.
 
 ## What the relay stores, and for how long
 
@@ -1104,8 +1078,8 @@ server can read the key from memory. That is why anything personal is sealed on 
 What the relay **sees**: that a sealed envelope arrived at a random mailbox, when, and its size class; which mailboxes
 one fetch asks for, and which fetch is waiting on a mailbox when mail lands in it; when a backup, spare or file is
 written, read or erased and its size step; how many readers a group mailbox has and how far each has read; when the
-uses on a file's reader list are spent; which mailboxes one wake-up token covers; and (in Fast mode, including the
-locked-phone helper) an IP address while it is connected. See "What the relay can still infer" under Lanes above.
+uses on a file's reader list are spent; which mailboxes one wake-up token covers; and
+the phone's IP address while it is connected. See "What the relay can still infer" under Lanes above.
 
 Each deposit also carries a few plain headers the relay acts on:
 
@@ -1121,8 +1095,7 @@ Each deposit also carries a few plain headers the relay acts on:
   back the account's mail that is still waiting. When a Burn hands over those tokens, the relay learns which waiting
   envelopes came from the account that burned (not who it was).
 
-What the relay **cannot see**: what is inside an envelope, who sent it, your contacts, your groups, file names or types,
-or who you are behind Tor.
+What the relay **cannot see**: what is inside an envelope, who sent it, your contacts, your groups, or file names or types.
 
 ---
 
@@ -1154,27 +1127,26 @@ or who you are behind Tor.
 | That an envelope was deposited to a mailbox, when, and its size class | What it says, who sent it, or the real names behind mailboxes |
 | Which mailboxes a fetch asks for, and when mail is collected; how many devices read a group mailbox and, while notifications are on, which push tokens are registered for it | Who your contacts are, what your groups are called, or the names or keys of their members |
 | Roughly when you are online (a fetch waits up to 25 seconds) | File names, types, or what a file is |
-| Fast mode: your IP address and rough location while connected | Over Tor: your IP address |
-| Which mailboxes share a push token (your @handle's request mailbox among them), while notifications are on | Anything that ties your personas together, apart from Fast-mode IP or a shared push token (main identity only) |
+| Your IP address and rough location while connected | The IP address of the people you talk to, from you: they never see yours either |
+| Which mailboxes share a push token (your @handle's request mailbox among them), while notifications are on | Anything that ties your personas together, apart from your IP address or a shared push token (main identity only) |
 | When a backup, spare or file is written, read or erased, and how big | A backup's or a spare's contents, or whose it is |
 | A burst of equal-size envelopes landing in many mailboxes at once (a group message) | |
 | Whether a deposit is a message, a signal or a call; that tagged signals to one mailbox within ten minutes come from one sender device | Which device that is, or that two windows are the same one |
 | After a Burn, which waiting envelopes came from the burned account | |
 
-A **dishonest relay** can also drop, delay or replay envelopes, refuse service, and in Fast mode record IP addresses.
+A **dishonest relay** can also drop, delay or replay envelopes, refuse service, and record IP addresses.
 It cannot forge a message (it has no keys), and a replayed one is refused by the ratchet. It could add its own traffic.
-It could watch both who deposits and who collects, and so link a sender to a recipient by timing and size, especially
-on Fast.
+It could watch both who deposits and who collects, and so link a sender to a recipient by timing, size
+and address.
 
 ### A network observer (your internet provider, a café, a state)
 
 | Can learn | Cannot learn |
 | --- | --- |
-| Fast: that you use Pulshade, and when and how much | What you say, or to whom |
-| Tor, no bridges: that you use Tor, and when | That it is Pulshade (unless they can see the onion address; bridges help here) |
+| That you use Pulshade, and when and how much | What you say, or to whom |
 | Both ends watched: timing can be lined up | |
 
-The relay's connection to Tor is encrypted by Tor; Fast uses https.
+The connection uses https.
 
 ### Apple (push notifications, app store)
 
@@ -1240,7 +1212,7 @@ the apps.
 | Learn what you tell them (your profile, your personas they know of) | Tie your personas together, if you use separate ones |
 | In a group, send different members different things; as an admin, change the roster | Open messages to a member by poisoning the roster |
 | Send you malformed data (the app checks sizes and formats before it uses them) | Make you open a file or link without asking |
-| | Learn anything about you from a link preview: previews are off by default, built by the sender's device (never with Tor on), and the person receiving never contacts the website |
+| | Learn anything about you from a link preview: previews are off by default, built by the sender's device and the person receiving never contacts the website |
 
 ### A future quantum attacker
 
@@ -1248,19 +1220,19 @@ the apps.
 | --- | --- |
 | Message content | **Still safe.** The handshake mixes ML-KEM-768, and the sparse post-quantum ratchet adds a fresh ML-KEM-768 secret about every 6 to 10 short messages of a back-and-forth chat. |
 | The sealed-sender layer (version 3 envelopes) | **Still safe.** ML-KEM-768 is mixed into both layers. Exceptions: the first, introducing envelope each way (hello, request or introduction), and group-member envelopes, which are classical. |
-| Any TLS/Tor layers (X25519-based) | **Could be opened** (outside what Pulshade controls). That would reveal the mailbox read keys sent in requests and timing, not message content or, for version 3 envelopes, the sender. |
+| Any TLS layers (X25519-based) | **Could be opened** (outside what Pulshade controls). That would reveal the mailbox read keys sent in requests and timing, not message content or, for version 3 envelopes, the sender. |
 | Identity authentication | **Hybrid.** Control messages need an Ed25519 and an ML-DSA-65 signature, and a pinned contact can't be downgraded. Pinning is trust on first use; the pulse code covers the Ed25519 and X25519 keys and, once they are known, the ML-KEM-768 and ML-DSA-65 keys (section 1); public directory entries and admin signatures are still Ed25519 only. |
 | Files, backups, the vault | Symmetric (256-bit) and hash-based: **still safe** at current estimates. |
 
 ## Honest limits
 
 - **Not audited.** The ratchet, the handshake and the envelopes are our own implementation.
-- **Timing and volume.** Tor hides addresses, not timing. A patient observer at both ends could link a sender to a
+- **Timing and volume.** Neither is hidden. A patient observer at both ends could link a sender to a
   recipient. Group messages and file transfers are the easiest to line up.
-- **Your IP address in Fast mode.** The relay sees it while you are connected. We do not record it, and nothing on the
+- **Your IP address.** The relay sees it while you are connected. We do not record it, and nothing on the
   server keeps an access log, but that is our promise, not something the code can prove.
-- **The notification helper connects directly**, not over Tor, for a moment each time a wake-up arrives, while
-  "Confirm delivery when locked" is on (the default on Fast). It never runs with Tor on.
+- **The notification helper connects by itself** for a moment each time a wake-up arrives, while "Confirm delivery when
+  locked" is on (the default).
 - **The 180-day backup.** A sealed backup stays on the relay until you switch it off, Burn, or 180 days without an
   update. It holds no session keys (see section 8) but does hold your contacts and settings. It is sealed with a key only your recovery code makes. If that code
   leaks and a copy of the stored backup exists, it can be opened.
@@ -1268,14 +1240,12 @@ the apps.
   unreadable is that its key is gone. Pulshade keeps plain-text files off the disk wherever it can (voice notes and chat
   clips are made and played from memory; received files are never saved unless you ask; the story camera writes into
   memory, not a file). Things that still sit on the disk in the clear: a few display settings (theme, blur and the
-  like), and Tor's own state and caches (iOS file protection, not our key). The Tor
-  switch and the bridge choice are sealed with a Keychain key (build 13). Video you pick from your photo
+  like). Video you pick from your photo
   library may be copied by the system to a temporary file before Pulshade reads it into memory; Pulshade deletes
   leftovers at launch, but we do not control that system copy. We are not aware of any other temporary files written
   by Apple's video code (AVFoundation) in Pulshade's paths, and this is one of the questions we ask auditors to check.
 - **One operator.** The official app sends your messages and account traffic only to Pulshade's own servers. It also contacts Apple's push
-  service (while notifications are on, the default), the sites behind link previews you turn on (never made with Tor on),
-  and, if you pick the Snowflake bridge, its CDN front and public STUN servers; links you tap open in the browser. A modified app
+  service (while notifications are on, the default), the sites behind link previews you turn on; links you tap open in the browser. A modified app
   could point at other servers; the rate limits and the terms of use, not the code, hold that back.
 - **Disappearing messages** and **deleted stories** depend on the other person's app.
 - **Groups** that share one mailbox cap at 1,000 members, broadcasts at 300, and groups trust their admins for the roster.

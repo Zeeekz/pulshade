@@ -79,7 +79,7 @@ struct ProfileHero<Actions: View>: View {
                         .font(.system(size: 15))
                         .foregroundStyle(Ink.text)
                         .tint(theme.accent)
-                        // A link in a bio leaves Pulshade and Tor: asked about first, like one in a chat.
+                        // A link in a bio leaves Pulshade: asked about first, like one in a chat.
                         .confirmsLinkTaps()
                         .lineSpacing(2)
                         .multilineTextAlignment(.center)

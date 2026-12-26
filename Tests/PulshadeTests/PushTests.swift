@@ -165,6 +165,6 @@ struct PushTests {
         let s = model.data.security
         #expect(!s.readReceipts && !s.typingIndicators && !s.onlineStatus && !s.linkPreviews)
         #expect(s.autoLockMinutes == 1 && s.notificationContent == .hidden)
-        #expect(s.tor == Tor.enabled, "the connection choice is its own screen and is left alone")
+        #expect(!s.usedTor, "a new account has nothing to be asked about")
     }
 }

@@ -128,7 +128,7 @@ final class CallMedia: @unchecked Sendable {
 
     init?(relay: String, invite: CallInvite, caller: Bool, withAudio: Bool, onEvent: @escaping @MainActor (Event) -> Void) {
         guard var parts = URLComponents(string: relay) else { return nil }
-        // Fail closed: only a plain-http relay (local or onion, already vetted by `Invite.allowedRelay`) may
+        // Fail closed: only a plain-http relay (on your own network, already vetted by `Invite.allowedRelay`) may
         // become an unencrypted `ws`. Anything unexpected is refused rather than silently downgraded.
         switch parts.scheme?.lowercased() ?? "" {
         case "https", "wss": parts.scheme = "wss"
@@ -136,11 +136,9 @@ final class CallMedia: @unchecked Sendable {
         default: return nil
         }
         parts.path = (parts.path.hasSuffix("/") ? String(parts.path.dropLast()) : parts.path) + "/v1/call/" + invite.room.hex
-        // Each call on its own lane, so over Tor it gets its own circuit.
+        // Each call on its own lane, so on a connection of its own.
         guard let url = parts.url, let config = try? RelayClient.configuration(for: url, lane: "call|" + invite.room.hex) else { return nil }
-        var request = URLRequest(url: url)
-        // Over the onion service, joining is rate-limited per circuit only with a proof of work.
-        if Tor.isOnion(url) { request.setValue(Work.header(for: "call|" + invite.room.hex), forHTTPHeaderField: "X-Pulshade-Pow") }
+        let request = URLRequest(url: url)
         // Pin alongside the relay's other requests, and keep the session so it can be invalidated on hang-up.
         let session = URLSession(configuration: config, delegate: RelayPinning.shared, delegateQueue: nil)
         self.session = session

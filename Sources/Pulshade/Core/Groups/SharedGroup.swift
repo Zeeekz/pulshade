@@ -251,7 +251,8 @@ struct SharedGroup: Codable, Equatable {
     var missedKey = false
     /// The epoch this device last posted its card (with its picture) in.
     var cardPostedEpoch: Int?
-    /// Mailboxes this device has posted to (hex send ids), so only its first post to each carries a proof of work.
+    /// Mailboxes this device has posted to (hex send ids), kept from builds where a first post over Tor carried a proof
+    /// of work. Nothing reads it now.
     var postedTo: Set<String> = []
     /// Settings that name an epoch whose key hasn't arrived yet, taken once it does.
     var pendingSettings: GroupSettings?

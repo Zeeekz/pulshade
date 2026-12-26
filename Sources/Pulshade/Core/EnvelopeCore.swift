@@ -4,7 +4,7 @@ import CryptoKit
 enum EnvelopeError: Error { case malformed, badSignature }
 
 /// The envelope's crypto on raw keys and raw payload bytes, with nothing else from the app: the notification
-/// helper builds with this alone (no Tor, no chats). `Envelope` is the app's way in. See `Envelope` for the design.
+/// helper builds with this alone (no chats). `Envelope` is the app's way in. See `Envelope` for the design.
 enum EnvelopeCore {
     private static let version: UInt8 = 2
     private static let outerInfo = Data("pulshade.envelope.v2.outer".utf8)

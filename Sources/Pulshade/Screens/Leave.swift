@@ -104,6 +104,8 @@ struct LeaveBody: View {
                 : "Wipes this phone. Backups are off, so nothing comes back."
         case .burn:
             return "Deletes your account everywhere, for good: chats for both sides, contacts, usernames and backup. Your recovery code won't bring it back."
+                // Erasing doesn't wait for the yes everything else does (`Connection.erasing`).
+                + (model.asksBeforeConnecting ? " This connects straight to the server." : "")
         }
     }
 }
@@ -363,6 +365,11 @@ struct BurnSheet: View {
                     .font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.text)
                     .fixedSize(horizontal: false, vertical: true)
                 BurnPoints()
+                if model.asksBeforeConnecting {
+                    Text("Burning connects this iPhone straight to the server, which sees its IP address.")
+                        .font(.system(size: 14)).foregroundStyle(Ink.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 BurnConfirmField(confirm: $confirm)
                 if let problem {
                     ProblemText(problem)
@@ -458,7 +465,23 @@ struct LockedLeaveSheet: View {
     @State private var working = false
     @State private var problem: String?
 
+    /// Someone who used Tor in an older build is asked before this connects to anything.
+    @State private var asking = Connection.asksFirst
+    @State private var agreed = false
+    @Environment(\.dismiss) private var dismiss
+
     var body: some View {
+        if asking {
+            ConnectionNotice(agree: { agreed = true; withAnimation(.smooth) { asking = false } },
+                             later: { dismiss() })
+                .background(Ink.base)
+                .preferredColorScheme(Ink.scheme)
+        } else {
+            choices
+        }
+    }
+
+    private var choices: some View {
         SheetBody(width: 460) {
             VStack(alignment: .leading, spacing: 18) {
                 SheetHeader(symbol: "flame.fill", title: "Burn or detach")
@@ -495,7 +518,7 @@ struct LockedLeaveSheet: View {
         problem = nil
         Task {
             do {
-                try await model.leaveFromLock(burning: burning, recoveryCode: code)
+                try await model.leaveFromLock(burning: burning, recoveryCode: code, agreed: agreed)
             } catch AppModel.LeaveError.wrongRecoveryCode {
                 problem = "That isn't the recovery code for the account on this iPhone. Check each word and try again."
             } catch AppModel.LeaveError.burnNotSaved {

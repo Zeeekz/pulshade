@@ -29,7 +29,6 @@ claim that every mechanism has been independently verified.
 
 - The device's OS and Secure Enclave are not compromised; iOS Data Protection and the Keychain work.
 - Apple's push service (APNs) is honest but *does* see push metadata (see "Out of scope").
-- Tor is not broken in real time; Arti is used correctly as built.
 - The user's contacts are not all colluding to reconstruct a conversation by comparing what they received.
 - Endpoints are not compromised: malware with the unlocked device can read what is on screen.
 
@@ -39,7 +38,7 @@ claim that every mechanism has been independently verified.
 |---|---|---|
 | Message content is readable only by the two ends | Double Ratchet with ChaCha20-Poly1305; X25519 + ML-KEM-768 handshake; per-message keys | `Ratchet.swift`, `Handshake.swift`, `Envelope*.swift` |
 | No sender identity on the wire | Sealed envelopes; sender bound inside the AEAD, not in the outer header | `EnvelopeCore.swift`, `EnvelopePQ.swift` |
-| The relay isn't told who is talking to whom | Random mailbox names, one circuit per persona/inbox, padded envelope sizes (with Tor on; on Fast the relay sees one IP address for all of a phone's personas and inboxes). Timing can still pair mailboxes over time, and a wake-up token ties one phone's mailboxes together (see protocol.md, section 6) | `Relay.swift`, `Tor.swift` |
+| The relay isn't told who is talking to whom | Random mailbox names, no sender on an envelope, padded envelope sizes. The relay sees one IP address for all of a phone's personas and inboxes, so a relay that recorded addresses could work it out. Timing can also pair mailboxes over time, and a wake-up token ties one phone's mailboxes together (see protocol.md, section 6) | `Relay.swift`, `Connection.swift` |
 | The relay can't read profiles, backups or files | Client-side sealing; files sealed with a key that travels only in the E2EE message | `Envelope*.swift`, `Blob.swift` |
 | A copied lock file can't be guessed off the device | Argon2id (128 MiB, 8 passes since lock file format 5) per guess, then each slot's key needs the Secure Enclave's answer for that passcode (an OPRF-style point multiplication), so every guess needs this device's chip; the whole file re-sealed with a rotating Keychain key. Without a Secure Enclave, Argon2id alone. Code running on the unlocked device can still guess. The Argon2id run for a guess needs only the salt, which is in the lock file, so it can be done on other computers, many at once; what has to happen on the phone is one Secure Enclave operation per guess, and how fast the chip does those has not been measured. So assume a 6-digit PIN (a million guesses) falls to that; a long passcode with letters is what holds. 6-digit PINs stay allowed, with a suggestion to use a longer passcode | `Vault.swift`, `LockStyle.swift` |
 | A phone taken during Detach or Burn holds nothing that opens the account (a Burn's sealed order stays until the relay confirms, 30 days at most, and shows that a Burn happened) | The vault, media and file keys are destroyed (or, for Detach from the lock screen, the lock file's key leaves the Keychain) before any relay request; the relay work runs from memory, and a wipe-due mark makes the next launch finish a wipe cut short | `AppModel.swift` (`wipeDiskFirst`, `detach`, `burn`), `Vault.swift` (`holdFileKeys`) |
@@ -56,7 +55,7 @@ claim that every mechanism has been independently verified.
   and a random one-time code), but the token and timing are visible to Apple, and Apple can tell a call from a message.
   A wake-up leaves the relay a random few seconds after the mail that caused it (longer for a group and for a
   stranger's request), which blurs the timing and does not hide it. Push stops when notifications are turned off (there is no separate switch); the app documents this rather than claiming otherwise.
-- **Traffic analysis by a global observer.** Sizes are padded and, with Tor on, Tor hides the address, but timing and
+- **Traffic analysis by a global observer.** Sizes are padded, but addresses, timing and
   volume can still say "someone is active".
 - **A compromised endpoint.** Malware, a keylogger or someone reading an unlocked screen is outside the
   cryptographic guarantees. Decoy/panic passcodes address coercion, not live compromise.
@@ -78,7 +77,7 @@ claim that every mechanism has been independently verified.
   device has not been tested; it would also need the old file's bytes from the flash and the passcode.
 - **A swapped @handle is detected, not prevented.** Every change to a name is a signed, public link in the record,
   so a swap shows to the name's owner (whose phone reads every change) and to anyone on the same record. No outside
-  witnesses are configured yet. Until they are, a relay that can tell one device from another (on Fast it sees the IP
+  witnesses are configured yet. Until they are, a relay that can tell one device from another (it sees the IP
   address) could keep a separate record for that device; that is found only when a friend's fingerprint is compared.
   Someone who trusts a looked-up name at once, has no friends on Pulshade to compare with, and never checks a safety
   number can still be misled.

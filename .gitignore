@@ -9,7 +9,5 @@ ios/build/
 ios/simbuild
 ios/Local.xcconfig
 Pulshade.xcodeproj/
-tor/target/
-tor/build/
 website/
 ios/name-check.txt

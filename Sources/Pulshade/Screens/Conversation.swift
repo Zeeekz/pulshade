@@ -146,7 +146,6 @@ struct ConversationView: View {
                 if draft.isEmpty { draft = model.draft(for: id) }
                 model.openConversation = id
                 model.markRead(id)
-                model.readySendLane(for: id)
                 #if DEBUG
                 // Screenshots: PULSHADE_DEMO_INFO=1 opens the chat's details.
                 if AppModel.demoRequested, ProcessInfo.processInfo.environment["PULSHADE_DEMO_INFO"] != nil { showInfo = true }

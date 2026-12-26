@@ -1617,6 +1617,15 @@ enum PendingPrivacy {
 }
 
 extension SecuritySettings {
+    /// For someone who used Tor and has agreed to connect directly. What Tor kept off, whatever the switches said, stays off
+    /// until it is turned on: link previews visit websites from this phone, and collecting mail while the phone is locked
+    /// connects by itself.
+    mutating func leaveTor() {
+        usedTor = false
+        linkPreviews = false
+        if lockedDeliveryChoice == nil { lockedDeliveryChoice = false }
+    }
+
     /// The settings the sign-up screen offers, copied from what was chosen there.
     mutating func adopt(_ c: SecuritySettings) {
         readReceipts = c.readReceipts
@@ -1716,13 +1725,9 @@ struct SecuritySettings: Codable, Equatable {
     /// Say what saving a photo or video out of Pulshade means before it's saved (`SaveWarning`), until "Don't ask
     /// again" is chosen.
     var warnBeforeSaving = true
-    /// Reach the relay over Tor, so it never sees your IP address. On, unless this build's relay is on your own
-    /// network, which Tor can't reach.
-    var tor = SecuritySettings.torByDefault
-    /// When Tor was last switched on, and whether it's been on since the account was made: what the warning
-    /// about switching it off can truthfully say.
-    var torSince: Date?
-    var torFromStart = false
+    /// This account reached the relay over Tor in a build that had it, and hasn't agreed to connect directly yet: nothing
+    /// connects until it has (`Connection`). Read from the switch those builds saved, `tor`.
+    var usedTor = false
     /// Keep a sealed copy of your profile, contacts, groups, handles, settings and chat keys (never messages) on the relay, so Detach
     /// can be an instant wipe and your recovery code still brings them back. The relay can't open it.
     var keepBackup = true
@@ -1743,27 +1748,21 @@ struct SecuritySettings: Codable, Equatable {
         value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : range.upperBound
     }
     /// Let the notification helper tell the relay a wake-up reached this iPhone while it's locked, so friends get their
-    /// second tick (see `LockedDelivery`). It holds no keys (from build 24), so nil (never chosen) means on with the
-    /// fast connection. It never runs on Tor (`AppModel.lockedDeliveryOn` checks), whatever is chosen here, and turning
-    /// Tor on doesn't change the choice: turned off again, the setting is as it was.
+    /// second tick (see `LockedDelivery`). It holds no keys (from build 24), so nil (never chosen) means on. It never
+    /// runs before the person has agreed to connect (`AppModel.lockedDeliveryOn` checks), whatever is chosen here.
     /// Saved under a new name from build 25: builds before it saved "off" whenever Tor had been on, and before 24 (when
     /// the helper held keys) by default, so nearly every phone that had used either kept it off without anyone choosing.
     var lockedDeliveryChoice: Bool?
     /// `lockedDeliveryChoice` as it stands, for the switch.
     var lockedDeliveryChosen: Bool {
-        get { lockedDeliveryChoice ?? !tor }
+        get { lockedDeliveryChoice ?? true }
         set { lockedDeliveryChoice = newValue }
     }
 
     /// A new account's settings.
-    init() {
-        torSince = tor ? Date() : nil
-        torFromStart = tor
-    }
+    init() {}
 
-    static var torByDefault: Bool {
-        !(URL(string: AppData.defaultRelay)?.host().map(Invite.isLocal) ?? true)
-    }
+    private enum Older: String, CodingKey { case tor }
 
     /// Tolerates settings added after a vault was written.
     init(from decoder: Decoder) throws {
@@ -1789,9 +1788,10 @@ struct SecuritySettings: Codable, Equatable {
         messagesFrom = (try? c.decodeIfPresent(MessagesFrom.self, forKey: .messagesFrom)) ?? d.messagesFrom
         holdNewDevices = try c.decodeIfPresent(Bool.self, forKey: .holdNewDevices) ?? d.holdNewDevices
         onlineStatus = try c.decodeIfPresent(Bool.self, forKey: .onlineStatus) ?? d.onlineStatus
-        tor = try c.decodeIfPresent(Bool.self, forKey: .tor) ?? d.tor
-        torSince = try c.decodeIfPresent(Date.self, forKey: .torSince)
-        torFromStart = try c.decodeIfPresent(Bool.self, forKey: .torFromStart) ?? false
+        // The builds with Tor saved `tor`. Neither is in data from before there was a switch, when Tor was always on.
+        let older = try decoder.container(keyedBy: Older.self)
+        usedTor = try c.decodeIfPresent(Bool.self, forKey: .usedTor) ?? older.decodeIfPresent(Bool.self, forKey: .tor)
+            ?? Connection.torWasOnByDefault
         keepBackup = try c.decodeIfPresent(Bool.self, forKey: .keepBackup) ?? d.keepBackup
         lockHold = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .lockHold) ?? d.lockHold, to: Self.lockHoldRange)
         detachHold = Self.clamp(try c.decodeIfPresent(Double.self, forKey: .detachHold) ?? d.detachHold, to: Self.leaveHoldRange)
@@ -1915,7 +1915,9 @@ struct AppData: Codable {
     /// them and then sends them again without their picture or sound, so it has to refuse the data.
     /// `Message.resentAt` and `resends` came without a bump on purpose: a build before them only loses its place in the
     /// resend timetable, and a bump would lock out anyone who ends up back on that build.
-    static let currentFormat = 35
+    /// 36: whether the account is still waiting for a yes to connect directly (`SecuritySettings.usedTor`, in place of `tor`,
+    /// `torSince` and `torFromStart`). A build before doesn't know it, and would go over Tor.
+    static let currentFormat = 36
     var profile = Profile()
     var contacts: [Contact] = []
     var invites: [OpenInvite] = []
@@ -2077,7 +2079,7 @@ struct AppData: Codable {
     var groupRenewAfter: Date?
     /// The last posts of groups deleted or left on this device (the owner's "deleted", a member's "left", and anything
     /// still waiting to go), kept after the group itself is gone and tried with the rest of the outbox until they're on
-    /// the relay, for a week at most. Without them one failed try (Tor still connecting, say) meant nobody was told.
+    /// the relay, for a week at most. Without them one failed try (no signal, say) meant nobody was told.
     var partingPosts: [PartingPost] = []
     /// Envelopes from a friend this device can't open yet: their keys, or the device that sent them, haven't arrived (a
     /// hello still in another mailbox, say). Kept here, sealed as they came, instead of on the relay (where they'd be
@@ -2120,14 +2122,14 @@ struct AppData: Codable {
 
     /// The relay new identities use. A build can set `PulshadeRelay` in its Info.plist (a development
     /// build can point at the relay on your computer); otherwise it's a relay on this machine.
-    /// The same relay's ordinary https address, used when Tor is off. Nil until the relay has one, and while it
-    /// hasn't, Tor can't be switched off: an onion address can only be reached over Tor.
+    /// The relay's https address, the one Pulshade connects to. Nil in a build with a relay of its own, which is reached at
+    /// `defaultRelay` itself.
     static var directRelay: String? {
         #if DEBUG
         if let test = ProcessInfo.processInfo.environment["PULSHADE_TEST_RELAY_DIRECT"] { return Invite.validRelay(test) }
         #endif
         guard let configured = Bundle.main.object(forInfoDictionaryKey: "PulshadeRelayDirect") as? String,
-              let relay = Invite.validRelay(configured), let url = URL(string: relay), !Tor.isOnion(url) else { return nil }
+              let relay = Invite.validRelay(configured), !Invite.isOnion(relay) else { return nil }
         return relay
     }
 
@@ -2141,8 +2143,8 @@ struct AppData: Codable {
         return Invite.validRelay(configured) ?? "http://127.0.0.1:7878"
         #else
         if let relay = Invite.validRelay(configured) { return relay }
-        // A release app bundle with no usable relay would fall back to this machine and leave Tor off by default: the
-        // exact anonymity failure this setting exists to prevent. Stop rather than quietly connect direct. (A test
+        // A release app bundle with no usable relay would fall back to this machine. Stop rather than run on
+        // with a server that isn't there. (A test
         // run or a command-line binary has no `.app` bundle; it keeps the local fallback.)
         guard Bundle.main.bundleURL.pathExtension != "app" else {
             preconditionFailure("PulshadeRelay is missing or invalid in this build")
@@ -2188,7 +2190,12 @@ struct AppData: Codable {
         chatBackground = (try? c.decodeIfPresent(ChatBackground.self, forKey: .chatBackground)) ?? ChatBackground()
         relay = try c.decodeIfPresent(String.self, forKey: .relay) ?? AppData.defaultRelay
         inviteRelay = try c.decodeIfPresent(String.self, forKey: .inviteRelay)
-        security = try c.decodeIfPresent(SecuritySettings.self, forKey: .security) ?? SecuritySettings()
+        // Settings that couldn't be read say nothing of whether Tor was on, so whoever may have used it is asked.
+        security = try c.decodeIfPresent(SecuritySettings.self, forKey: .security) ?? {
+            var unknown = SecuritySettings()
+            unknown.usedTor = Connection.torWasOnByDefault
+            return unknown
+        }()
         decoySeed = try c.decodeIfPresent(Data.self, forKey: .decoySeed)
         deviceID = try c.decodeIfPresent(Data.self, forKey: .deviceID) ?? .random(16)
         deviceKey = try c.decodeIfPresent(Data.self, forKey: .deviceKey)

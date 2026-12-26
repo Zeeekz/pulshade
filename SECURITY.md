@@ -25,7 +25,7 @@ Anything that breaks a promise the README makes, for example:
 
 - reading messages, calls, files or stored data without the keys
 - forging or replaying messages, or impersonating someone
-- linking identities, personas or devices to each other, or revealing someone's IP address while Tor is on
+- linking identities, personas or devices to each other, or showing someone's IP address to the people they talk to
 - telling whether a decoy or panic passcode is set up
 - the relay learning more than it should, accepting admin actions it shouldn't, or losing other people's messages
 - recovering anything after Lock, Detach or Burn that should be gone
