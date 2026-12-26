@@ -1,4 +1,4 @@
-# What's New in 1.2 (build 31)
+# What's New in 1.2 (build 33)
 
 For the App Store "What's New" box and the TestFlight notes. Plain words, no internals.
 
