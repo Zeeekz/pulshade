@@ -40,7 +40,7 @@ struct FileBubble: View {
         Button(action: tap) {
             HStack(spacing: 10) {
                 ZStack {
-                    Circle().fill(mine ? AnyShapeStyle(Ink.onBubble.opacity(0.9)) : AnyShapeStyle(theme.accent))
+                    Circle().fill(mine ? AnyShapeStyle(Ink.onBubble.opacity(0.9)) : AnyShapeStyle(theme.fill))
                     if let progress {
                         Circle().trim(from: 0, to: max(0.03, progress))
                             .stroke(mine ? Ink.bubble : Ink.onAccent, style: .init(lineWidth: 2.5, lineCap: .round))

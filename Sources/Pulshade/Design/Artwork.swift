@@ -259,7 +259,7 @@ struct PulseMark: View {
 
     /// `phase` runs 0...1 once per beat: the trace draws in, the spike thumps, then the trace fades from the start.
     private func mark(phase: Double?) -> some View {
-        let line = size * 0.087
+        let line = size * 0.095
         let head = phase.map { min(1, $0 / 0.5) } ?? 1
         let tail = phase.map { max(0, ($0 - 0.55) / 0.4) } ?? 0
         // The spike sits a little before the middle of the beat's length.
@@ -274,16 +274,17 @@ struct PulseMark: View {
                     .opacity(ripple > 0 ? 1 : 0)
             }
             ZStack {
-                MarkBubble().fill(theme.markGradient)
+                MarkBubble().fill(theme.markBubble)
+                MarkBubble().stroke(theme.markBubble, style: StrokeStyle(lineWidth: size * 0.05, lineJoin: .round))
                 if phase != nil {
                     // A faint resting line so the mark always reads, with the live trace on top.
                     PulseLine()
-                        .stroke(Ink.mark.opacity(0.22), style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+                        .stroke(theme.markPulse.opacity(0.28), style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
                         .frame(width: size * 0.667, height: size * 0.45)
                 }
                 PulseLine()
                     .trim(from: tail, to: head)
-                    .stroke(Ink.mark, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
+                    .stroke(theme.markPulse, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
                     .frame(width: size * 0.667, height: size * 0.45)
             }
             .frame(width: size, height: size)

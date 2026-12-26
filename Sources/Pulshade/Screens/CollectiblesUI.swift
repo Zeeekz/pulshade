@@ -342,7 +342,7 @@ struct ShowcasePicker: View {
                                                 Text("\(index + 1)")
                                                     .font(.system(size: 11, weight: .bold)).foregroundStyle(Ink.onAccent)
                                                     .frame(width: 22, height: 22)
-                                                    .background(theme.accent, in: .circle)
+                                                    .background(theme.fill, in: .circle)
                                                     .padding(6)
                                             }
                                         }

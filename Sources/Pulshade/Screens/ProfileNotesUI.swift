@@ -129,7 +129,7 @@ struct NoteReaderSheet: View {
                     Text(working ? "Unlocking…" : "Unlock").font(.system(size: 16, weight: .semibold))
                 }
                 .foregroundStyle(Ink.onAccent).frame(maxWidth: .infinity, minHeight: 48)
-                .background(theme.accent, in: .capsule)
+                .background(theme.fill, in: .capsule)
                 .opacity(password.isEmpty || working ? 0.4 : 1)
             }
             .buttonStyle(.plain)
@@ -390,7 +390,7 @@ struct NoteEditSheet: View {
                 Text(label).font(.system(size: 16, weight: .semibold))
             }
             .foregroundStyle(Ink.onAccent).frame(maxWidth: .infinity, minHeight: 48)
-            .background(theme.accent, in: .capsule)
+            .background(theme.fill, in: .capsule)
             .opacity(enabled ? 1 : 0.35)
         }
         .buttonStyle(.plain)

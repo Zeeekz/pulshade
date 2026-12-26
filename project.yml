@@ -109,8 +109,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen:
-          UIColorName: ""
-        UIUserInterfaceStyle: Dark
+          # White, or near black when the phone is in Dark mode. Once open, the app follows its own theme.
+          UIColorName: LaunchBackground
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSHumanReadableCopyright: Built by Zeekz
         # Pulshade has its own end-to-end encryption (Double Ratchet, X25519, ML-KEM-768) built on standard algorithms.

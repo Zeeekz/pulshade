@@ -56,7 +56,7 @@ struct ScheduleSheet: View {
                     } label: {
                         Text("Schedule").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.onAccent)
                             .frame(maxWidth: .infinity).frame(height: 48)
-                            .background(theme.accent, in: .rect(cornerRadius: 12, style: .continuous))
+                            .background(theme.fill, in: .rect(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }

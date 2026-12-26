@@ -943,7 +943,7 @@ private struct ChatList: View {
                 .font(.system(size: 14, weight: .bold).monospacedDigit())
                 .foregroundStyle(Ink.onAccent)
                 .frame(minWidth: 30, minHeight: 30)
-                .background(theme.accent, in: .circle)
+                .background(theme.fill, in: .circle)
                 .contentTransition(.numericText())
                 .padding(.trailing, 6)
                 .accessibilityLabel("\(chats.count) selected")
@@ -1092,7 +1092,7 @@ private struct ChatList: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(Ink.onAccent.opacity(0.85))
                         .padding(.horizontal, 7).frame(minWidth: 21, minHeight: 21)
-                        .background(unread > 0 ? theme.accent : Ink.faint, in: .capsule)
+                        .background(unread > 0 ? theme.fill : Ink.faint, in: .capsule)
                 }
             }
             .padding(.horizontal, 10)
@@ -1126,7 +1126,7 @@ private struct ChatList: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(Ink.onAccent.opacity(0.85))
                     .padding(.horizontal, 7).frame(minWidth: 21, minHeight: 21)
-                    .background(theme.accent, in: .capsule)
+                    .background(theme.fill, in: .capsule)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 11)
@@ -1275,7 +1275,7 @@ struct ChatRow: View {
                             if picked == false { Circle().strokeBorder(theme.accent.opacity(0.55), lineWidth: 2).padding(-5) }
                         }
                     // The picture turns over to a tick when the chat is picked.
-                    Circle().fill(theme.accent)
+                    Circle().fill(theme.fill)
                         .overlay {
                             Image(systemName: "checkmark").font(.system(size: avatarSize * 0.38, weight: .bold)).foregroundStyle(Ink.onAccent)
                         }
@@ -1353,7 +1353,7 @@ struct ChatRow: View {
                             .font(.system(size: stampSize, weight: .semibold))
                             .foregroundStyle(Ink.onAccent.opacity(0.85))
                             .padding(.horizontal, 7).frame(minWidth: 21, minHeight: 21)
-                            .background(c.muted ? Ink.faint : theme.accent, in: .capsule)
+                            .background(c.muted ? Ink.faint : theme.fill, in: .capsule)
                     }
                 }
             }
@@ -1473,7 +1473,7 @@ private struct PersonaSwitcher: View {
                 Spacer()
                 if unread > 0 {
                     Text("\(unread)").font(.system(size: 10, weight: .bold)).foregroundStyle(Ink.onAccent)
-                        .padding(.horizontal, 6).frame(height: 17).background(theme.accent, in: .capsule)
+                        .padding(.horizontal, 6).frame(height: 17).background(theme.fill, in: .capsule)
                 }
                 if active { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(theme.accent) }
             }

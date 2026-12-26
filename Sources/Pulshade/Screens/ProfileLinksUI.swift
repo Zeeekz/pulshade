@@ -260,7 +260,7 @@ struct AddLinkSheet: View {
             } label: {
                 Text("Save").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.onAccent)
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(theme.accent, in: .capsule)
+                    .background(theme.fill, in: .capsule)
                     .opacity(result == nil ? 0.35 : 1)
             }
             .buttonStyle(.plain)

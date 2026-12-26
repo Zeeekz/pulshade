@@ -267,7 +267,7 @@ extension ConversationInfo {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(Ink.onAccent)
                                 .padding(.horizontal, 14).padding(.vertical, 8)
-                                .background(theme.accent, in: .capsule)
+                                .background(theme.fill, in: .capsule)
                         }
                         .buttonStyle(.plain)
                     }

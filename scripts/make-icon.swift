@@ -1,15 +1,18 @@
-// Renders the Pulshade app icon: swift scripts/make-icon.swift
+// Renders the Pulshade app icons: swift scripts/make-icon.swift
+// A round speech bubble with a heartbeat in it. Two versions, which iOS picks between: a dark bubble on turquoise, and
+// for Dark mode a white bubble on turquoise running into violet. Flat colour, nothing else.
 import SwiftUI
 import AppKit
 
-func c(_ hex: UInt32, _ a: Double = 1) -> Color {
-    Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255, opacity: a)
+func c(_ hex: UInt32) -> Color {
+    Color(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
 }
+let ink = c(0x0D1117), teal = c(0x40E0D0)
 
 /// One clean heartbeat: flat, a single sharp spike, flat again.
 struct Beat: Shape {
     func path(in r: CGRect) -> Path {
-        let pts: [(CGFloat, CGFloat)] = [(0, 0.5), (0.3, 0.5), (0.42, 0.06), (0.58, 0.94), (0.7, 0.5), (1, 0.5)]
+        let pts: [(CGFloat, CGFloat)] = [(0, 0.5), (0.3444, 0.5), (0.4132, 0), (0.573, 0.9811), (0.6749, 0.5), (1, 0.5)]
         var p = Path()
         for (i, pt) in pts.enumerated() {
             let q = CGPoint(x: r.minX + pt.0 * r.width, y: r.minY + pt.1 * r.height)
@@ -22,66 +25,59 @@ struct Beat: Shape {
 /// A round speech bubble with a short tail at the bottom left.
 struct Bubble: Shape {
     func path(in r: CGRect) -> Path {
-        let circle = Path(ellipseIn: r)
         var tail = Path()
         tail.move(to: CGPoint(x: r.minX + r.width * 0.10, y: r.minY + r.height * 0.64))
         tail.addLine(to: CGPoint(x: r.minX + r.width * 0.02, y: r.minY + r.height * 0.98))
         tail.addLine(to: CGPoint(x: r.minX + r.width * 0.38, y: r.minY + r.height * 0.92))
         tail.closeSubpath()
-        return circle.union(tail)
+        return Path(ellipseIn: r).union(tail)
     }
 }
 
 struct Icon: View {
-    /// iOS icons are full squares (iOS rounds the corners itself) with no transparency.
-    var bleed = false
-    let ink = c(0x0A0A0F), teal = c(0x2EF2C8), violet = c(0x6A5CFF)
+    var dark = false
+    /// iOS wants a full square and rounds the corners itself.
+    var bleed = true
 
     var body: some View {
         let side: CGFloat = bleed ? 1024 : 824
-        let scale = side / 1024
+        let background = dark
+            ? AnyShapeStyle(LinearGradient(colors: [c(0x45E6D2), c(0x6F7DFF)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            : AnyShapeStyle(teal)
+        let pulse = dark
+            ? AnyShapeStyle(LinearGradient(colors: [teal, c(0x6A78FF)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            : AnyShapeStyle(teal)
+        let bubble: Color = dark ? .white : ink
         ZStack {
-            RoundedRectangle(cornerRadius: bleed ? 0 : 186, style: .continuous)
-                .fill(LinearGradient(colors: [c(0x1A1A24), ink], startPoint: .top, endPoint: .bottom))
-                .overlay {
-                    ZStack {
-                        Bubble()
-                            .fill(LinearGradient(colors: [teal, violet], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 600, height: 600)
-                        // The pulse, cut out of the bubble in the background colour.
-                        Beat()
-                            .stroke(ink, style: StrokeStyle(lineWidth: 52, lineCap: .round, lineJoin: .round))
-                            .frame(width: 400, height: 270)
-                    }
-                    .offset(x: 12, y: -6)
-                    .scaleEffect(scale)
-                }
-                .overlay {
-                    // A hairline of light along the top edge, as on Apple's own icons.
-                    RoundedRectangle(cornerRadius: 186, style: .continuous)
-                        .strokeBorder(LinearGradient(colors: [.white.opacity(0.14), .clear], startPoint: .top, endPoint: .center),
-                                      lineWidth: 2)
-                        .opacity(bleed ? 0 : 1)
-                }
-                .frame(width: side, height: side)
-                .shadow(color: .black.opacity(bleed ? 0 : 0.4), radius: 20, y: 12)
+            RoundedRectangle(cornerRadius: bleed ? 0 : 186, style: .continuous).fill(background)
+            ZStack {
+                Bubble().fill(bubble)
+                // A thin outline in the same colour rounds off the tip of the tail.
+                Bubble().stroke(bubble, style: StrokeStyle(lineWidth: 32, lineJoin: .round))
+                Beat()
+                    .stroke(pulse, style: StrokeStyle(lineWidth: dark ? 60 : 56, lineCap: .round, lineJoin: .round))
+                    .frame(width: 441, height: 256)
+            }
+            .frame(width: 585, height: 585)
+            .offset(x: 10, y: -6)
+            .scaleEffect(side / 1024)
         }
+        .frame(width: side, height: side)
         .frame(width: 1024, height: 1024)
     }
 }
 
-@MainActor func render(_ size: Int, bleed: Bool = false) -> Data {
-    let renderer = ImageRenderer(content: Icon(bleed: bleed))
-    renderer.isOpaque = bleed
-    renderer.scale = CGFloat(size) / 1024
-    let cg = renderer.cgImage!
-    return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])!
+@MainActor func render(_ icon: Icon) -> Data {
+    let renderer = ImageRenderer(content: icon)
+    renderer.isOpaque = icon.bleed
+    renderer.scale = 1
+    return NSBitmapImageRep(cgImage: renderer.cgImage!).representation(using: .png, properties: [:])!
 }
 
 MainActor.assumeIsolated {
-    try! render(1024).write(to: URL(fileURLWithPath: "Resources/AppIcon.png"))
-    let iosIcon = URL(fileURLWithPath: "ios/Assets.xcassets/AppIcon.appiconset/AppIcon.png")
-    try? FileManager.default.createDirectory(at: iosIcon.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try! render(1024, bleed: true).write(to: iosIcon)
-    print("Wrote Resources/AppIcon.png and the iPhone icon")
+    try! render(Icon(bleed: false)).write(to: URL(fileURLWithPath: "Resources/AppIcon.png"))
+    let set = URL(fileURLWithPath: "ios/Assets.xcassets/AppIcon.appiconset")
+    try! render(Icon()).write(to: set.appendingPathComponent("AppIcon.png"))
+    try! render(Icon(dark: true)).write(to: set.appendingPathComponent("AppIconDark.png"))
+    print("Wrote Resources/AppIcon.png and the two iPhone icons")
 }

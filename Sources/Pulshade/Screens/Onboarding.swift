@@ -923,7 +923,7 @@ private struct StrengthBar: View {
         GeometryReader { geo in
             Capsule().fill(Ink.raised)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(theme.accent).frame(width: geo.size.width * score)
+                    Capsule().fill(theme.fill).frame(width: geo.size.width * score)
                         .animation(.snappy, value: score)
                 }
         }

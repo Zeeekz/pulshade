@@ -239,7 +239,8 @@ final class AppModel {
 
     /// The colour theme isn't secret, so it's mirrored outside the vault to tint the lock screen.
     var theme: Theme {
-        Theme.named(phase == .unlocked ? data.theme : UserDefaults.standard.string(forKey: "pulshade.theme") ?? "")
+        Theme.named(phase == .unlocked ? data.theme
+            : UserDefaults.standard.string(forKey: "pulshade.theme") ?? (phase == .welcome ? Theme.light.id : ""))
     }
 
     init(vault: Vault = .standard, watchSystem: Bool = true) {
@@ -1362,6 +1363,8 @@ final class AppModel {
         // PULSHADE_DEMO_CONNECTING=1 shows the connecting strip, PULSHADE_DEMO_OFFLINE=1 the server-offline one.
         connecting = ProcessInfo.processInfo.environment["PULSHADE_DEMO_CONNECTING"] != nil
         relayUnreachable = ProcessInfo.processInfo.environment["PULSHADE_DEMO_OFFLINE"] != nil
+        // Otherwise the sample account looks connected, as it does in someone's hand.
+        link = connecting || relayUnreachable ? .offline : .online
         phase = .unlocked
     }
     #endif

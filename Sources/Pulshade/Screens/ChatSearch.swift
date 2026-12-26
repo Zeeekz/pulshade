@@ -132,7 +132,7 @@ struct ChatSearchResults: View {
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Ink.onAccent)
                         .frame(width: rowAvatar, height: rowAvatar)
-                        .background(theme.accent.opacity(0.85), in: .circle)
+                        .background(theme.fill.opacity(0.85), in: .circle)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Find @\(handle)").font(.system(size: rowTitle, weight: .semibold)).foregroundStyle(Ink.text)
                         Text("Everyone on PULSHADE, by exact username").font(.system(size: rowLine)).foregroundStyle(Ink.faint)

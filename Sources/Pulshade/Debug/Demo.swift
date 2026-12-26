@@ -36,8 +36,8 @@ extension AppModel {
                     agreementKey: id.card.agreement, sendID: Mailbox.make().sendID, receiveKey: Mailbox.make().receiveKey)
         }
         d.contacts = people
-        d.contacts[0].bio = "Night drives, film cameras. Portfolio at https://example.com"
-        d.contacts[0].handle = "kai_nights"
+        d.contacts[0].bio = "Film cameras and long walks. Photos at https://example.com"
+        d.contacts[0].handle = "kai_photos"
         d.contacts[0].color = 2
         let now = Date()
         func msg(_ who: Int?, _ text: String, _ minutesAgo: Double, _ status: MessageStatus = .delivered) -> Message {
@@ -53,19 +53,19 @@ extension AppModel {
         }
         d.conversations = [
             Conversation(kind: .direct, title: "Kai", members: [people[0].fingerprint], messages: [
-                msg(0, "you up?", 190), msg(nil, "always 🌙", 188, .read), msg(0, "found a spot with no cameras for the shoot", 120),
-                msg(0, "sending the pin later", 119), msg(nil, "perfect. bring the film camera", 30, .read),
-                msg(nil, "and the long lens", 29, .sent), msg(0, "deal ✦", 2),
+                msg(0, "morning!", 190), msg(nil, "morning ☀️", 188, .read), msg(0, "found the perfect spot for the picnic", 120),
+                msg(0, "sending you the pin", 119), msg(nil, "perfect. bring the film camera?", 30, .read),
+                msg(nil, "I'll do the snacks", 29, .sent), msg(0, "deal ✦", 2),
             ], unread: 1, disappearAfter: Disappear.day.rawValue),
-            Conversation(kind: .group, title: "Night Owls", members: [people[1].fingerprint, people[2].fingerprint, people[3].fingerprint], messages: [
+            Conversation(kind: .group, title: "Weekend crew", members: [people[1].fingerprint, people[2].fingerprint, people[3].fingerprint], messages: [
                 msg(1, "who's coming saturday", 300), msg(2, "me + juno", 290), msg(3, "yes!!", 289),
-                msg(nil, "I'll bring speakers", 200), msg(1, "legend", 199), msg(2, "dark mode only party", 12),
+                msg(nil, "I'll bring speakers", 200), msg(1, "legend", 199), msg(2, "picnic if it's sunny ☀️", 12),
             ], pinned: true, unread: 3),
-            Conversation(kind: .channel, title: "Drops", members: [people[4].fingerprint, people[5].fingerprint], messages: [
-                msg(nil, "New tracks every Friday. Only here.", 2000), msg(nil, "Vol. 3 is live", 60),
+            Conversation(kind: .channel, title: "Photo Club", members: [people[4].fingerprint, people[5].fingerprint], messages: [
+                msg(nil, "A new theme every Friday.", 2000), msg(nil, "This week: something yellow", 60),
             ]),
-            Conversation(kind: .broadcast, title: "Crew", members: Array(people.prefix(4).map(\.fingerprint)), messages: [
-                msg(nil, "Meet at 9. Bring nothing with your name on it.", 600, .sent),
+            Conversation(kind: .broadcast, title: "Family", members: Array(people.prefix(4).map(\.fingerprint)), messages: [
+                msg(nil, "Lunch at ours on Sunday, all welcome", 600, .sent),
             ]),
             Conversation(kind: .direct, title: "Wren", members: [people[4].fingerprint], messages: [
                 msg(4, "thanks for the invite", 3000), msg(nil, "anytime", 2990),
@@ -81,19 +81,19 @@ extension AppModel {
                                                    voice: VoiceNote(audio: Data(), duration: 14, levels: levels),
                                                    date: now.addingTimeInterval(-60), status: .delivered,
                                                    expiresAt: now.addingTimeInterval(86_000)))
-        d.conversations[0].messages.append(msg(nil, "🌙✨", 0.5))
+        d.conversations[0].messages.append(msg(nil, "🧺☀️", 0.5))
         // A persona, a burner chat and a verified contact.
-        d.personas.append(Persona(seed: Identity.generate().seed, profile: Profile(name: "Ghost", color: 3)))
-        let burnerPersona = Persona(seed: Identity.generate().seed, profile: Profile(name: "Drift 4821", color: 5),
+        d.personas.append(Persona(seed: Identity.generate().seed, profile: Profile(name: "Work", color: 3)))
+        let burnerPersona = Persona(seed: Identity.generate().seed, profile: Profile(name: "Selling 4821", color: 5),
                                     burnsAt: now.addingTimeInterval(5 * 3600 + 1234))
         d.personas.append(burnerPersona)
         let stranger = Identity.generate()
-        var strangerContact = Contact(fingerprint: stranger.fingerprint, name: "Haze 7710", signingKey: stranger.card.signing,
+        var strangerContact = Contact(fingerprint: stranger.fingerprint, name: "Robin", signingKey: stranger.card.signing,
                                       agreementKey: stranger.card.agreement, sendID: Mailbox.make().sendID)
         strangerContact.persona = burnerPersona.id
         strangerContact.color = 6
         d.contacts.append(strangerContact)
-        var burnerChat = Conversation(kind: .direct, title: "Haze 7710", members: [stranger.fingerprint], messages: [
+        var burnerChat = Conversation(kind: .direct, title: "Robin", members: [stranger.fingerprint], messages: [
             Message(sender: stranger.fingerprint, text: "still selling the synth?", date: now.addingTimeInterval(-900), status: .delivered),
             msg(nil, "yep, can meet tomorrow", 14),
         ])
@@ -104,11 +104,11 @@ extension AppModel {
         d.contacts[2].color = 4
         d.profile.color = 2
         d.profile.handle = "nova"
-        d.profile.bio = "night drives & film cameras"
+        d.profile.bio = "film cameras and good coffee"
         // Links, wallets and notes, so the profile screens have something in every part.
         d.profile.links = [ProfileLink.make(.website, from: "https://example.com"),
                            ProfileLink.make(.github, from: "https://github.com/example")].compactMap { $0 }
-        d.profile.notes = [ProfileNote(id: "a1b2c3d4e5f60718", title: "Where to find me", text: "Rooftops after midnight.")]
+        d.profile.notes = [ProfileNote(id: "a1b2c3d4e5f60718", title: "Where to find me", text: "The corner table by the window.")]
         d.contacts[0].links = [ProfileLink.make(.website, from: "https://example.com"),
                                ProfileLink.make(.instagram, from: "https://instagram.com/example"),
                                ProfileLink.make(.x, from: "https://x.com/example"),
@@ -117,7 +117,7 @@ extension AppModel {
                                ProfileNote(id: "1122334455667788", title: "Gear list", text: "Two bodies, one lens.")]
         d.contacts[0].nickname = "Kai ✦"
         // Two people asking to chat.
-        for (name, note, color) in [("Lumen", "saw your shots from the rooftop, insane", 1), ("Vex", "", 7)] {
+        for (name, note, color) in [("Lumen", "loved your photos from the coast!", 1), ("Vex", "", 7)] {
             let them = Identity.generate()
             let (_, hello) = try! Handshake.start()
             d.requests.append(FriendRequest(fingerprint: them.fingerprint,

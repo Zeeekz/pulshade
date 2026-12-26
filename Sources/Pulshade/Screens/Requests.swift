@@ -380,7 +380,7 @@ struct AnswerButtonStyle: ButtonStyle {
             .foregroundStyle(yes ? Ink.onAccent : Ink.text)
             .padding(.horizontal, 16)
             .frame(height: 36)
-            .background(yes ? theme.accent : Ink.raised, in: .capsule)
+            .background(yes ? theme.fill : Ink.raised, in: .capsule)
             .opacity(configuration.isPressed ? 0.7 : 1)
             .contentShape(.capsule)
     }

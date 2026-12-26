@@ -175,7 +175,7 @@ struct ProfileActionTile: View {
                 Image(systemName: symbol).font(.system(size: 20))
                     .foregroundStyle(prominent ? Ink.onAccent : Ink.text)
                     .frame(width: 52, height: 52)
-                    .background(prominent ? theme.accent : Ink.surface, in: .circle)
+                    .background(prominent ? theme.fill : Ink.surface, in: .circle)
                 Text(title).font(.system(size: 13))
                     .foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.8)
             }
@@ -200,7 +200,7 @@ struct ProfilePrimaryButton: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Ink.onAccent)
                 .frame(maxWidth: .infinity).frame(height: 50)
-                .background(theme.accent, in: .rect(cornerRadius: 14, style: .continuous))
+                .background(theme.fill, in: .rect(cornerRadius: 14, style: .continuous))
                 .contentShape(.rect(cornerRadius: 14))
         }
         .buttonStyle(PressScale())
@@ -544,7 +544,7 @@ struct ProfileTabs: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Ink.onAccent)
                         .padding(.horizontal, 16).frame(height: 36)
-                        .background(theme.accent, in: .capsule)
+                        .background(theme.fill, in: .capsule)
                         .padding(.top, 4)
                 }
             }

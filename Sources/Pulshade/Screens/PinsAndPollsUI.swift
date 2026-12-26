@@ -107,7 +107,7 @@ struct PollBody: View {
             if !showsResults, card.multiple {
                 // Until something is ticked the button is a pale outline of itself, with words that can still be read.
                 let ready = !ticked.isEmpty
-                let fill = mine ? Ink.onBubble : theme.accent
+                let fill = mine ? Ink.onBubble : theme.fill
                 Button { vote(ticked.sorted()) } label: {
                     Text("Vote")
                         .font(.system(size: 14, weight: .semibold))
@@ -332,7 +332,7 @@ struct PollComposer: View {
                     } label: {
                         Text("Send poll").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.onAccent)
                             .frame(maxWidth: .infinity).frame(height: 48)
-                            .background(theme.accent, in: .rect(cornerRadius: 12, style: .continuous))
+                            .background(theme.fill, in: .rect(cornerRadius: 12, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(card == nil)

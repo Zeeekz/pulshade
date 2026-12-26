@@ -309,7 +309,7 @@ struct HoldTimeControl: View {
 
     var body: some View {
         let current = mode.hold(in: model.data.security)
-        let tint = mode.tint(theme.accent)
+        let tint = mode.tint(theme.fill)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "timer").font(.system(size: 12, weight: .semibold))

@@ -782,7 +782,7 @@ struct ConversationView: View {
                                     .font(.system(size: 11, weight: .bold))
                                     .foregroundStyle(Ink.onAccent)
                                     .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
-                                    .background(theme.accent, in: .capsule)
+                                    .background(theme.fill, in: .capsule)
                                     .offset(x: 6, y: -6)
                             }
                         }
@@ -1358,7 +1358,7 @@ private struct ComposerContext: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Rectangle().fill(theme.accent).frame(width: 2).clipShape(.capsule)
+            Rectangle().fill(theme.fill).frame(width: 2).clipShape(.capsule)
             if let image, let ns = PlatformImage.checked(image) {
                 Image(platformImage: ns).resizable().scaledToFill().frame(width: 34, height: 34).clipShape(.rect(cornerRadius: 6))
             } else {
@@ -2217,7 +2217,7 @@ private struct VoiceBubble: View {
                     .controlSize(.small)
                     .tint(mine ? Ink.bubble : Ink.onAccent)
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(mine ? AnyShapeStyle(Ink.onBubble.opacity(0.9)) : AnyShapeStyle(theme.accent)))
+                    .background(Circle().fill(mine ? AnyShapeStyle(Ink.onBubble.opacity(0.9)) : AnyShapeStyle(theme.fill)))
                     .accessibilityLabel("Voice note, loading")
             } else {
             Button { player.toggle(note, id: id) } label: {
@@ -2225,7 +2225,7 @@ private struct VoiceBubble: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(mine ? AnyShapeStyle(Ink.bubble) : AnyShapeStyle(Ink.onAccent.opacity(0.85)))
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(mine ? AnyShapeStyle(Ink.onBubble.opacity(0.9)) : AnyShapeStyle(theme.accent)))
+                    .background(Circle().fill(mine ? AnyShapeStyle(Ink.onBubble.opacity(0.9)) : AnyShapeStyle(theme.fill)))
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
@@ -2291,7 +2291,7 @@ private struct AnonymiseChip: View {
             }
             .foregroundStyle(on ? Ink.onAccent : theme.accent)
             .padding(.horizontal, 12).padding(.vertical, 7)
-            .background(on ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.raised.opacity(0.95)), in: .capsule)
+            .background(on ? AnyShapeStyle(theme.fill) : AnyShapeStyle(Ink.raised.opacity(0.95)), in: .capsule)
             .overlay(Capsule().strokeBorder(on ? Color.clear : Ink.line))
             .contentShape(.capsule)
         }
@@ -2356,7 +2356,7 @@ private struct TypingDots: View {
             if !names.isEmpty {
                 HStack(spacing: 4) {
                     ForEach(0..<3) { i in
-                        Circle().fill(theme.accent).frame(width: 7, height: 7)
+                        Circle().fill(theme.fill).frame(width: 7, height: 7)
                             .phaseAnimator(Platform.reduceMotion ? [0.0] : [0.0, -5.0, 0.0]) { v, y in v.offset(y: y) } animation: { _ in
                                 .easeInOut(duration: 0.35).delay(Double(i) * 0.12)
                             }
@@ -2468,7 +2468,7 @@ struct LinkBadge: View {
         HStack(spacing: 7) {
             ZStack {
                 if online, !Platform.reduceMotion {
-                    Circle().fill(theme.accent).frame(width: 8, height: 8)
+                    Circle().fill(theme.fill).frame(width: 8, height: 8)
                         .phaseAnimator([1.0, 2.6]) { v, s in v.scaleEffect(s).opacity(2.8 - s) } animation: { _ in .easeOut(duration: 1.4) }
                 }
                 Circle().fill(online ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Color.orange)).frame(width: 8, height: 8)

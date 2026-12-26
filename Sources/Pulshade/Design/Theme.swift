@@ -8,10 +8,15 @@ struct Theme: Identifiable, Equatable {
     let colors: [Color]
     let ink: Palette
 
+    /// The accent for text, icons and thin lines: dark enough to read on the theme's background.
     var accent: Color { colors[0] }
-    /// The two-tone accent of the PULSHADE mark. Only the mark uses it: everything else is one flat colour.
-    var markGradient: LinearGradient {
-        LinearGradient(colors: [colors[0], colors[0].mix(with: colors[1], by: 0.35)],
+    /// The accent as a filled shape (buttons, badges), with `Ink.onAccent` on top. Brighter than `accent` in Light.
+    var fill: Color { ink.fill }
+    /// The bubble of the PULSHADE mark: dark on a light theme, white on a dark one, like the app's two icons.
+    var markBubble: Color { scheme == .light ? .hex(0x0D1117) : .white }
+    /// The heartbeat in it.
+    var markPulse: LinearGradient {
+        LinearGradient(colors: scheme == .light ? [.hex(0x40E0D0), .hex(0x40E0D0)] : [.hex(0x40E0D0), .hex(0x6A78FF)],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
     }
     /// The full palette, kept for the logo and onboarding artwork.
@@ -22,24 +27,25 @@ struct Theme: Identifiable, Equatable {
     var wash: Color { colors[0].opacity(scheme == .light ? 0.12 : 0.14) }
 
     static let light = Theme(id: "light", name: "Light", scheme: .light,
-                             colors: [.hex(0x2F5FEA), .hex(0x6A4CFF), .hex(0x1FA8E8)],
+                             colors: [.hex(0x08756C), .hex(0x6A78FF), .hex(0x40E0D0)],
                              ink: Palette(void: .hex(0xFFFFFF), base: .hex(0xFFFFFF), surface: .hex(0xF4F4F7),
                                           raised: .hex(0xECECF0), hover: .hex(0xE2E2E8), line: .black.opacity(0.08),
                                           text: .black.opacity(0.88), dim: .black.opacity(0.6), faint: .black.opacity(0.52),
-                                          onAccent: .white, bubble: .hex(0x2F5FEA), onBubble: .white))
+                                          onAccent: .hex(0x0D1117), fill: .hex(0x40E0D0),
+                                          bubble: .hex(0x40E0D0), onBubble: .hex(0x0D1117)))
     static let dark = Theme(id: "dark", name: "Dark", scheme: .dark,
                             colors: [.hex(0x4FD8BC), .hex(0x6E63F2), .hex(0xA35BE6)],
                             ink: Palette(void: .hex(0x0D0D10), base: .hex(0x0D0D10), surface: .hex(0x1A1A1E),
                                          raised: .hex(0x232328), hover: .hex(0x2E2E34), line: .white.opacity(0.08),
                                          text: .white.opacity(0.94), dim: .white.opacity(0.64), faint: .white.opacity(0.5),
-                                         onAccent: .black, bubble: .hex(0x176B5D), onBubble: .white))
+                                         onAccent: .black, fill: .hex(0x4FD8BC), bubble: .hex(0x176B5D), onBubble: .white))
     /// Soft charcoal grays, a step lighter than Dark, with a chartreuse accent that pops against them.
     static let graphite = Theme(id: "graphite", name: "Graphite", scheme: .dark,
                                 colors: [.hex(0xC8F560), .hex(0x7FE3C4), .hex(0xF2C66E)],
                                 ink: Palette(void: .hex(0x1E2024), base: .hex(0x1E2024), surface: .hex(0x282A2F),
                                              raised: .hex(0x32353B), hover: .hex(0x3C4047), line: .white.opacity(0.09),
                                              text: .white.opacity(0.92), dim: .white.opacity(0.66), faint: .white.opacity(0.54),
-                                             onAccent: .hex(0x14170A), bubble: .hex(0x4C651A), onBubble: .white))
+                                             onAccent: .hex(0x14170A), fill: .hex(0xC8F560), bubble: .hex(0x4C651A), onBubble: .white))
 
     static let all: [Theme] = [light, dark, graphite]
 
@@ -56,9 +62,9 @@ struct Theme: Identifiable, Equatable {
 /// The colours of one theme's surfaces and text.
 struct Palette: Equatable {
     var void, base, surface, raised, hover, line, text, dim, faint: Color
-    /// Text and icons drawn on the accent.
-    var onAccent: Color
-    /// Your own messages, a deeper shade of the accent, and the text on them.
+    /// Text and icons drawn on `fill`, the accent as a filled shape.
+    var onAccent, fill: Color
+    /// Your own messages, a shade of the accent, and the text on them.
     var bubble, onBubble: Color
 }
 
@@ -94,8 +100,6 @@ enum Ink {
     static var bubble: Color { palette.bubble }
     static var onBubble: Color { palette.onBubble }
     static var scheme: ColorScheme { source().scheme }
-    /// The heartbeat cut through the logo, dark in every theme like the app icon.
-    static let mark = Color.hex(0x08080A)
 }
 
 /// Section title used at the top of each area.
@@ -161,7 +165,7 @@ struct GlowButtonStyle: ButtonStyle {
             .foregroundStyle(Ink.onAccent.opacity(0.85))
             .frame(minWidth: size, minHeight: size)
             .padding(.horizontal, 2)
-            .background(theme.accent, in: .rect(cornerRadius: size * 0.32))
+            .background(theme.fill, in: .rect(cornerRadius: size * 0.32))
             .opacity(enabled ? 1 : 0.4)
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
@@ -178,7 +182,7 @@ struct PrimaryButtonStyle: ButtonStyle {
             .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(Ink.onAccent.opacity(0.9))
             .frame(maxWidth: .infinity, minHeight: 50)
-            .background(theme.accent, in: .rect(cornerRadius: 14))
+            .background(theme.fill, in: .rect(cornerRadius: 14))
             .opacity(enabled ? (configuration.isPressed ? 0.85 : 1) : 0.4)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
@@ -237,7 +241,7 @@ struct BarButtonStyle: ButtonStyle {
             .font(.system(size: prominent ? size * 0.43 : 20, weight: prominent ? .semibold : .regular))
             .foregroundStyle(prominent ? AnyShapeStyle(Ink.onAccent.opacity(0.9)) : (tint ?? AnyShapeStyle(Ink.text)))
             .frame(width: size, height: size)
-            .background { if prominent { Circle().fill(theme.accent) } }
+            .background { if prominent { Circle().fill(theme.fill) } }
             .scaleEffect(configuration.isPressed ? 0.92 : 1)
             .opacity(enabled ? (configuration.isPressed && !prominent ? 0.5 : 1) : 0.4)
             .animation(.snappy(duration: 0.15), value: configuration.isPressed)

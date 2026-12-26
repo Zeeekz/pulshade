@@ -34,7 +34,7 @@ struct AvatarPicker: View {
                     .font(.system(size: size * 0.12, weight: .bold))
                     .foregroundStyle(Ink.onAccent.opacity(0.85))
                     .frame(width: size * 0.28, height: size * 0.28)
-                    .background(theme.accent, in: .circle)
+                    .background(theme.fill, in: .circle)
                     .overlay(Circle().strokeBorder(Ink.void, lineWidth: 3))
             }
         }
@@ -258,7 +258,7 @@ struct SymbolBadge: View {
             .font(.system(size: size * 0.5, weight: .bold))
             .foregroundStyle(Ink.onAccent.opacity(0.85))
             .frame(width: size, height: size)
-            .background(theme.accent, in: .circle)
+            .background(theme.fill, in: .circle)
             .overlay(Circle().strokeBorder(Ink.base, lineWidth: 2))
     }
 }

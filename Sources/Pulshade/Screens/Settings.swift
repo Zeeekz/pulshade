@@ -705,7 +705,7 @@ struct HandlesEditor: View {
                     if main && active.count > 1 {
                         Text("Main").font(.system(size: 10, weight: .bold)).foregroundStyle(Ink.onAccent)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(theme.accent, in: .capsule)
+                            .background(theme.fill, in: .capsule)
                     }
                 }
                 if model.data.nameAlerts?.contains(handle) == true {

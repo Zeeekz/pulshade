@@ -622,12 +622,12 @@ struct StatusTicks: View {
     }
 
     /// The blue of read ticks. A WhatsApp-like blue wherever the background allows; on your own bubble, whose colour
-    /// differs by theme, a light blue that stands apart from it.
+    /// differs by theme, a blue that stands apart from it.
     static func readBlue(_ theme: Theme, on backdrop: Backdrop) -> Color {
         switch backdrop {
         case .dark: .hex(0x53BDEB)
         case .plain: theme.scheme == .light ? .hex(0x0A84FF) : .hex(0x53BDEB)
-        case .bubble: theme.id == Theme.light.id ? .hex(0x9CF2FF) : .hex(0x7CD4FF)
+        case .bubble: theme.id == Theme.light.id ? .hex(0x1247C9) : .hex(0x7CD4FF)
         }
     }
 
@@ -1924,7 +1924,8 @@ struct AppData: Codable {
     var conversations: [Conversation] = []
     var stories: [Story] = []
     var outbox: [Outgoing] = []
-    var theme: String = Theme.dark.id
+    /// New accounts start in Light. Data saved before the theme was kept opens in Dark, as it always has.
+    var theme: String = Theme.light.id
     /// What sits behind the messages in every chat.
     var chatBackground = ChatBackground()
     var relay = AppData.defaultRelay
