@@ -235,7 +235,7 @@ no accounts, can't tell who is a child. If you think a child is using Pulshade, 
 If we change this policy we'll update the date above, add a line to the list below and tell people in the app's
 announcements. The code and documentation show what the app does at any time.
 
-- **Build 31:** Tor has been removed. Pulshade always connects straight to our server, so the server sees your IP
+- **Build 31 (1.2):** Tor has been removed. Pulshade always connects straight to our server, so the server sees your IP
   address. If you used Tor, the app tells you after the update and connects to nothing until you agree. Confirming
   a Burn counts as agreeing, and the app says so. Only the panic passcode doesn't wait: it asks the server to delete your
   backup and to stop waking this phone. Link previews stay off until you turn them on. What Tor kept on your phone, bridges included, is erased. The
