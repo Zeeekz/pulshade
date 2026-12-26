@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The Burn tab. At the top, what this phone holds right now. Then a slider picks Lock, Detach or Burn, and holding the
-/// ring for five seconds does it, so none can happen by a stray tap. Detach wipes this device once the hold completes
+/// The Burn tab. A slider picks Lock, Detach or Burn, and holding the
+/// ring for the time chosen in Privacy & Security does it, so none can happen by a stray tap. Detach wipes this device once the hold completes
 /// (after a few seconds at most spent telling contacts to clear their chats); Burn deletes the account everywhere.
 /// Below, Burn persona and the full Burn sheet (what Burn deletes, and burning only this device) still ask for BURN.
 struct LeaveView: View {
@@ -16,7 +16,6 @@ struct LeaveView: View {
         ScrollView {
             LeaveBody(mode: $mode, burning: $burning, burningPersona: $burningPersona)
             .padding(.horizontal, 16)
-            .padding(.top, 12)
             .padding(.bottom, 24)
             .frame(maxWidth: 600)
             .frame(maxWidth: .infinity)
@@ -40,53 +39,38 @@ struct LeaveBody: View {
     @State private var problem: String?
 
     var body: some View {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Burn").font(.system(size: 20, weight: .bold)).foregroundStyle(Ink.text)
-                LeaveStatusCard()
-                VStack(spacing: 16) {
-                    LeaveModeSlider(mode: $mode)
-                    HoldRing(mode: mode, duration: mode.hold(in: model.data.security), busy: model.detaching || burnWorking) { perform(mode) }
-                    if let problem {
-                        Text(problem).font(.system(size: 13, weight: .medium)).foregroundStyle(.red)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 320)
-                    }
-                    Text(branded: detail(mode))
-                        .font(.system(size: 14)).foregroundStyle(Ink.dim)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 320)
-                        .contentTransition(.opacity)
-                        .animation(.easeInOut(duration: 0.2), value: mode)
-                    if !model.data.security.holdTimesChosen {
-                        HoldTimeControl(mode: mode, done: {
-                            withAnimation(.snappy) { model.updateSecurity { $0.holdTimesChosen = true } }
-                        })
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                    }
+        VStack(spacing: 28) {
+            Text("Burn").font(.system(size: 18, weight: .bold)).foregroundStyle(Ink.text)
+                .frame(maxWidth: .infinity).frame(height: 52)
+            LeaveModeSlider(mode: $mode)
+            HoldRing(mode: mode, duration: mode.hold(in: model.data.security), busy: model.detaching || burnWorking) { perform(mode) }
+                .padding(.top, 20)
+            VStack(spacing: 12) {
+                if let problem {
+                    Text(problem).font(.system(size: 15, weight: .medium)).foregroundStyle(.red)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 22)
-                .padding(.horizontal, 16)
-                .background(Ink.surface, in: .rect(cornerRadius: 22))
-                .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Ink.line))
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("FOR GOOD").font(.system(size: 12, weight: .semibold)).tracking(0.6).foregroundStyle(Ink.faint)
-                        .padding(.leading, 4)
-                    VStack(spacing: 0) {
-                        if model.activePersona != nil {
-                            BurnRow(symbol: "flame", title: "Burn persona",
-                                    detail: "Delete \(model.activeProfile.displayName) for good.") { burningPersona = true }
-                            Divider().overlay(Ink.line).padding(.leading, 62)
-                        }
-                        BurnRow(symbol: "list.bullet", title: "What Burn deletes",
-                                detail: "Every detail, and burning only this phone.") { burning = true }
-                    }
-                    .background(Ink.surface, in: .rect(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.red.opacity(0.35)))
-                }
+                Text(branded: detail(mode))
+                    .font(.system(size: 16)).foregroundStyle(Ink.dim)
+                    .contentTransition(.opacity)
+                    .animation(.easeInOut(duration: 0.2), value: mode)
             }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: 320)
+            // Room for the longest of the three, so the rows below stay put as the slider moves.
+            .frame(minHeight: 100, alignment: .top)
+            VStack(spacing: 0) {
+                if model.activePersona != nil {
+                    Button { burningPersona = true } label: { MenuLine(symbol: "person.crop.circle.badge.xmark", title: "Burn this persona") }
+                        .buttonStyle(.plain)
+                    RowDivider(inset: 56)
+                }
+                Button { burning = true } label: { MenuLine(symbol: "list.bullet", title: "What Burn deletes") }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Also burns only this phone")
+            }
+            .background(Ink.surface, in: .rect(cornerRadius: 14))
+        }
     }
 
     private func perform(_ mode: LeaveMode) {
@@ -153,91 +137,8 @@ enum LeaveMode: CaseIterable {
     }
 }
 
-/// What a lock or detach would act on right now: chats, friends, messages, and how this phone protects them.
-private struct LeaveStatusCard: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
-
-    private var messageCount: Int { model.data.conversations.reduce(0) { $0 + $1.messages.count } }
-    /// Friends as the Contacts list shows them, across every persona, each person once: not people hidden from the
-    /// list (channel followers, removed friends still being told), requests not yet accepted, or your own devices.
-    private var friendCount: Int {
-        Set(model.data.contacts.filter { !$0.hidden && !$0.awaitingAcceptance && !$0.isSelf && $0.departing == nil }
-            .map(\.fingerprint)).count
-    }
-
-    private var autoLock: String {
-        let s = model.data.security
-        if s.lockImmediately { return "Instantly" }
-        if s.autoLockMinutes == 0 { return "Never" }
-        return s.autoLockMinutes < 60 ? "\(s.autoLockMinutes) min" : "\(s.autoLockMinutes / 60) h"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: "iphone.gen3").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.accent)
-                Text("On this phone").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.dim)
-                Spacer()
-                if model.activePersona != nil {
-                    Text(model.activeProfile.displayName)
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.dim)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Ink.raised, in: .capsule)
-                }
-            }
-            HStack(spacing: 0) {
-                stat(model.data.conversations.count, "Chats")
-                divider
-                stat(friendCount, "Friends")
-                divider
-                stat(messageCount, "Messages")
-            }
-            HStack(spacing: 8) {
-                chip(symbol: model.data.security.keepBackup ? "lock.icloud.fill" : "icloud.slash",
-                     title: model.data.security.keepBackup ? "Backup on" : "Backup off",
-                     on: model.data.security.keepBackup)
-                chip(symbol: "timer", title: "Auto-lock \(autoLock)", on: model.data.security.autoLockMinutes > 0 || model.data.security.lockImmediately)
-            }
-        }
-        .padding(16)
-        .background(
-            LinearGradient(colors: [theme.accent.opacity(Ink.scheme == .light ? 0.10 : 0.16), .clear],
-                           startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: .rect(cornerRadius: 20))
-        .background(Ink.surface, in: .rect(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Ink.line))
-    }
-
-    private var divider: some View {
-        Rectangle().fill(Ink.line).frame(width: 1, height: 30)
-    }
-
-    private func stat(_ value: Int, _ label: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value, format: .number.notation(.compactName))
-                .font(.system(size: 24, weight: .bold, design: .rounded)).foregroundStyle(Ink.text)
-                .contentTransition(.numericText())
-            Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.dim)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func chip(symbol: String, title: String, on: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
-            Text(title).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-        }
-        .foregroundStyle(on ? Ink.text : .orange)
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .frame(maxWidth: .infinity)
-        .background(on ? Ink.raised : Color.orange.opacity(0.12), in: .capsule)
-    }
-}
-
 /// Lock, Detach or Burn, as a three-stop slider: drag the knob or tap a stop.
 private struct LeaveModeSlider: View {
-    @Environment(\.theme) private var theme
     @Binding var mode: LeaveMode
     @State private var drag: CGFloat?
 
@@ -250,18 +151,17 @@ private struct LeaveModeSlider: View {
             let x = min(max(index * seg + (drag ?? 0), 0), seg * CGFloat(Self.modes.count - 1))
             let nearest = Self.modes[min(max(Int((x / seg).rounded()), 0), Self.modes.count - 1)]
             ZStack(alignment: .leading) {
-                Capsule().fill(Ink.raised)
+                Capsule().fill(Ink.surface)
                 Capsule()
-                    .fill(nearest.tint(theme.accent).gradient)
+                    .fill(Ink.hover)
                     .frame(width: seg)
+                    .padding(.vertical, 4)
                     .offset(x: x + 4)
-                    .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
                 HStack(spacing: 0) {
                     ForEach(Self.modes, id: \.self) { m in
-                        Label(m.title, systemImage: m.symbol)
-                            .font(.system(size: 14, weight: .semibold))
-                            .labelStyle(SliderLabelStyle())
-                            .foregroundStyle(nearest == m ? (m == .lock ? Ink.onAccent : Color.white) : Ink.dim)
+                        Text(m.title)
+                            .font(.system(size: 16, weight: nearest == m ? .semibold : .regular))
+                            .foregroundStyle(nearest == m ? Ink.text : Ink.dim)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .contentShape(.rect)
                             .onTapGesture { withAnimation(.snappy) { mode = m } }
@@ -275,7 +175,7 @@ private struct LeaveModeSlider: View {
                     .onEnded { _ in withAnimation(.snappy) { mode = nearest; drag = nil } }
             )
         }
-        .frame(height: 52)
+        .frame(height: 48)
         .frame(maxWidth: 360)
         .keepsSidewaysDrags("burn.mode")
         .sensoryFeedback(.selection, trigger: mode)
@@ -290,13 +190,7 @@ private struct LeaveModeSlider: View {
     }
 }
 
-private struct SliderLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 5) { configuration.icon; configuration.title }.lineLimit(1)
-    }
-}
-
-/// The big ring: press and hold for five seconds and it fills, counting down; let go early and it drains back.
+/// The big ring: press and hold and it fills, counting down; let go early and it drains back.
 private struct HoldRing: View {
     @Environment(\.theme) private var theme
     var mode: LeaveMode
@@ -315,24 +209,13 @@ private struct HoldRing: View {
 
     var body: some View {
         ZStack {
-            Circle()
-                .fill(RadialGradient(colors: [tint.opacity(holding ? 0.35 : 0.18), .clear],
-                                     center: .center, startRadius: 40, endRadius: 115))
-                .frame(width: 230, height: 230)
-                .animation(.easeInOut(duration: 0.3), value: holding)
-            Circle().stroke(Ink.line, lineWidth: 10).frame(width: 184, height: 184)
+            Circle().stroke(Ink.raised, lineWidth: 6).frame(width: 216, height: 216)
             Circle()
                 .trim(from: 0, to: progress)
-                .stroke(tint.gradient, style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                .stroke(tint, style: StrokeStyle(lineWidth: 6, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .frame(width: 184, height: 184)
-            Circle()
-                .fill(Ink.raised)
-                .overlay(Circle().strokeBorder(tint.opacity(0.35), lineWidth: 1))
-                .frame(width: 156, height: 156)
-                .scaleEffect(holding ? 0.94 : 1)
-                .animation(.spring(duration: 0.25), value: holding)
-            VStack(spacing: 6) {
+                .frame(width: 216, height: 216)
+            VStack(spacing: 8) {
                 if busy {
                     ProgressView().controlSize(.large).tint(tint)
                     Text(mode.working).font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.dim)
@@ -341,14 +224,14 @@ private struct HoldRing: View {
                         .font(.system(size: 52, weight: .bold, design: .rounded)).foregroundStyle(tint)
                         .contentTransition(.numericText(countsDown: true))
                         .animation(.snappy, value: secondsLeft)
-                    Text("Keep holding").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.dim)
+                    Text("Keep holding").font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.dim)
                 } else {
                     Image(systemName: mode.symbol)
-                        .font(.system(size: 34, weight: .semibold)).foregroundStyle(tint)
+                        .font(.system(size: 46)).foregroundStyle(tint)
                         .contentTransition(.symbolEffect(.replace))
                     Text(instant ? "Tap to \(mode.verb)" : "Hold to \(mode.verb)")
-                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.text)
-                    Text(holdLabel(duration)).font(.system(size: 12)).foregroundStyle(Ink.faint)
+                        .font(.system(size: 19, weight: .semibold)).foregroundStyle(Ink.text)
+                        .padding(.top, 4)
                 }
             }
         }
@@ -417,8 +300,6 @@ struct HoldTimeControl: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     var mode: LeaveMode
-    /// On the Burn tab before the times are chosen: a Done button that puts the picker away for good.
-    var done: (() -> Void)? = nil
 
     private var steps: [Double] {
         stride(from: mode.holdRange.lowerBound, through: mode.holdRange.upperBound, by: 0.5).map { $0 }
@@ -445,7 +326,7 @@ struct HoldTimeControl: View {
                             .minimumScaleFactor(0.8)
                             .foregroundStyle(chosen ? (mode == .lock ? Ink.onAccent : Color.white) : Ink.dim)
                             .frame(maxWidth: .infinity, minHeight: 34)
-                            .background(chosen ? AnyShapeStyle(tint.gradient) : AnyShapeStyle(Ink.surface), in: .rect(cornerRadius: 9))
+                            .background(chosen ? AnyShapeStyle(tint) : AnyShapeStyle(Ink.raised), in: .rect(cornerRadius: 9))
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
@@ -453,24 +334,8 @@ struct HoldTimeControl: View {
                     .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }
-            if let done {
-                HStack(alignment: .center, spacing: 10) {
-                    Text("Set all three, then Done hides this. Change them later in Me › Privacy & Security.")
-                        .font(.system(size: 11)).foregroundStyle(Ink.faint)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Button("Done", action: done)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Ink.onAccent)
-                        .padding(.horizontal, 14).padding(.vertical, 7)
-                        .background(theme.accent.gradient, in: .capsule)
-                        .buttonStyle(.plain)
-                }
-                .padding(.top, 2)
-            }
         }
         .padding(12)
-        .background(Ink.raised, in: .rect(cornerRadius: 14))
         .frame(maxWidth: 360)
         .sensoryFeedback(.selection, trigger: current)
     }
@@ -481,36 +346,6 @@ struct HoldTimeControl: View {
 /// "Now", "0.5s", "2s".
 func shortHold(_ seconds: Double) -> String {
     seconds <= 0 ? "Now" : seconds.formatted(.number.precision(.fractionLength(0...1))) + "s"
-}
-
-private struct BurnRow: View {
-    var symbol: String
-    var title: String
-    var detail: String
-    var action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Burn.gradient, in: .circle)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.red)
-                    Text(branded: detail).font(.system(size: 13)).foregroundStyle(Ink.dim)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.faint)
-            }
-            .padding(14)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-    }
 }
 
 /// Burn: the account is gone everywhere, as if it never existed. Typing BURN makes sure it's meant.
@@ -721,7 +556,6 @@ private struct RecoveryCodeField: View {
             .lineLimit(2...4)
             .padding(14)
             .background(Ink.raised, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
     }
 }
 

@@ -236,7 +236,6 @@ struct ShowcaseEditor: View {
             }
             .padding(12)
             .background(Ink.surface, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
         }
         SettingsGroup {
             if let list, !held.isEmpty {

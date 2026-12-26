@@ -23,7 +23,6 @@ struct BurnBanner: View {
             .foregroundStyle(Ink.text)
             .padding(.horizontal, 14).padding(.vertical, 12)
             .background(.ultraThinMaterial, in: .rect(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Ink.line))
             .padding(.horizontal, 16).padding(.top, 10)
             .frame(maxWidth: 520)
             .transition(.move(edge: .top).combined(with: .opacity))

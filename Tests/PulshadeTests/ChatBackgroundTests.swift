@@ -4,10 +4,8 @@ import CoreGraphics
 @testable import Pulshade
 
 struct ChatBackgroundTests {
-    @Test func eachThemeHasItsOwnBackground() {
-        #expect(Set(Theme.all.map(\.backdrop)).count == Theme.all.count)
-        let unset = ChatBackground()
-        for theme in Theme.all { #expect(unset.shown(in: theme) == theme.backdrop) }
+    @Test func everyThemeStartsWithAPlainBackground() {
+        #expect(Theme.all.allSatisfy { ChatBackground().shown(in: $0) == .plain })
     }
 
     @Test func aPhotoThatIsntHereFallsBackToTheTheme() {

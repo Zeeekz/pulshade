@@ -237,7 +237,6 @@ struct MessageFocus: View {
             }
         }
         .background(.regularMaterial, in: .rect(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
         .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
     }
 

@@ -7,7 +7,7 @@ import PulshadeShared
 
 /// The top of every profile, the same wherever it's opened: the picture in the middle, the name, one line under it,
 /// the @handle and bio, the links and wallets they've pinned, then the buttons for this person. Everything else goes
-/// below it, in `ProfileTabs`. No colour is picked per person: the soft wash at the top follows the app's theme.
+/// below it, in `ProfileTabs`.
 struct ProfileHero<Actions: View>: View {
     @Environment(\.theme) private var theme
     var avatar: Data?
@@ -27,31 +27,25 @@ struct ProfileHero<Actions: View>: View {
     var isMine = false
     /// The profile's signing key: the Creator badge needs it to be the creator's.
     var signingKey: Data? = nil
-    /// A few numbers in a strip under the bio, such as how long you've been friends and how many groups you share.
+    /// A few numbers in a line under the bio, such as how long you've been friends and how many groups you share.
     var facts: [ProfileFact] = []
     @ViewBuilder var actions: Actions
     /// The handle just copied, for a moment.
     @State private var copiedHandle: String?
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         VStack(spacing: 0) {
-            ProfileCover()
-                .frame(height: 92)
-            Avatar(image: avatar, seed: seed, size: 96, showsStory: false)
-                .padding(4)
-                .background(Ink.surface, in: .circle)
+            Avatar(image: avatar, seed: seed, size: 96, name: name, showsStory: false)
                 .overlay(alignment: .bottomTrailing) {
                     if verified {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.system(size: 20))
                             .foregroundStyle(theme.accent)
-                            .background(Circle().fill(Ink.surface).padding(1))
+                            .background(Circle().fill(Ink.base).padding(-2))
                             .offset(x: -4, y: -4)
                             .accessibilityLabel("Verified in person")
                     }
                 }
-                .padding(.top, -52)
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Text(name)
@@ -96,18 +90,15 @@ struct ProfileHero<Actions: View>: View {
                 ProfileLinkChips(links: links, walletChangedAt: walletChangedAt, isMine: isMine)
                     .padding(.top, 14)
                 if !facts.isEmpty {
-                    ProfileFactStrip(facts: facts).padding(.top, 16)
+                    ProfileFactLine(facts: facts).padding(.top, 10)
                 }
                 actions
                     .padding(.top, 16)
             }
             .padding(.horizontal, 16)
         }
-        .padding(.bottom, 16)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity)
-        .background(Ink.surface)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Ink.line, lineWidth: 1))
     }
 
     /// Whether any handle shown here is one only the creator's key can hold.
@@ -136,7 +127,6 @@ struct ProfileHero<Actions: View>: View {
                 .foregroundStyle(copiedHandle == handle ? theme.accent : Ink.dim)
                 .padding(.horizontal, 11).padding(.vertical, 5)
                 .background(Ink.raised, in: .capsule)
-                .overlay(Capsule().strokeBorder(Ink.line))
                 .contentShape(.capsule)
             }
             .buttonStyle(.plain)
@@ -152,71 +142,25 @@ struct ProfileFact: Hashable {
     var label: String
 }
 
-/// The strip of numbers on a profile card, split by thin lines.
-struct ProfileFactStrip: View {
+/// The numbers on a profile, in one quiet line: "Friends since Nov 2026 · 2 groups · 143 messages".
+struct ProfileFactLine: View {
     var facts: [ProfileFact]
 
-    var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(facts.enumerated()), id: \.offset) { i, fact in
-                if i > 0 { Rectangle().fill(Ink.line).frame(width: 1, height: 28) }
-                VStack(spacing: 2) {
-                    Text(fact.value)
-                        .font(.system(size: 17, weight: .bold, design: .rounded)).foregroundStyle(Ink.text)
-                        .lineLimit(1).minimumScaleFactor(0.7)
-                    Text(fact.label).font(.system(size: 11, weight: .medium)).foregroundStyle(Ink.faint).lineLimit(1)
-                }
-                .frame(maxWidth: .infinity)
-                .accessibilityElement(children: .combine)
-            }
-        }
-        .padding(.vertical, 10)
-        .background(Ink.raised.opacity(0.6), in: .rect(cornerRadius: 12, style: .continuous))
+    /// A number goes before what it counts; anything else (a date) after what it is.
+    private var words: String {
+        facts.filter { $0.value != "0" }.map { $0.value.first?.isNumber == true ? "\($0.value) \($0.label.lowercased())" : "\($0.label) \($0.value)" }
+            .joined(separator: " · ")
     }
-}
-
-/// The band at the top of a profile card: the theme's accent fading down, with a faint heartbeat line across it.
-struct ProfileCover: View {
-    @Environment(\.theme) private var theme
 
     var body: some View {
-        let light = theme.scheme == .light
-        ZStack {
-            LinearGradient(colors: [theme.accent.opacity(light ? 0.30 : 0.38), theme.accent.opacity(light ? 0.08 : 0.10)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            ProfilePulseLine()
-                .stroke(theme.accent.opacity(light ? 0.35 : 0.45), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-                .padding(.vertical, 18)
-            LinearGradient(colors: [.clear, Ink.surface.opacity(0.9)], startPoint: .center, endPoint: .bottom)
-        }
-        .accessibilityHidden(true)
+        Text(words)
+            .font(.system(size: 13)).foregroundStyle(Ink.dim)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
-/// A flat line with heartbeat spikes, repeated across the width.
-private struct ProfilePulseLine: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        let mid = rect.midY
-        let h = rect.height / 2
-        let beat: CGFloat = 120
-        var x = rect.minX - 30
-        p.move(to: CGPoint(x: x, y: mid))
-        while x < rect.maxX {
-            p.addLine(to: CGPoint(x: x + beat * 0.40, y: mid))
-            p.addLine(to: CGPoint(x: x + beat * 0.47, y: mid - h * 0.35))
-            p.addLine(to: CGPoint(x: x + beat * 0.53, y: mid + h * 0.9))
-            p.addLine(to: CGPoint(x: x + beat * 0.60, y: mid - h))
-            p.addLine(to: CGPoint(x: x + beat * 0.66, y: mid + h * 0.25))
-            p.addLine(to: CGPoint(x: x + beat * 0.72, y: mid))
-            x += beat
-            p.addLine(to: CGPoint(x: x, y: mid))
-        }
-        return p
-    }
-}
-
-/// The buttons under a profile card, side by side: an icon with its name beneath, in a bordered tile.
+/// The buttons under a profile card, side by side: an icon on a round button with its name beneath.
 struct ProfileActionTile: View {
     @Environment(\.theme) private var theme
     var title: String
@@ -227,16 +171,15 @@ struct ProfileActionTile: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(prominent ? Ink.onAccent : theme.accent)
-                Text(title).font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(prominent ? Ink.onAccent : Ink.dim).lineLimit(1).minimumScaleFactor(0.8)
+            VStack(spacing: 7) {
+                Image(systemName: symbol).font(.system(size: 20))
+                    .foregroundStyle(prominent ? Ink.onAccent : Ink.text)
+                    .frame(width: 52, height: 52)
+                    .background(prominent ? theme.accent : Ink.surface, in: .circle)
+                Text(title).font(.system(size: 13))
+                    .foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.8)
             }
-            .frame(maxWidth: .infinity).frame(height: 58)
-            .background(prominent ? AnyShapeStyle(theme.accent.gradient) : AnyShapeStyle(Ink.raised),
-                        in: .rect(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(prominent ? Color.clear : Ink.line))
+            .frame(width: 80)
             .contentShape(.rect(cornerRadius: 12))
         }
         .buttonStyle(.plain)
@@ -257,7 +200,7 @@ struct ProfilePrimaryButton: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Ink.onAccent)
                 .frame(maxWidth: .infinity).frame(height: 50)
-                .background(theme.gradient, in: .rect(cornerRadius: 14, style: .continuous))
+                .background(theme.accent, in: .rect(cornerRadius: 14, style: .continuous))
                 .contentShape(.rect(cornerRadius: 14))
         }
         .buttonStyle(PressScale())
@@ -310,7 +253,6 @@ struct ProfileCard<Content: View>: View {
             .padding(padded ? 12 : 0)
             .frame(maxWidth: .infinity)
             .background(Ink.surface, in: .rect(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Ink.line))
     }
 }
 
@@ -318,12 +260,7 @@ struct ProfileCard<Content: View>: View {
 struct ProfileSectionTitle: View {
     var title: String
     var body: some View {
-        Text(title.uppercased())
-            .font(.system(size: 11, weight: .medium))
-            .tracking(0.4)
-            .foregroundStyle(Ink.faint)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 14)
+        BlockTitle(title)
     }
 }
 
@@ -347,7 +284,7 @@ struct ProfileInfoCard: View {
 
     private func content(_ row: ProfileInfoRow) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: row.symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(theme.accent).frame(width: 26)
+            Image(systemName: row.symbol).font(.system(size: 18)).foregroundStyle(Ink.dim).frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.label).font(.system(size: 12)).foregroundStyle(Ink.faint)
                 Text(copied == row.id ? "Copied" : row.value).font(.system(size: 15)).foregroundStyle(Ink.text).lineLimit(2)
@@ -496,7 +433,6 @@ struct ProfileTabs: View {
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Ink.raised)
-                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Ink.line))
                             }
                         }
                         .contentShape(.rect)
@@ -507,7 +443,6 @@ struct ProfileTabs: View {
         }
         .padding(4)
         .background(Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
     }
 
     @ViewBuilder private var notesTab: some View {
@@ -609,7 +544,7 @@ struct ProfileTabs: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Ink.onAccent)
                         .padding(.horizontal, 16).frame(height: 36)
-                        .background(theme.gradient, in: .capsule)
+                        .background(theme.accent, in: .capsule)
                         .padding(.top, 4)
                 }
             }
@@ -672,7 +607,6 @@ struct MyProfileView: View {
                                 }
                                 .frame(maxWidth: .infinity).frame(height: 58)
                                 .background(Ink.raised, in: .rect(cornerRadius: 12, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Ink.line))
                                 .contentShape(.rect(cornerRadius: 12))
                             }
                             .buttonStyle(.plain)
@@ -707,7 +641,6 @@ private struct ProfileMediaGrid: View {
         }
         .padding(6)
         .background(Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
     }
 }
 
@@ -807,7 +740,6 @@ private struct ProfileSharedLinks: View {
             }
         }
         .background(Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
         .confirmationDialog("Leave Pulshade?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                             presenting: asking) { p in
             Button("Open \(domain(p))") {

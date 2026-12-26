@@ -32,10 +32,10 @@ struct MessageInfoSheet: View {
                     VStack(alignment: .leading, spacing: 18) {
                         Text(Self.snippet(of: m))
                             .font(.system(size: 15))
-                            .foregroundStyle(Ink.onAccent)
+                            .foregroundStyle(Ink.onBubble)
                             .lineLimit(4)
                             .padding(.horizontal, 14).padding(.vertical, 10)
-                            .background(theme.gradient, in: .rect(cornerRadius: 18, style: .continuous))
+                            .background(Ink.bubble, in: .rect(cornerRadius: 18, style: .continuous))
                             .frame(maxWidth: .infinity, alignment: .trailing)
                         let receipts = model.data.security.readReceipts
                         let rows = Self.rows(for: m, in: c.kind, readReceiptsOn: receipts)

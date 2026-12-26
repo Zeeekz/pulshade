@@ -27,7 +27,7 @@ struct AnonymityReport: View {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: hidden ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
                         .font(.system(size: 26))
-                        .foregroundStyle(hidden ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Color.orange))
+                        .foregroundStyle(hidden ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Color.orange))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(branded: hidden ? "Your IP address is hidden from the server"
                              : stuck ? "PULSHADE can't connect" : "The server can see your IP address")
@@ -113,7 +113,7 @@ struct AnonymityReport: View {
         if tor { return "Everything goes over Tor. The server sees Tor's address, not yours." }
         if stuck { return "Tor is on, but this server is on your own network, which Tor can't reach. Use the server's Tor address, or turn Tor off." }
         if local { return "Your server is on your own network, which Tor can't reach, so the connection is direct." }
-        return "Turn on Tor in Settings → Network to hide it."
+        return "Turn on Tor in Me → Network to hide it."
     }
 
     private var seenFooter: String {

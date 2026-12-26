@@ -31,34 +31,27 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(spacing: 22) {
+                VStack(spacing: 16) {
+                    Text("Me").font(.system(size: 18, weight: .bold)).foregroundStyle(Ink.text).frame(height: 52)
                     header
-                    SettingsGroup("Profile") {
-                        MenuRow(page: .profile, symbol: "pencil", color: .hex(0x3D8BFF), title: "Edit profile",
-                                value: model.activeProfile.handle.map { "@\($0)" } ?? "No username")
-                        RowDivider(inset: 54)
-                        MenuRow(page: .invite, symbol: "person.badge.plus", color: .hex(0x30D158), title: "Add a friend",
-                                value: "Code, link or @username")
+                    SettingsGroup {
+                        MenuRow(page: .invite, symbol: "person.badge.plus", title: "Add a friend")
                     }
-                    SettingsGroup("Security") {
-                        MenuRow(page: .privacy, symbol: "lock.fill", color: .hex(0x8E8E93), title: "Privacy & Security")
-                        RowDivider(inset: 54)
-                        MenuRow(page: .notifications, symbol: "bell.badge.fill", color: .hex(0xFF453A), title: "Notifications",
-                                value: model.data.security.notifications ? "On" : "Off")
+                    SettingsGroup {
+                        MenuRow(page: .privacy, symbol: "lock.shield", title: "Privacy & Security")
+                        RowDivider(inset: 56)
+                        MenuRow(page: .notifications, symbol: "bell", title: "Notifications")
+                        RowDivider(inset: 56)
+                        MenuRow(page: .appearance, symbol: "circle.lefthalf.filled", title: "Appearance")
+                        RowDivider(inset: 56)
+                        MenuRow(page: .storage, symbol: "internaldrive", title: "Storage")
+                        RowDivider(inset: 56)
+                        // Says how it is only when something is wrong.
+                        MenuRow(page: .network, symbol: "network", title: "Network",
+                                value: model.link == .online ? nil : model.connecting ? "Connecting…" : "Offline")
                     }
-                    SettingsGroup("App") {
-                        MenuRow(page: .appearance, symbol: "paintpalette.fill", color: .hex(0x30B0FF), title: "Appearance",
-                                value: model.theme.name)
-                        RowDivider(inset: 54)
-                        MenuRow(page: .storage, symbol: "internaldrive.fill", color: .hex(0x8E8E93), title: "Storage",
-                                value: ByteCountFormatter.string(fromByteCount: Int64(model.receivedMediaBytes), countStyle: .file))
-                    }
-                    SettingsGroup("Connection") {
-                        MenuRow(page: .network, symbol: "antenna.radiowaves.left.and.right", color: .hex(0x30D158), title: "Network",
-                                value: model.link == .online ? anonymityValue : model.connecting ? "Connecting…" : "Offline")
-                    }
-                    SettingsGroup("Account") {
-                        MenuRow(page: .account, symbol: "key.fill", color: .hex(0xBF5AF2), title: "Account & Recovery")
+                    SettingsGroup {
+                        MenuRow(page: .account, symbol: "key", title: "Account & Recovery")
                     }
                     HStack(spacing: 8) {
                         PulseMark(size: 18)
@@ -72,7 +65,6 @@ struct SettingsView: View {
                     .padding(.vertical, 6)
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 12)
                 .padding(.bottom, 24)
                 .frame(maxWidth: 560)
                 .frame(maxWidth: .infinity)
@@ -139,42 +131,27 @@ struct SettingsView: View {
         #endif
     }
 
-    private var anonymityValue: String {
-        guard let relay = URL(string: model.data.relay) else { return "Direct" }
-        if Tor.isOnion(relay) && AppData.directRelay == nil { return "Tor" }
-        let local = relay.host().map { Invite.isLocal($0.lowercased()) } ?? false
-        return model.data.security.tor ? (local ? "Offline" : "Tor") : "Direct"
-    }
-
-    /// Your card at the top of the page: picture, name and @handle. A tap opens your profile as others see it.
+    /// You, at the top of the page: picture, name and @handle. A tap opens your profile, where Edit profile is.
     private var header: some View {
         NavigationLink(value: SettingsPage.myProfile) {
-            HStack(spacing: 14) {
-                Avatar(image: model.activeProfile.avatar, seed: model.fingerprint, size: 64, showsStory: false)
+            HStack(spacing: 16) {
+                Avatar(image: model.activeProfile.avatar, seed: model.fingerprint, size: 68, showsStory: false)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.activeProfile.displayName)
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.system(size: 22, weight: .bold))
                         .foregroundStyle(Ink.text)
                         .lineLimit(1)
                     Text(model.activeProfile.handle.map { "@\($0)" } ?? "No username")
-                        .font(.system(size: 14))
-                        .foregroundStyle(model.activeProfile.handle == nil ? Ink.faint : theme.accent)
+                        .font(.system(size: 15))
+                        .foregroundStyle(Ink.dim)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.faint)
             }
-            .padding(14)
-            .background {
-                ZStack(alignment: .top) {
-                    Ink.surface
-                    LinearGradient(colors: [theme.accent.opacity(theme.scheme == .light ? 0.12 : 0.18), theme.accent.opacity(0)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                }
-            }
-            .clipShape(.rect(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Ink.line))
-            .contentShape(.rect(cornerRadius: 18))
+            .padding(.horizontal, 6)
+            .padding(.bottom, 8)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(model.activeProfile.displayName), view profile")
@@ -183,34 +160,16 @@ struct SettingsView: View {
 
 // MARK: - Building blocks
 
-/// A row on the main list: coloured icon, title, an optional value, and a chevron.
+/// A row that opens a page: plain icon, title, an optional value, and a chevron.
 private struct MenuRow: View {
     var page: SettingsPage
     var symbol: String
-    var color: Color
     var title: String
     var value: String?
 
     var body: some View {
-        NavigationLink(value: page) {
-            HStack(spacing: 14) {
-                Image(systemName: symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(color, in: .rect(cornerRadius: 8))
-                Text(title).font(.system(size: 15)).foregroundStyle(Ink.text)
-                Spacer(minLength: 8)
-                if let value {
-                    Text(value).font(.system(size: 14)).foregroundStyle(Ink.faint).lineLimit(1)
-                }
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.faint)
-            }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 50)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
+        NavigationLink(value: page) { MenuLine(symbol: symbol, title: title, value: value) }
+            .buttonStyle(.plain)
     }
 }
 
@@ -235,19 +194,15 @@ struct SettingsGroup<Content: View>: View {
             if title != nil || footer != nil {
                 HStack(spacing: 6) {
                     if let title {
-                        Text(title.uppercased())
-                            .font(.system(size: 11, weight: .medium))
-                            .tracking(0.4)
-                            .foregroundStyle(Ink.faint)
+                        Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.dim)
                     }
                     if let footer { InfoButton(title: title ?? "About this", text: footer) }
                     Spacer(minLength: 0)
                 }
-                .padding(.leading, 14)
+                .padding(.leading, 4)
             }
             VStack(spacing: 0) { content }
-                .background(Ink.surface, in: .rect(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
+                .background(Ink.surface, in: .rect(cornerRadius: 14))
             if let note {
                 Text(branded: note)
                     .font(.system(size: 12))
@@ -326,7 +281,7 @@ struct SettingRow<Trailing: View>: View {
             if let symbol {
                 Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(Ink.dim).frame(width: 24)
             }
-            Text(title).font(.system(size: 15)).foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.85)
+            Text(title).font(.system(size: 17)).foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.8)
             if let info { InfoButton(title: title, text: info).padding(.leading, -8) }
             Spacer(minLength: 8)
             trailing
@@ -394,7 +349,7 @@ struct ActionRow: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 15))
+                .font(.system(size: 17))
                 .foregroundStyle(destructive ? Color.red : theme.accent)
                 .opacity(enabled ? 1 : 0.4)
                 .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
@@ -484,9 +439,10 @@ private struct LearnMore: View {
 /// One settings page: a back button and title, then its groups.
 struct SettingsScreen<Content: View>: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
     var title: String
     /// Where the back button goes.
-    var back = "Settings"
+    var back = "Me"
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -497,9 +453,9 @@ struct SettingsScreen<Content: View>: View {
                     Button { dismiss() } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold))
-                            Text(back).font(.system(size: 15))
+                            Text(back).font(.system(size: 17))
                         }
-                        .foregroundStyle(Ink.dim)
+                        .foregroundStyle(theme.accent)
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
@@ -570,7 +526,7 @@ struct ProfileEditScreen: View {
         let on = model.activePersona == id
         return Button { model.switchPersona(id) } label: {
             HStack(spacing: 8) {
-                Avatar(image: avatar, seed: seed, size: 26)
+                Avatar(image: avatar, seed: seed, size: 26, name: name)
                 Text(name).font(.system(size: 13, weight: .semibold)).foregroundStyle(on ? Ink.text : Ink.dim).lineLimit(1)
             }
             .padding(.leading, 5).padding(.trailing, 12).padding(.vertical, 5)
@@ -633,15 +589,15 @@ struct ProfileEditScreen: View {
                 .frame(minHeight: 50)
             }
             SettingsGroup("Profile") {
-                MenuRow(page: .handles, symbol: "at", color: .hex(0x3D8BFF), title: "Username", value: usernameValue)
+                MenuRow(page: .handles, symbol: "at", title: "Username", value: usernameValue)
                 RowDivider(inset: 56)
-                MenuRow(page: .profileLinks, symbol: "link", color: .hex(0x30B0C7), title: "Links",
+                MenuRow(page: .profileLinks, symbol: "link", title: "Links",
                         value: count((model.activeProfile.links ?? []).count))
                 RowDivider(inset: 56)
-                MenuRow(page: .profileNotes, symbol: "doc.text.fill", color: .hex(0xFF9F0A), title: "Notes",
+                MenuRow(page: .profileNotes, symbol: "doc.text", title: "Notes",
                         value: count((model.activeProfile.notes ?? []).count))
                 RowDivider(inset: 56)
-                MenuRow(page: .profileCollectibles, symbol: "sparkles", color: .hex(0xBF5AF2), title: "Collectibles",
+                MenuRow(page: .profileCollectibles, symbol: "sparkles", title: "Collectibles",
                         value: collectiblesValue)
             }
             if let id = model.activePersona {
@@ -930,25 +886,25 @@ private struct PrivacySettings: View {
                 }
             }
             SettingsGroup("Security") {
-                MenuRow(page: .privacyLock, symbol: "lock.fill", color: .hex(0x8E8E93), title: "Lock & screen",
+                MenuRow(page: .privacyLock, symbol: "lock", title: "Lock & screen",
                         value: model.hasShortPIN ? "Change your 4-digit PIN"
                             : model.data.security.lockImmediately ? "Immediately"
                             : model.data.security.autoLockMinutes == 0 ? "No auto-lock" : "\(model.data.security.autoLockMinutes) min")
-                RowDivider(inset: 54)
-                MenuRow(page: .privacyHolds, symbol: "flame.fill", color: .hex(0xFF5A36), title: "Burn hold times",
+                RowDivider(inset: 56)
+                MenuRow(page: .privacyHolds, symbol: "flame", title: "Burn hold times",
                         value: [LeaveMode.lock, .detach, .burn].map { shortHold($0.hold(in: model.data.security)) }.joined(separator: " · "))
-                RowDivider(inset: 54)
-                MenuRow(page: .privacyPasscodes, symbol: "theatermasks.fill", color: .hex(0xFF9F0A), title: "Decoy & panic passcodes",
+                RowDivider(inset: 56)
+                MenuRow(page: .privacyPasscodes, symbol: "theatermasks", title: "Decoy & panic passcodes",
                         value: model.hasDecoy || model.hasPanic ? "On" : "Off")
             }
             SettingsGroup("Privacy") {
-                MenuRow(page: .privacyMessages, symbol: "bubble.left.and.bubble.right.fill", color: .hex(0x3D8BFF), title: "What others see")
-                RowDivider(inset: 54)
-                MenuRow(page: .blocked, symbol: "hand.raised.fill", color: .hex(0xFF453A), title: "Blocked",
+                MenuRow(page: .privacyMessages, symbol: "bubble.left.and.bubble.right", title: "What others see")
+                RowDivider(inset: 56)
+                MenuRow(page: .blocked, symbol: "hand.raised", title: "Blocked",
                         value: model.data.blocked.isEmpty ? "Nobody" : "\(model.data.blocked.count)")
             }
-            SettingsGroup("Backup") {
-                MenuRow(page: .privacyBackup, symbol: "externaldrive.fill.badge.checkmark", color: .hex(0x30D158), title: "Backup",
+            SettingsGroup {
+                MenuRow(page: .privacyBackup, symbol: "externaldrive.badge.checkmark", title: "Backup",
                         value: model.data.security.keepBackup ? "On" : "Off")
             }
         }
@@ -1538,7 +1494,7 @@ private struct StorageSettings: View {
                 SettingsGroup("By chat") {
                     ForEach(usage.indices, id: \.self) { index in
                         let row = usage[index]
-                        if index > 0 { RowDivider(inset: 54) }
+                        if index > 0 { RowDivider(inset: 56) }
                         SettingRow(row.name) {
                             HStack(spacing: 14) {
                                 Text(size(row.bytes)).font(.system(size: 14)).foregroundStyle(Ink.faint)
@@ -1658,7 +1614,7 @@ private struct NetworkSettings: View {
                 LearnMore(title: "About bridges", text: bridgesFooter)
             }
             SettingsGroup("Route", footer: "What the server and the hops before it can see.") {
-                MenuRow(page: .anonymity, symbol: "eye.slash.fill", color: .hex(0x64D2FF), title: "Anonymity Report",
+                MenuRow(page: .anonymity, symbol: "eye.slash", title: "Anonymity Report",
                         value: nil)
             }
         }
@@ -1918,7 +1874,6 @@ private struct ThemeCard: View {
                     .clipShape(.rect(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12)
                         .strokeBorder(selected ? AnyShapeStyle(current.accent) : AnyShapeStyle(Ink.line), lineWidth: selected ? 2 : 1))
-                    .shadow(color: selected ? current.accent.opacity(0.3) : .clear, radius: 10)
                     .scaleEffect(hover ? 1.02 : 1)
                 HStack(spacing: 5) {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -1945,7 +1900,7 @@ private struct ThemeCard: View {
                 RoundedRectangle(cornerRadius: 7).fill(ink.raised)
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(ink.line))
                     .frame(width: 52, height: 18)
-                RoundedRectangle(cornerRadius: 7).fill(theme.gradient)
+                RoundedRectangle(cornerRadius: 7).fill(ink.bubble)
                     .frame(width: 60, height: 18)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 RoundedRectangle(cornerRadius: 7).fill(ink.raised)
@@ -1961,7 +1916,7 @@ private struct ThemeCard: View {
     }
 }
 
-/// A glowing pill switch that matches the theme. It draws only the switch: the row beside it shows the title,
+/// A flat pill switch in the accent colour. It draws only the switch: the row beside it shows the title,
 /// and the toggle's own label names it for VoiceOver.
 struct GlowToggleStyle: ToggleStyle {
     @Environment(\.theme) private var theme
@@ -1969,14 +1924,11 @@ struct GlowToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button { configuration.isOn.toggle() } label: {
             Capsule()
-                .fill(configuration.isOn ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Ink.raised))
-                .overlay(Capsule().strokeBorder(configuration.isOn ? .clear : Ink.line))
-                .frame(width: 46, height: 26)
+                .fill(configuration.isOn ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.hover))
+                .frame(width: 50, height: 30)
                 .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                    Circle().fill(.white).frame(width: 20, height: 20).padding(3)
-                        .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+                    Circle().fill(.white).frame(width: 24, height: 24).padding(3)
                 }
-                .shadow(color: configuration.isOn ? theme.accent.opacity(0.45) : .clear, radius: 8)
                 .animation(.snappy(duration: 0.3), value: configuration.isOn)
         }
         .buttonStyle(.plain)
@@ -2011,7 +1963,7 @@ private struct DisguiseSetup: View {
                             title: kind == .decoy ? "Decoy passcode" : "Panic passcode")
                 Image(systemName: kind == .decoy ? "theatermasks" : "flame")
                     .font(.system(size: 52, weight: .light))
-                    .foregroundStyle(kind == .decoy ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Color.orange))
+                    .foregroundStyle(kind == .decoy ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Color.orange))
                     .symbolEffect(.pulse, isActive: !Platform.reduceMotion)
                 Text(branded: kind == .decoy
                      ? "Opens an empty PULSHADE with your name and theme. Your real chats stay hidden."

@@ -615,20 +615,19 @@ struct StatusTicks: View {
     enum Backdrop {
         /// The chat or the chat list: the theme's own background.
         case plain
-        /// Your own bubble, in the theme's accent.
+        /// Your own bubble.
         case bubble
         /// A dark wash over a photo or a card.
         case dark
     }
 
     /// The blue of read ticks. A WhatsApp-like blue wherever the background allows; on your own bubble, whose colour
-    /// differs by theme, a blue that stands apart from it: bright cyan on Light's blue bubble, a deep blue on Dark's
-    /// teal and Graphite's lime.
+    /// differs by theme, a light blue that stands apart from it.
     static func readBlue(_ theme: Theme, on backdrop: Backdrop) -> Color {
         switch backdrop {
         case .dark: .hex(0x53BDEB)
         case .plain: theme.scheme == .light ? .hex(0x0A84FF) : .hex(0x53BDEB)
-        case .bubble: theme.id == Theme.light.id ? .hex(0x9CF2FF) : .hex(0x0050D0)
+        case .bubble: theme.id == Theme.light.id ? .hex(0x9CF2FF) : .hex(0x7CD4FF)
         }
     }
 
@@ -1050,7 +1049,12 @@ enum Disappear: TimeInterval, CaseIterable, Identifiable {
     case day = 86_400, week = 604_800, month = 2_592_000
     var id: TimeInterval { rawValue }
 
-    /// In the chat's header.
+    /// How long, in words, for whatever length a chat has ("1 day").
+    static func name(_ seconds: TimeInterval) -> String {
+        Disappear(rawValue: seconds)?.label ?? Duration.seconds(seconds).formatted(.units(width: .wide, maximumUnitCount: 1))
+    }
+
+    /// Short, for the note in a chat when it changes.
     var short: String {
         switch self {
         case .thirtySeconds: "30s"

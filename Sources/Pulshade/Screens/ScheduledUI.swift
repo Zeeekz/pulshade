@@ -72,7 +72,6 @@ struct ScheduleSheet: View {
                 Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.text)
                     .padding(.horizontal, 12).frame(height: 34)
                     .background(Ink.raised, in: .capsule)
-                    .overlay(Capsule().strokeBorder(Ink.line))
             }
             .buttonStyle(.plain)
         }

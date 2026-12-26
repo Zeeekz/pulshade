@@ -36,7 +36,6 @@ struct ProfileLinkChips: View {
                         }
                         .padding(.leading, 5).padding(.trailing, 10).frame(height: 30)
                         .background(Ink.raised, in: .capsule)
-                        .overlay(Capsule().strokeBorder(Ink.line))
                         .contentShape(.capsule)
                     }
                     .buttonStyle(PressScale())
@@ -246,7 +245,6 @@ struct AddLinkSheet: View {
                 field(kind.prompt, $text)
             }
             .background(Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
             Group {
                 if let problem {
                     Text(problem).foregroundStyle(.orange)
@@ -262,7 +260,7 @@ struct AddLinkSheet: View {
             } label: {
                 Text("Save").font(.system(size: 16, weight: .semibold)).foregroundStyle(Ink.onAccent)
                     .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(theme.gradient, in: .capsule)
+                    .background(theme.accent, in: .capsule)
                     .opacity(result == nil ? 0.35 : 1)
             }
             .buttonStyle(.plain)

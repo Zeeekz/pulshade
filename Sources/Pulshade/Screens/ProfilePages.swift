@@ -45,7 +45,6 @@ struct HeroIcon: View {
             .frame(width: size, height: size)
             .background(LinearGradient(colors: [color, color.opacity(0.72)], startPoint: .topLeading, endPoint: .bottomTrailing), in: shape)
             .overlay(shape.strokeBorder(.white.opacity(0.18), lineWidth: 1))
-            .shadow(color: color.opacity(0.45), radius: size * 0.22, y: size * 0.1)
     }
 }
 
@@ -70,7 +69,6 @@ struct ChoiceCard<Icon: View>: View {
             .padding(.horizontal, 14).padding(.vertical, 14)
             .frame(minHeight: 74)
             .background(Ink.surface, in: .rect(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Ink.line))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

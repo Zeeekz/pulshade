@@ -132,10 +132,7 @@ struct ContactPickList: View {
                     .accessibilityLabel("Clear search")
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 38)
-        .background(Ink.surface, in: .rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Ink.line))
+        .modifier(SearchBox())
     }
 
     /// Who's picked, in name order: a tap takes them off.
@@ -152,7 +149,6 @@ struct ContactPickList: View {
                         .padding(.leading, 4).padding(.trailing, 10)
                         .frame(height: 30)
                         .background(Ink.surface, in: .capsule)
-                        .overlay(Capsule().strokeBorder(Ink.line))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Remove \(person.displayName)")
@@ -164,10 +160,7 @@ struct ContactPickList: View {
 
     private func group(_ title: String, _ people: [Contact]) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(title.uppercased())
-                .font(.system(size: 11, weight: .medium)).tracking(0.4)
-                .foregroundStyle(Ink.faint)
-                .padding(.leading, 14)
+            BlockTitle(title)
             VStack(spacing: 0) {
                 ForEach(Array(people.enumerated()), id: \.element.id) { n, person in
                     if n > 0 { RowDivider(inset: 66) }
@@ -175,7 +168,6 @@ struct ContactPickList: View {
                 }
             }
             .background(Ink.surface, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
         }
     }
 
@@ -193,10 +185,10 @@ struct ContactPickList: View {
                 Avatar(image: person.avatar, seed: person.fingerprint, size: 40, showsStory: false)
                     .opacity(s.pickable ? 1 : 0.45)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(person.displayName).font(.system(size: 15))
+                    Text(person.displayName).font(.system(size: 17))
                         .foregroundStyle(s.pickable ? Ink.text : Ink.faint).lineLimit(1)
                     if let subtitle {
-                        Text(subtitle).font(.system(size: 12))
+                        Text(subtitle).font(.system(size: 14))
                             .foregroundStyle(s.note != nil && s.pickable ? theme.accent.opacity(0.9) : Ink.faint).lineLimit(1)
                     }
                 }
@@ -208,7 +200,7 @@ struct ContactPickList: View {
                 }
             }
             .padding(.horizontal, 14)
-            .frame(minHeight: 58)
+            .frame(minHeight: 60)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

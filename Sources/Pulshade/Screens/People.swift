@@ -8,10 +8,12 @@ struct PeopleView: View {
     var openChat: (Conversation.ID) -> Void
     /// Off only for rendering the page to an image, which can't draw a scroll view.
     var scrolls = true
-    /// Opened from the Account tab on iPhone: a page with a back button, not a tab of its own.
+    /// Opened from the Me tab: a page with a back button, not a tab of its own.
     var inSettings = false
-    /// Opened as a sheet from the chat list, Contacts or the New menu.
+    /// Opened as a sheet.
     var inSheet = false
+    /// Shown inside New chat, which looks a username up itself, so finding one doesn't close the sheet.
+    var inNewChat = false
     @Environment(\.dismiss) private var dismiss
 
     @State private var invite = ""
@@ -159,7 +161,6 @@ struct PeopleView: View {
                             .padding(.horizontal, 14)
                             .frame(height: 46)
                             .background(Ink.raised, in: .rect(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
                             .onSubmit(add)
                             .transition(.opacity)
                     }
@@ -195,7 +196,6 @@ struct PeopleView: View {
                 .padding(.horizontal, 14)
                 .frame(height: 46)
                 .background(Ink.raised, in: .rect(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
             }
             .animation(.snappy, value: parsed != nil)
             .animation(.snappy, value: added?.fingerprint)
@@ -207,7 +207,7 @@ struct PeopleView: View {
     private func addedRow(_ contact: Contact) -> some View {
         let current = model.contact(contact.fingerprint) ?? contact
         return HStack(spacing: 12) {
-            Avatar(image: current.avatar, seed: current.fingerprint, size: 36)
+            Avatar(image: current.avatar, seed: current.fingerprint, size: 36, name: current.name)
             VStack(alignment: .leading, spacing: 2) {
                 Text(current.name.isEmpty ? "Waiting for them…" : current.displayName)
                     .font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.text)
@@ -233,7 +233,6 @@ struct PeopleView: View {
                 .padding(20)
                 .frame(maxWidth: .infinity)
                 .background(Ink.surface, in: .rect(cornerRadius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Ink.line))
             Text(footer())
                 .font(.system(size: 12)).foregroundStyle(Ink.faint)
                 .fixedSize(horizontal: false, vertical: true)
@@ -241,12 +240,12 @@ struct PeopleView: View {
         }
     }
 
-    /// Opens their profile in Contacts, where the request is sent from.
+    /// Opens their profile in New chat, where the request is sent from.
     private func find() {
         guard let handle = DirectoryProfile.validHandle(username) else { return }
         username = ""
         model.openedHandle = handle
-        if inSheet || inSettings { dismiss() }
+        if (inSheet || inSettings) && !inNewChat { dismiss() }
     }
 
     private func add() {
@@ -272,7 +271,6 @@ private struct PanelButtonStyle: ButtonStyle {
             .frame(width: square ? 40 : nil, height: 40)
             .frame(maxWidth: square ? nil : .infinity)
             .background(configuration.isPressed ? Ink.hover : Ink.raised, in: .rect(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Ink.line))
             .contentShape(.rect)
     }
 }

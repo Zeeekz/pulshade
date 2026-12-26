@@ -51,7 +51,7 @@ private struct InAppBannerView: View {
         } label: {
             HStack(spacing: 11) {
                 if banner.showsAvatar {
-                    Avatar(image: banner.avatar, seed: banner.seed, size: 36, showsStory: false)
+                    Avatar(image: banner.avatar, seed: banner.seed, size: 36, name: banner.title, showsStory: false)
                 } else {
                     PulseMark(size: 20).frame(width: 36, height: 36)
                 }
@@ -73,7 +73,6 @@ private struct InAppBannerView: View {
                     RoundedRectangle(cornerRadius: 14).fill(theme.wash)
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Ink.line, lineWidth: 1))
             .shadow(color: .black.opacity(Ink.scheme == .dark ? 0.35 : 0.14), radius: 12, y: 5)
             .contentShape(.rect(cornerRadius: 14))
         }

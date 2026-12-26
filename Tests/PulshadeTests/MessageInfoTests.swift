@@ -78,7 +78,7 @@ import AppKit
                 #expect(blue.isBlue, "\(theme.name) \(backdrop)")
             }
             // On your own bubble the read blue must differ clearly from the bubble itself.
-            #expect(contrast(StatusTicks.readBlue(theme, on: .bubble), theme.accent) >= 3, "\(theme.name)")
+            #expect(contrast(StatusTicks.readBlue(theme, on: .bubble), theme.ink.bubble) >= 3, "\(theme.name)")
             #expect(contrast(StatusTicks.readBlue(theme, on: .plain), theme.ink.base) >= 3, "\(theme.name)")
         }
     }

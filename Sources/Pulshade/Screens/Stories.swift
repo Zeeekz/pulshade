@@ -11,71 +11,94 @@ enum StoryPalette {
     }
 }
 
-/// Horizontal row at the top of the chat list: you first, then friends with live stories.
-struct StoryStrip: View {
+/// The Stories tab: your own story first, then each friend with a live one. A tap plays it; the camera at the top adds one.
+struct StoriesView: View {
     @Environment(AppModel.self) private var model
-    @Binding var composing: Bool
-    @Binding var viewing: StoryReel?
+    @Environment(\.theme) private var theme
+    @State private var composing = false
+    @State private var viewing: StoryReel?
     @State private var pending: Pending?
 
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 14) {
-                Button {
-                    model.myStories.isEmpty ? (composing = true)
-                        : (viewing = StoryReel(stories: model.myStories, following: unseenReels(after: nil)))
-                } label: {
-                    StoryBubble(image: model.activeProfile.avatar, seed: model.fingerprint, name: "Your story",
-                                active: !model.myStories.isEmpty, adding: model.myStories.isEmpty,
-                                uploading: model.storyUpload, glow: model.hasUnviewedStory)
-                }
-                .buttonStyle(.plain)
-                .overlay(alignment: .topLeading) {
-                    // Once you have a story the bubble opens it, so adding another gets its own button on the corner.
-                    if !model.myStories.isEmpty {
-                        Button { composing = true } label: {
-                            SymbolBadge(symbol: "plus", size: 22)
-                                .frame(width: 40, height: 40)
-                                .contentShape(.rect)
-                        }
-                        .buttonStyle(.plain)
-                        .offset(x: 32, y: 30)
+        VStack(spacing: 0) {
+            ZStack {
+                Text("Stories").font(.system(size: 18, weight: .bold)).foregroundStyle(Ink.text)
+                HStack {
+                    Spacer()
+                    Button { composing = true } label: { Image(systemName: "camera") }
+                        .buttonStyle(BarButtonStyle(tint: AnyShapeStyle(theme.accent)))
                         .accessibilityLabel("New story")
-                        .transition(.scale.combined(with: .opacity))
-                    }
-                }
-                .contextMenu {
-                    Button("New story", systemImage: "plus") { composing = true }
-                    ForEach(model.myStories) { story in
-                        Button("Delete story from \(story.date.formatted(date: .omitted, time: .shortened))",
-                               systemImage: "trash", role: .destructive) {
-                            pending = Pending(title: "Delete this story?", message: "It disappears for everyone who can see it.", confirm: "Delete") { model.deleteStory(story.id) }
-                        }
-                    }
-                }
-                .accessibilityLabel(model.myStories.isEmpty ? "New story" : "Your story")
-                .confirms($pending)
-
-                ForEach(model.friendStories, id: \.author) { entry in
-                    let contact = model.contact(entry.author)
-                    Button {
-                        viewing = StoryReel(stories: entry.stories, start: entry.stories.firstIndex { !$0.seen } ?? 0,
-                                            following: unseenReels(after: entry.author), preceding: reels(before: entry.author))
-                    } label: {
-                        StoryBubble(image: contact?.avatar, seed: entry.author, name: model.displayName(entry.author),
-                                    active: entry.stories.contains { !$0.seen }, adding: false,
-                                    glow: entry.stories.contains { !$0.seen })
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(model.displayName(entry.author))
-                    .transition(.scale.combined(with: .opacity))
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 8)
+            .frame(height: 52)
+            ScrollView {
+                VStack(spacing: 0) {
+                    mine
+                    if model.friendStories.isEmpty {
+                        Constellation(symbol: "circle.dashed", text: "No stories from friends")
+                            .padding(.top, 90)
+                    } else {
+                        Divider().overlay(Ink.line).padding(.horizontal, 20).padding(.vertical, 8)
+                        ForEach(model.friendStories, id: \.author) { entry in friend(entry.author, entry.stories) }
+                    }
+                }
+                .padding(.top, 4)
+                .padding(.bottom, 24)
+                .frame(maxWidth: 600)
+                .frame(maxWidth: .infinity)
+                .animation(.snappy, value: model.friendStories.map(\.author))
+            }
+            .scrollIndicators(.never)
         }
-        .scrollIndicators(.never)
+        .confirms($pending)
+        // Each cover on an anchor of its own: two full-screen covers on one view cancel each other out.
+        .background { Color.clear.storyCamera(isPresented: $composing) }
+        .background {
+            Color.clear.viewerCover(item: $viewing) { reel in
+                StoryViewer(stories: reel.stories, start: reel.start, following: reel.following, preceding: reel.preceding)
+            }
+        }
+    }
 
+    /// Yours: opens it, or the camera when you have none. Holding it offers each one to delete.
+    private var mine: some View {
+        let none = model.myStories.isEmpty
+        return Button {
+            none ? (composing = true)
+                : (viewing = StoryReel(stories: model.myStories, following: unseenReels(after: nil)))
+        } label: {
+            StoryRow(image: model.activeProfile.avatar, seed: model.fingerprint, name: "Your story",
+                     detail: model.storyUpload != nil ? "Sending…" : none ? "Add a photo or video" : Self.ago(model.myStories),
+                     hasStory: !none, active: !none && model.hasUnviewedStory, uploading: model.storyUpload)
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("New story", systemImage: "plus") { composing = true }
+            ForEach(model.myStories) { story in
+                Button("Delete story from \(story.date.formatted(date: .omitted, time: .shortened))",
+                       systemImage: "trash", role: .destructive) {
+                    pending = Pending(title: "Delete this story?", message: "It disappears for everyone who can see it.", confirm: "Delete") { model.deleteStory(story.id) }
+                }
+            }
+        }
+    }
+
+    private func friend(_ author: String, _ stories: [Story]) -> some View {
+        Button {
+            viewing = StoryReel(stories: stories, start: stories.firstIndex { !$0.seen } ?? 0,
+                                following: unseenReels(after: author), preceding: reels(before: author))
+        } label: {
+            StoryRow(image: model.contact(author)?.avatar, seed: author, name: model.displayName(author),
+                     detail: Self.ago(stories), hasStory: true, active: stories.contains { !$0.seen })
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// When the newest of them was posted: "20 minutes ago".
+    private static func ago(_ stories: [Story]) -> String {
+        guard let newest = stories.map(\.date).max() else { return "" }
+        return Date().timeIntervalSince(newest) < 60 ? "Just now" : newest.formatted(.relative(presentation: .named))
     }
 
     /// Everyone in the row before `author`, seen or not, your own story first: where a swipe back goes.
@@ -103,32 +126,35 @@ struct StoryReel: Identifiable {
     var preceding: [[Story]] = []
 }
 
-private struct StoryBubble: View {
+/// One person on the Stories tab: their picture, ringed while there is something new, their name, and when it was posted.
+private struct StoryRow: View {
     var image: Data?
     var seed: String
     var name: String
+    var detail: String
+    var hasStory: Bool
     var active: Bool
-    var adding: Bool
     var uploading: Double?
-    var glow = false
-    @State private var hover = false
 
     var body: some View {
-        VStack(spacing: 5) {
-            StoryRing(active: active, size: 60, uploading: uploading, glow: glow) {
-                ZStack(alignment: .bottomTrailing) {
-                    Avatar(image: image, seed: seed, size: 50, showsStory: false)
-                    if adding { SymbolBadge(symbol: "plus", size: 18) }
+        HStack(spacing: 14) {
+            if hasStory || uploading != nil {
+                StoryRing(active: active, size: 62, uploading: uploading) {
+                    Avatar(image: image, seed: seed, size: 52, showsStory: false)
                 }
+            } else {
+                Avatar(image: image, seed: seed, size: 52, showsStory: false).frame(width: 62, height: 62)
             }
-            Text(name)
-                .font(.system(size: 10, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? Ink.text : Ink.faint)
-                .lineLimit(1)
-                .frame(width: 64)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).font(.system(size: 17, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
+                Text(detail).font(.system(size: 15)).foregroundStyle(Ink.dim).lineLimit(1)
+            }
+            Spacer(minLength: 0)
         }
-        .scaleEffect(hover ? 1.05 : 1)
-        .onHover { h in withAnimation(.snappy(duration: 0.3)) { hover = h } }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 80)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -495,7 +521,6 @@ struct StoryComposer: View {
                 face
                     .frame(width: 260, height: 400)
                     .clipShape(.rect(cornerRadius: 26))
-                    .shadow(color: theme.accent.opacity(0.35), radius: 30)
                     .animation(.smooth, value: palette)
                     .animation(.smooth, value: image)
                 if let note = partsNote {

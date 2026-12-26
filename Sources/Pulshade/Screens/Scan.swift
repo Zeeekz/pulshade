@@ -102,7 +102,7 @@ struct ScanSheet: View {
                 return
             }
         }
-        // A profile link (a website's Pulshade button, as a QR code): its profile, with the request button, in Contacts.
+        // A profile link (a website's Pulshade button, as a QR code): its profile, with the request button, in New chat.
         if let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
            let link = DirectoryProfile.handle(fromLink: url) {
             model.openedKeyCheck = link.keyCheck

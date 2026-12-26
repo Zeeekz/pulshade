@@ -14,26 +14,27 @@ struct AvatarPicker: View {
     @Binding var image: Data?
     var seed: String
     var size: CGFloat = 120
-    /// A coloured ring and glow around the picture. They sit under the camera badge so it stays on top.
+    /// A coloured ring around the picture. It sits under the camera badge so the badge stays on top.
     var ring: Color?
     /// Fills the gap between the picture and its ring, so a banner behind doesn't show through.
     var ringGap: Color?
+    /// What a group or channel shows without a picture.
+    var symbol: String?
     @State private var hover = false
 
     var body: some View {
         ImagePickButton(maxSide: 512, crop: .avatar, hasImage: image != nil, removeTitle: "Remove picture",
                         onRemove: { withAnimation { image = nil } }, picked: { data in withAnimation(.snappy) { image = data } }) {
             ZStack(alignment: .bottomTrailing) {
-                Avatar(image: image, seed: seed, size: size)
+                Avatar(image: image, seed: seed, size: size, symbol: symbol)
                     .background { if let ringGap { Circle().fill(ringGap).padding(-5) } }
                     .overlay { if let ring { Circle().strokeBorder(ring, lineWidth: 3).padding(-5) } }
-                    .shadow(color: (ring ?? .clear).opacity(0.5), radius: ring == nil ? 0 : 22)
                     .scaleEffect(hover ? 1.02 : 1)
                 Image(systemName: image == nil ? "camera.fill" : "arrow.triangle.2.circlepath.camera.fill")
                     .font(.system(size: size * 0.12, weight: .bold))
                     .foregroundStyle(Ink.onAccent.opacity(0.85))
                     .frame(width: size * 0.28, height: size * 0.28)
-                    .background(theme.gradient, in: .circle)
+                    .background(theme.accent, in: .circle)
                     .overlay(Circle().strokeBorder(Ink.void, lineWidth: 3))
             }
         }
@@ -42,6 +43,57 @@ struct AvatarPicker: View {
         .contextMenu {
             if image != nil { Button("Remove picture", role: .destructive) { withAnimation { image = nil } } }
         }
+    }
+}
+
+/// One line of a menu or of settings: a plain icon, the title, an optional value, and a chevron.
+struct MenuLine: View {
+    var symbol: String
+    var title: String
+    var value: String?
+    var chevron = true
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: symbol)
+                .font(.system(size: 18))
+                .foregroundStyle(Ink.dim)
+                .frame(width: 26)
+            Text(title).font(.system(size: 17)).foregroundStyle(Ink.text).lineLimit(1).minimumScaleFactor(0.85)
+            Spacer(minLength: 8)
+            if let value {
+                Text(value).font(.system(size: 15)).foregroundStyle(Ink.dim).lineLimit(1)
+            }
+            if chevron {
+                Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.faint)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(minHeight: 54)
+        .contentShape(.rect)
+    }
+}
+
+/// The small heading over a block of rows.
+struct BlockTitle: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Ink.dim)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 4)
+    }
+}
+
+/// The search box used over every list.
+struct SearchBox: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(Ink.surface, in: .rect(cornerRadius: 12))
     }
 }
 
@@ -206,7 +258,7 @@ struct SymbolBadge: View {
             .font(.system(size: size * 0.5, weight: .bold))
             .foregroundStyle(Ink.onAccent.opacity(0.85))
             .frame(width: size, height: size)
-            .background(theme.gradient, in: .circle)
+            .background(theme.accent, in: .circle)
             .overlay(Circle().strokeBorder(Ink.base, lineWidth: 2))
     }
 }
@@ -220,8 +272,8 @@ struct SheetHeader: View {
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(theme.gradient)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(Ink.dim)
             Text(title)
                 .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(Ink.text)
@@ -234,7 +286,7 @@ struct SheetHeader: View {
     }
 }
 
-/// Dark sheet container with glow.
+/// The plain container every sheet sits in.
 struct SheetBody<Content: View>: View {
     var width: CGFloat = 460
     @ViewBuilder var content: Content

@@ -9,8 +9,8 @@ struct Theme: Identifiable, Equatable {
     let ink: Palette
 
     var accent: Color { colors[0] }
-    /// A restrained two-tone version of the accent, for primary buttons and your own bubbles.
-    var gradient: LinearGradient {
+    /// The two-tone accent of the PULSHADE mark. Only the mark uses it: everything else is one flat colour.
+    var markGradient: LinearGradient {
         LinearGradient(colors: [colors[0], colors[0].mix(with: colors[1], by: 0.35)],
                        startPoint: .topLeading, endPoint: .bottomTrailing)
     }
@@ -22,24 +22,24 @@ struct Theme: Identifiable, Equatable {
     var wash: Color { colors[0].opacity(scheme == .light ? 0.12 : 0.14) }
 
     static let light = Theme(id: "light", name: "Light", scheme: .light,
-                             colors: [.hex(0x3D6BFF), .hex(0x6A4CFF), .hex(0x1FA8E8)],
-                             ink: Palette(void: .hex(0xEDEDF1), base: .hex(0xF7F7F9), surface: .hex(0xFFFFFF),
-                                          raised: .hex(0xF0F0F4), hover: .hex(0xE6E6EC), line: .black.opacity(0.08),
-                                          text: .black.opacity(0.88), dim: .black.opacity(0.56), faint: .black.opacity(0.38),
-                                          onAccent: .white))
+                             colors: [.hex(0x2F5FEA), .hex(0x6A4CFF), .hex(0x1FA8E8)],
+                             ink: Palette(void: .hex(0xFFFFFF), base: .hex(0xFFFFFF), surface: .hex(0xF4F4F7),
+                                          raised: .hex(0xECECF0), hover: .hex(0xE2E2E8), line: .black.opacity(0.08),
+                                          text: .black.opacity(0.88), dim: .black.opacity(0.6), faint: .black.opacity(0.52),
+                                          onAccent: .white, bubble: .hex(0x2F5FEA), onBubble: .white))
     static let dark = Theme(id: "dark", name: "Dark", scheme: .dark,
                             colors: [.hex(0x4FD8BC), .hex(0x6E63F2), .hex(0xA35BE6)],
-                            ink: Palette(void: .hex(0x08080A), base: .hex(0x0D0D10), surface: .hex(0x141417),
-                                         raised: .hex(0x1C1C20), hover: .hex(0x232328), line: .white.opacity(0.065),
-                                         text: .white.opacity(0.93), dim: .white.opacity(0.58), faint: .white.opacity(0.34),
-                                         onAccent: .black))
+                            ink: Palette(void: .hex(0x0D0D10), base: .hex(0x0D0D10), surface: .hex(0x1A1A1E),
+                                         raised: .hex(0x232328), hover: .hex(0x2E2E34), line: .white.opacity(0.08),
+                                         text: .white.opacity(0.94), dim: .white.opacity(0.64), faint: .white.opacity(0.5),
+                                         onAccent: .black, bubble: .hex(0x176B5D), onBubble: .white))
     /// Soft charcoal grays, a step lighter than Dark, with a chartreuse accent that pops against them.
     static let graphite = Theme(id: "graphite", name: "Graphite", scheme: .dark,
                                 colors: [.hex(0xC8F560), .hex(0x7FE3C4), .hex(0xF2C66E)],
-                                ink: Palette(void: .hex(0x17181B), base: .hex(0x1E2024), surface: .hex(0x282A2F),
+                                ink: Palette(void: .hex(0x1E2024), base: .hex(0x1E2024), surface: .hex(0x282A2F),
                                              raised: .hex(0x32353B), hover: .hex(0x3C4047), line: .white.opacity(0.09),
-                                             text: .white.opacity(0.92), dim: .white.opacity(0.6), faint: .white.opacity(0.38),
-                                             onAccent: .hex(0x14170A)))
+                                             text: .white.opacity(0.92), dim: .white.opacity(0.66), faint: .white.opacity(0.54),
+                                             onAccent: .hex(0x14170A), bubble: .hex(0x4C651A), onBubble: .white))
 
     static let all: [Theme] = [light, dark, graphite]
 
@@ -58,6 +58,8 @@ struct Palette: Equatable {
     var void, base, surface, raised, hover, line, text, dim, faint: Color
     /// Text and icons drawn on the accent.
     var onAccent: Color
+    /// Your own messages, a deeper shade of the accent, and the text on them.
+    var bubble, onBubble: Color
 }
 
 /// Signature colours people pick for themselves. Bright enough to glow on the dark background.
@@ -89,6 +91,8 @@ enum Ink {
     static var dim: Color { palette.dim }
     static var faint: Color { palette.faint }
     static var onAccent: Color { palette.onAccent }
+    static var bubble: Color { palette.bubble }
+    static var onBubble: Color { palette.onBubble }
     static var scheme: ColorScheme { source().scheme }
     /// The heartbeat cut through the logo, dark in every theme like the app icon.
     static let mark = Color.hex(0x08080A)
@@ -132,13 +136,12 @@ extension EnvironmentValues {
 
 // MARK: - Reusable styling
 
-/// A quiet card: solid surface with a hairline edge.
+/// A quiet card: one flat surface, no edge.
 struct Glass: ViewModifier {
     var radius: CGFloat = 12
     func body(content: Content) -> some View {
         content
-            .background(Ink.surface.opacity(0.92), in: .rect(cornerRadius: radius))
-            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Ink.line))
+            .background(Ink.surface, in: .rect(cornerRadius: radius))
     }
 }
 
@@ -146,7 +149,7 @@ extension View {
     func glass(_ radius: CGFloat = 12) -> some View { modifier(Glass(radius: min(radius, 14))) }
 }
 
-/// The primary action: accent fill, dark glyph, a soft lift.
+/// The primary action as a small button: a flat accent fill.
 struct GlowButtonStyle: ButtonStyle {
     @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var enabled
@@ -158,8 +161,7 @@ struct GlowButtonStyle: ButtonStyle {
             .foregroundStyle(Ink.onAccent.opacity(0.85))
             .frame(minWidth: size, minHeight: size)
             .padding(.horizontal, 2)
-            .background(theme.gradient, in: .rect(cornerRadius: size * 0.32))
-            .shadow(color: theme.accent.opacity(configuration.isPressed ? 0.1 : 0.22), radius: 8, y: 2)
+            .background(theme.accent, in: .rect(cornerRadius: size * 0.32))
             .opacity(enabled ? 1 : 0.4)
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
@@ -176,7 +178,7 @@ struct PrimaryButtonStyle: ButtonStyle {
             .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(Ink.onAccent.opacity(0.9))
             .frame(maxWidth: .infinity, minHeight: 50)
-            .background(theme.accent, in: .rect(cornerRadius: 12))
+            .background(theme.accent, in: .rect(cornerRadius: 14))
             .opacity(enabled ? (configuration.isPressed ? 0.85 : 1) : 0.4)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
@@ -193,8 +195,7 @@ struct SecondaryButtonStyle: ButtonStyle {
             .font(.system(size: 16, weight: .semibold))
             .foregroundStyle(Ink.text)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .background(configuration.isPressed ? Ink.hover : Ink.raised, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
+            .background(configuration.isPressed ? Ink.hover : Ink.raised, in: .rect(cornerRadius: 14))
             .opacity(enabled ? 1 : 0.4)
             .scaleEffect(configuration.isPressed ? 0.98 : 1)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
@@ -215,34 +216,30 @@ struct IconButtonStyle: ButtonStyle {
             .frame(width: size, height: size)
             .background(RoundedRectangle(cornerRadius: size * 0.3)
                 .fill(active ? AnyShapeStyle(theme.wash) : AnyShapeStyle(configuration.isPressed ? Ink.hover : Ink.raised)))
-            .overlay(RoundedRectangle(cornerRadius: size * 0.3).strokeBorder(Ink.line))
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.snappy(duration: 0.15), value: configuration.isPressed)
             .contentShape(RoundedRectangle(cornerRadius: size * 0.3))
     }
 }
 
-/// A round icon button for the top bar. `prominent` fills it with the accent, for the main action.
+/// An icon button for the top bar and the writing bar: just the icon, with room around it for a finger. `prominent`
+/// puts it on a filled circle, for the one main action (Send).
 struct BarButtonStyle: ButtonStyle {
     var prominent = false
-    /// Colours the glyph, such as the burn gradient; plain buttons use the dim ink.
+    /// Colours the glyph, such as the accent; plain buttons use the text colour.
     var tint: AnyShapeStyle?
-    var size: CGFloat = 38
+    var size: CGFloat = 44
     @Environment(\.theme) private var theme
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: size * 0.43, weight: .semibold))
-            .foregroundStyle(prominent ? AnyShapeStyle(Ink.onAccent.opacity(0.85)) : (tint ?? AnyShapeStyle(Ink.dim)))
+            .font(.system(size: prominent ? size * 0.43 : 20, weight: prominent ? .semibold : .regular))
+            .foregroundStyle(prominent ? AnyShapeStyle(Ink.onAccent.opacity(0.9)) : (tint ?? AnyShapeStyle(Ink.text)))
             .frame(width: size, height: size)
-            .background {
-                Circle().fill(prominent ? AnyShapeStyle(theme.accent) : AnyShapeStyle(configuration.isPressed ? Ink.hover : Ink.raised))
-            }
-            .overlay { if !prominent { Circle().strokeBorder(Ink.line) } }
-            .shadow(color: prominent ? theme.accent.opacity(0.35) : .clear, radius: 8, y: 2)
+            .background { if prominent { Circle().fill(theme.accent) } }
             .scaleEffect(configuration.isPressed ? 0.92 : 1)
-            .opacity(enabled ? 1 : 0.4)
+            .opacity(enabled ? (configuration.isPressed && !prominent ? 0.5 : 1) : 0.4)
             .animation(.snappy(duration: 0.15), value: configuration.isPressed)
             .contentShape(Circle())
     }
@@ -258,6 +255,5 @@ struct PulseFieldStyle: TextFieldStyle {
             .padding(.horizontal, 14)
             .frame(height: 38)
             .background(Ink.raised, in: .rect(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Ink.line))
     }
 }

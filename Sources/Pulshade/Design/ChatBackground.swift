@@ -97,14 +97,8 @@ struct ChatBackground: Codable, Equatable {
 }
 
 extension Theme {
-    /// Each theme's own chat background, used until you pick another.
-    var backdrop: ChatBackground.Style {
-        switch id {
-        case Theme.light.id: .dots
-        case Theme.graphite.id: .waves
-        default: .glow
-        }
-    }
+    /// The chat background used until you pick another: none, in every theme.
+    var backdrop: ChatBackground.Style { .plain }
 }
 
 /// Draws a chat background to fill whatever space it's given.
@@ -257,7 +251,7 @@ struct BackdropTile: View {
                         RoundedRectangle(cornerRadius: 6).fill(theme.ink.raised)
                             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.ink.line))
                             .frame(width: 44, height: 14)
-                        RoundedRectangle(cornerRadius: 6).fill(theme.gradient)
+                        RoundedRectangle(cornerRadius: 6).fill(theme.ink.bubble)
                             .frame(width: 50, height: 14)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                         RoundedRectangle(cornerRadius: 6).fill(theme.ink.raised)
@@ -315,7 +309,6 @@ struct PhotoBackdropEditor: View {
                 }
                 .frame(width: box.width, height: box.height)
                 .clipShape(.rect(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Ink.line))
                 .overlay {
                     TransformSurface(
                         began: { _ in settledZoom = draft.zoom; settledFocus = CGPoint(x: draft.focusX, y: draft.focusY) },
@@ -396,9 +389,9 @@ struct PhotoBackdropEditor: View {
     private func bubble(_ text: String, mine: Bool) -> some View {
         Text(text)
             .font(.system(size: 14))
-            .foregroundStyle(mine ? theme.ink.onAccent : theme.ink.text)
+            .foregroundStyle(mine ? theme.ink.onBubble : theme.ink.text)
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(mine ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(theme.ink.surface), in: .rect(cornerRadius: 16))
+            .background(mine ? theme.ink.bubble : theme.ink.raised, in: .rect(cornerRadius: 16))
             .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
 }

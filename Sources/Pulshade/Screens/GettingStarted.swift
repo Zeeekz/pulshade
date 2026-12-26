@@ -40,7 +40,6 @@ struct GettingStartedCard: View {
                 }
             }
             .background(Ink.surface, in: .rect(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Ink.line))
             HStack(spacing: 6) {
                 Image(systemName: "lock.fill")
                 Text("Everything you send is end-to-end encrypted.")
@@ -57,12 +56,11 @@ struct GettingStartedCard: View {
         Button(action: action) {
             HStack(alignment: .top, spacing: 14) {
                 Image(systemName: symbol)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Ink.onAccent)
-                    .frame(width: 32, height: 32)
-                    .background(theme.accent.opacity(0.9), in: .rect(cornerRadius: 9))
+                    .font(.system(size: 18))
+                    .foregroundStyle(Ink.dim)
+                    .frame(width: 26, height: 26)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.text)
+                    Text(title).font(.system(size: 17)).foregroundStyle(Ink.text)
                     Text(detail).font(.system(size: 13)).foregroundStyle(Ink.dim)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)

@@ -167,6 +167,17 @@ enum Platform {
         #endif
     }
 
+    /// Waits for whatever sheet is on its way out to be gone (a second and a half at most): one opened before then is dropped.
+    @MainActor static func sheetsClosed() async {
+        #if os(iOS)
+        for _ in 0..<30 {
+            let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+            guard root?.presentedViewController != nil else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        #endif
+    }
+
     @MainActor static var isActive: Bool {
         #if os(iOS)
         UIApplication.shared.applicationState == .active

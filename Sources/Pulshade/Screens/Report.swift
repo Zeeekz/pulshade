@@ -40,7 +40,7 @@ struct ReportSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             if let subject {
                 HStack(spacing: 12) {
-                    Avatar(image: nil, seed: Identity.fingerprint(of: subject.key), size: 36, showsStory: false)
+                    Avatar(image: nil, seed: Identity.fingerprint(of: subject.key), size: 36, name: subject.name, showsStory: false)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(subject.name.isEmpty ? "Anonymous" : subject.name).font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.text)
                         if let h = subject.handle { Text("@\(h)").font(.system(size: 13)).foregroundStyle(Ink.dim) }
@@ -73,7 +73,6 @@ struct ReportSheet: View {
                 }
             }
             .background(Ink.surface, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
             TextField("", text: $details, prompt: Text("Anything that would help (optional)").foregroundStyle(Ink.faint), axis: .vertical)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
@@ -82,7 +81,6 @@ struct ReportSheet: View {
                 .lineLimit(3...6)
                 .padding(14)
                 .background(Ink.raised, in: .rect(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
             if let mine = model.activeProfile.handle {
                 HStack(spacing: 12) {
                     Text("Say it's from @\(mine)").font(.system(size: 14)).foregroundStyle(Ink.text)

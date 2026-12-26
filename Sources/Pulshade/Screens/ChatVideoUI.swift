@@ -107,7 +107,6 @@ struct VideoDraftTile: View {
         }
         .frame(width: 84, height: 84)
         .clipShape(.rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Ink.line))
         .overlay(alignment: .topTrailing) {
             Button(action: remove) { Image(systemName: "xmark") }
                 .buttonStyle(IconButtonStyle(size: 22)).offset(x: 6, y: -6)

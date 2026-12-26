@@ -40,25 +40,25 @@ struct FileBubble: View {
         Button(action: tap) {
             HStack(spacing: 10) {
                 ZStack {
-                    Circle().fill(mine ? AnyShapeStyle(Ink.onAccent.opacity(0.8)) : AnyShapeStyle(theme.gradient))
+                    Circle().fill(mine ? AnyShapeStyle(Ink.onBubble.opacity(0.9)) : AnyShapeStyle(theme.accent))
                     if let progress {
                         Circle().trim(from: 0, to: max(0.03, progress))
-                            .stroke(mine ? theme.colors[0] : Ink.onAccent, style: .init(lineWidth: 2.5, lineCap: .round))
+                            .stroke(mine ? Ink.bubble : Ink.onAccent, style: .init(lineWidth: 2.5, lineCap: .round))
                             .rotationEffect(.degrees(-90)).padding(3)
                     }
                     Image(systemName: uploading ? "xmark" : (failure != nil ? "exclamationmark" : icon))
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(mine ? AnyShapeStyle(theme.colors[0]) : AnyShapeStyle(Ink.onAccent.opacity(0.9)))
+                        .foregroundStyle(mine ? AnyShapeStyle(Ink.bubble) : AnyShapeStyle(Ink.onAccent.opacity(0.9)))
                 }
                 .frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(attachment.shownName)
                         .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(mine ? Ink.onAccent.opacity(0.92) : Ink.text)
+                        .foregroundStyle(mine ? Ink.onBubble : Ink.text)
                         .lineLimit(2).truncationMode(.middle)
                     Text(subtitle)
                         .font(.system(size: 12))
-                        .foregroundStyle(failure != nil ? Color.red.opacity(0.9) : (mine ? Ink.onAccent.opacity(0.65) : Ink.dim))
+                        .foregroundStyle(failure != nil ? Color.red.opacity(0.9) : (mine ? Ink.onBubble.opacity(0.8) : Ink.dim))
                         // A failure says what to do about it at its end, so it is shown whole.
                         .lineLimit(failure != nil ? nil : 2)
                 }

@@ -324,94 +324,62 @@ struct ConversationView: View {
 
     // MARK: Header
 
+    /// Who it is, on the left beside the back button, and Call on the right. Everything else about the chat, its timer
+    /// too, is one tap away on the name.
     private func header(_ c: Conversation) -> some View {
-        ZStack {
-            // The name sits in the middle of the bar, whatever is on either side.
+        HStack(spacing: 0) {
+            Button { dismiss() } label: { Image(systemName: "chevron.left") }
+                .buttonStyle(BarButtonStyle())
+                .accessibilityLabel("Back")
+            // Their picture: an unwatched story opens first (the picture does that itself), otherwise their profile. A
+            // group's or channel's own picture opens full size.
+            let peer = c.kind == .direct ? model.contact(c.members.first ?? "", in: c.persona) : nil
+            let picture = c.avatar ?? peer?.avatar
+            Button {
+                if c.kind != .direct, let picture { headerPicture = picture } else { showInfo = true }
+            } label: {
+                Avatar(image: picture, seed: c.kind == .direct ? (c.members.first ?? "") : c.id.uuidString,
+                       size: 38, symbol: c.kind == .direct ? nil : c.kind.symbol)
+                    .overlay(alignment: .bottomTrailing) {
+                        if c.kind == .direct, c.members.first.map(model.isOnline) == true { OnlineDot(size: 12).offset(x: 1, y: 1) }
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(c.kind != .direct && picture != nil ? "\(c.title), picture" : "\(c.title), profile")
             Button { showInfo = true } label: {
-                VStack(spacing: 2) {
+                VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
                         Text(c.title)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Ink.text)
                             .lineLimit(1)
-                        if c.isAnnouncements { Image(systemName: "checkmark.seal.fill").font(.system(size: 11)).foregroundStyle(theme.accent) }
-                        if c.kind == .direct, model.contact(c.members.first ?? "")?.verified == true {
-                            Image(systemName: "checkmark.seal.fill").font(.system(size: 11)).foregroundStyle(theme.accent)
+                        if c.isAnnouncements || peer?.verified == true {
+                            Image(systemName: "checkmark.seal.fill").font(.system(size: 12)).foregroundStyle(theme.accent)
                         }
-                        if c.kind == .direct, let peer = model.contact(c.members.first ?? "", in: c.persona),
-                           let badge = model.nameBadge(of: peer), let item = model.collectibleList?.item(badge.item) {
+                        if let peer, let badge = model.nameBadge(of: peer), let item = model.collectibleList?.item(badge.item) {
                             CollectibleArt(item: item, size: 20, animated: false)
                                 .frame(width: 20, height: 20)
                                 .accessibilityLabel("\(item.name) #\(badge.serial)")
                         }
                     }
-                    let here = c.kind == .direct && c.members.first.map(model.isOnline) == true
-                    let waitingSince = c.kind == .direct ? c.members.first.flatMap(model.keysPendingSince) : nil
-                    // New keys are on their way: messages queue and go by themselves, so nothing is said for the first
-                    // few minutes, and then only a quiet "Sending soon".
-                    TimelineView(.periodic(from: .now, by: 30)) { timeline in
-                        let slow = waitingSince.map { timeline.date.timeIntervalSince($0) > AppModel.keysQuietFor } ?? false
-                        Group {
-                            if slow {
-                                Label("Sending soon", systemImage: "clock").labelStyle(.titleAndIcon)
-                            } else {
-                                Text(here ? "Online" : subtitle(c))
-                            }
-                        }
-                        .font(.system(size: 11))
-                        .foregroundStyle(here && !slow ? OnlineDot.color : Ink.faint)
-                        .lineLimit(1)
-                    }
+                    statusLine(c)
                 }
-                .frame(maxWidth: .infinity)
+                .padding(.leading, 11)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, 96)
             .accessibilityLabel("\(c.title), details")
-
-            HStack(spacing: 8) {
-                Button { dismiss() } label: { Image(systemName: "chevron.left") }
+            if let peer, c.kind == .direct {
+                Button { model.startCall(with: peer.fingerprint, persona: c.persona) } label: { Image(systemName: "phone") }
                     .buttonStyle(BarButtonStyle())
-                    .accessibilityLabel("Back")
-                // Their picture beside the back button: an unwatched story opens first (the picture does that itself),
-                // otherwise their profile. A group's or channel's own picture still opens full size.
-                let picture = c.avatar ?? (c.kind == .direct ? model.contact(c.members.first ?? "", in: c.persona)?.avatar : nil)
-                Button {
-                    if c.kind != .direct, let picture { headerPicture = picture } else { showInfo = true }
-                } label: {
-                    Avatar(image: picture, seed: c.kind == .direct ? (c.members.first ?? "") : c.id.uuidString,
-                           size: 34, symbol: c.kind == .direct ? nil : c.kind.symbol)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(c.kind != .direct && picture != nil ? "\(c.title), picture" : "\(c.title), profile")
-                Spacer(minLength: 0)
-                if let burner = model.burner(c.persona), let at = burner.burnsAt {
-                    HStack(spacing: 5) {
-                        Image(systemName: "flame.fill")
-                        Text(at, style: .timer).monospacedDigit()
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Burn.gradient)
-                    .padding(.horizontal, 10).frame(height: 28)
-                    .glass(8)
-                    .help("This burner destroys itself when the timer ends")
-                }
-                if c.kind == .direct, let peer = c.members.first, model.contact(peer, in: c.persona) != nil {
-                    Button { model.startCall(with: peer, persona: c.persona) } label: { Image(systemName: "phone.fill") }
-                        .buttonStyle(BarButtonStyle())
-                        .disabled(model.call != nil)
-                        .help("Call")
-                        .accessibilityLabel("Call")
-                }
-                if c.kind == .direct || (c.kind == .group && !c.isOldFormat) { TimerMenu(conversation: c) }
-                // The relay indicator only speaks up when something is wrong.
-                if model.link != .online { LinkBadge() }
+                    .disabled(model.call != nil)
+                    .help("Call")
+                    .accessibilityLabel("Call")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 8)
+        .frame(height: 60)
         .background(Ink.base)
         .overlay(alignment: .bottom) { Rectangle().fill(Ink.line).frame(height: 1) }
         .modifier(ImageViewerCover(isPresented: Binding(get: { headerPicture != nil }, set: { if !$0 { headerPicture = nil } }),
@@ -521,6 +489,35 @@ struct ConversationView: View {
         }
     }
 
+    /// The one line under the name: whatever matters most right now. No connection, then messages still waiting to go,
+    /// then a one-time chat's countdown, then how long messages last, then what the chat is.
+    private func statusLine(_ c: Conversation) -> some View {
+        let waitingSince = c.kind == .direct ? c.members.first.flatMap(model.keysPendingSince) : nil
+        // New keys are on their way: messages queue and go by themselves, so nothing is said for the first few minutes,
+        // and then only a quiet "Sending soon".
+        return TimelineView(.periodic(from: .now, by: 30)) { timeline in
+            let slow = waitingSince.map { timeline.date.timeIntervalSince($0) > AppModel.keysQuietFor } ?? false
+            Group {
+                if model.link != .online {
+                    Text(model.connecting ? "Connecting…" : "No connection").foregroundStyle(.orange)
+                } else if slow {
+                    Text("Sending soon")
+                } else if let at = model.burner(c.persona)?.burnsAt {
+                    Text("Burns in \(Text(at, style: .timer).monospacedDigit())").foregroundStyle(.orange)
+                } else if let lasts = c.disappearAfter.map(Disappear.name) {
+                    Text(c.kind == .direct ? "Messages disappear after \(lasts)" : "\(subtitle(c)) · messages last \(lasts)")
+                } else if c.kind == .direct, c.members.first.map(model.isOnline) == true {
+                    Text("Online")
+                } else {
+                    Text(subtitle(c))
+                }
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(Ink.dim)
+            .lineLimit(1)
+        }
+    }
+
     private func subtitle(_ c: Conversation) -> String {
         switch c.kind {
         case .direct: "End-to-end encrypted"
@@ -539,7 +536,7 @@ struct ConversationView: View {
         Bubble(message: m, kind: c.kind,
                senderName: m.isMine ? nil : model.displayName(m.sender),
                senderAvatar: m.isMine ? nil : model.contact(m.sender)?.avatar,
-               tint: model.signature(m.sender),
+               tint: Signature.tint(for: m.sender, model: model),
                quoteAuthor: m.reply.flatMap { $0.author.isEmpty ? nil : ($0.author == "me" ? "You" : model.displayName($0.author)) },
                first: prev?.sender != m.sender || prev?.isSystem == true,
                last: next?.sender != m.sender,
@@ -780,7 +777,6 @@ struct ConversationView: View {
                                 .foregroundStyle(Ink.text)
                                 .frame(width: 40, height: 40)
                                 .background(Ink.raised, in: .circle)
-                                .overlay(Circle().strokeBorder(Ink.line))
                                 .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
                             if unreadBelow > 0 {
                                 Text(unreadBelow > 99 ? "99+" : "\(unreadBelow)")
@@ -888,10 +884,10 @@ struct ConversationView: View {
         picks.append((contact.fingerprint, contact.displayName))
     }
 
-    /// The text box with its buttons: attach on the left, the microphone or send on the right.
+    /// The text box, with attach on its left and the microphone or send inside it on the right.
     private func writingBar(_ c: Conversation) -> some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            // Camera, files and pinned items behind one pulse button, so the text box gets the room.
+        HStack(alignment: .bottom, spacing: 2) {
+            // Camera, files and pinned items behind one plus, so the text box gets the room.
             // Pinned only shows when there's something pinned to send.
             AttachMenu(hasPinned: !(model.activeProfile.links ?? []).isEmpty || !(model.activeProfile.notes ?? []).isEmpty,
                        camera: { takingPhoto = true },
@@ -916,16 +912,11 @@ struct ConversationView: View {
                 .frame(height: boxHeight, alignment: .top)
                 .clipped()
                 .padding(.leading, 16)
-                .padding(.trailing, 16)
+                .padding(.trailing, 44)
                 .padding(.vertical, 9)
                 .frame(minHeight: Self.barHeight)
                 // Round ends, like other messengers: a pill on one line, softly rounded as it grows.
                 .background(Ink.raised, in: .rect(cornerRadius: Self.barHeight / 2, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Self.barHeight / 2, style: .continuous)
-                        .strokeBorder(focused ? theme.accent.opacity(0.45) : Ink.line)
-                }
-                .animation(.easeOut(duration: 0.15), value: focused)
                 .onSubmit(send)
                 #if os(iOS)
                 // Pasted text keeps its paragraphs and lists (PastedText).
@@ -938,19 +929,26 @@ struct ConversationView: View {
                     if !new.isEmpty { model.noteTyping(in: id) }
                     refreshPreview(for: new, pasted: new.count - old.count >= 8)
                 }
+                .overlay(alignment: .bottomTrailing) { sendOrRecord }
+        }
+        .animation(.snappy(duration: 0.2), value: draft.isEmpty && attachments.isEmpty && videoDraft == nil)
+    }
 
+    /// Inside the end of the text box: the microphone while there is nothing to send, then Send.
+    private var sendOrRecord: some View {
+        ZStack {
             if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty && videoDraft == nil {
                 Button {
                     anonymise = false
                     Task { if !(await recorder.start()) { micProblem = "The recording couldn't start. Allow PULSHADE the microphone in Settings if it's off, then try again." } }
                 } label: { Image(systemName: "mic") }
-                    .buttonStyle(BarButtonStyle(size: Self.barHeight))
+                    .buttonStyle(BarButtonStyle(tint: AnyShapeStyle(Ink.dim), size: Self.barHeight))
                     .help("Record a voice message")
                     .accessibilityLabel("Record voice note")
                     .transition(.opacity)
             } else {
                 Button(action: send) { Image(systemName: "arrow.up") }
-                    .buttonStyle(BarButtonStyle(prominent: true, size: Self.barHeight))
+                    .buttonStyle(BarButtonStyle(prominent: true, size: Self.barHeight - 8))
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel("Send")
                     // Held: a plain text message can be set to go later.
@@ -962,10 +960,10 @@ struct ConversationView: View {
                     // A video still being made ready can't go yet.
                     .disabled(videoDraft?.preparing == true)
                     .opacity(videoDraft?.preparing == true ? 0.4 : 1)
+                    .padding(4)
                     .transition(.opacity)
             }
         }
-        .animation(.snappy(duration: 0.2), value: draft.isEmpty && attachments.isEmpty && videoDraft == nil)
     }
 
     private func composer(_ c: Conversation) -> some View {
@@ -1023,7 +1021,6 @@ struct ConversationView: View {
                             if let img = PlatformImage(data: data) {
                                 Image(platformImage: img).resizable().scaledToFill()
                                     .frame(width: 84, height: 84).clipShape(.rect(cornerRadius: 10))
-                                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Ink.line))
                                     .overlay(alignment: .topTrailing) {
                                         Button {
                                             // `i` comes from a ForEach snapshot; a second tap can outlive a removal.
@@ -1335,13 +1332,11 @@ private struct AttachMenu: View {
             if let poll { Button(action: poll) { Label("Poll", systemImage: "chart.bar") } }
             if hasPinned { Button(action: pinned) { Label("Pinned", systemImage: "pin") } }
         } label: {
-            PulseLine()
-                .stroke(theme.accent, style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
-                .frame(width: 20, height: 15)
-                .frame(width: ConversationView.barHeight, height: ConversationView.barHeight)
-                .background(Circle().fill(Ink.raised))
-                .overlay(Circle().strokeBorder(Ink.line))
-                .contentShape(Circle())
+            Image(systemName: "plus")
+                .font(.system(size: 22))
+                .foregroundStyle(Ink.text)
+                .frame(width: 44, height: ConversationView.barHeight)
+                .contentShape(.rect)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -1699,7 +1694,7 @@ fileprivate struct Bubble: View, Equatable {
             // Only that it was forwarded: never from whom, or from where.
             Label("Forwarded", systemImage: "arrowshape.turn.up.right")
                 .font(.system(size: 12).italic())
-                .foregroundStyle(mine ? Ink.onAccent.opacity(0.65) : Ink.dim)
+                .foregroundStyle(mine ? Ink.onBubble.opacity(0.8) : Ink.dim)
                 .labelStyle(.titleAndIcon)
         }
         if let quote = message.reply {
@@ -1708,7 +1703,7 @@ fileprivate struct Bubble: View, Equatable {
                 // then …) instead of asking for its whole length on one line, which pushed the row off the screen.
                 WidthLimit(limit: 320) {
                     HStack(spacing: 8) {
-                        Rectangle().fill(mine ? Ink.onAccent.opacity(0.35) : tint).frame(width: 2).clipShape(.capsule)
+                        Rectangle().fill(mine ? Ink.onBubble.opacity(0.35) : tint).frame(width: 2).clipShape(.capsule)
                         if let data = quote.picture, let img = DecodedImages.image(data, fit: 200) {
                             // A story's quote is tall, like the story; a photo's is a small square.
                             let tall = img.size.height > img.size.width * 1.5
@@ -1721,17 +1716,17 @@ fileprivate struct Bubble: View, Equatable {
                             if let quoteAuthor, !quoteAuthor.isEmpty {
                                 Text(quoteAuthor)
                                     .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(mine ? Ink.onAccent.opacity(0.7) : tint)
+                                    .foregroundStyle(mine ? Ink.onBubble.opacity(0.8) : tint)
                             }
                             Text(quote.snippet)
                                 .font(.system(size: 13))
-                                .foregroundStyle(mine ? Ink.onAccent.opacity(0.6) : Ink.dim)
+                                .foregroundStyle(mine ? Ink.onBubble.opacity(0.78) : Ink.dim)
                                 .lineLimit(2)
                         }
                     }
                     .padding(.vertical, 4).padding(.horizontal, 6)
                 }
-                .background(mine ? Ink.onAccent.opacity(0.08) : Ink.surface, in: .rect(cornerRadius: 6))
+                .background(mine ? Ink.onBubble.opacity(0.08) : Ink.surface, in: .rect(cornerRadius: 6))
             }
             .buttonStyle(.plain)
             .help("Show the original")
@@ -1767,8 +1762,8 @@ fileprivate struct Bubble: View, Equatable {
             }
         }
             .font(.system(size: Self.textSize))
-            .foregroundStyle(mine ? Ink.onAccent.opacity(0.88) : Ink.text)
-            .tint(mine ? Ink.onAccent.opacity(0.85) : theme.accent)
+            .foregroundStyle(mine ? Ink.onBubble : Ink.text)
+            .tint(mine ? Ink.onBubble.opacity(0.95) : theme.accent)
             // Not selectable: a hold would open the system's Copy bar over the hold menu, which has its own Copy (left out
             // when the sender asked, and cleared from the clipboard after a minute).
             .textSelection(.disabled)
@@ -1847,7 +1842,7 @@ fileprivate struct Bubble: View, Equatable {
                     if let preview = message.preview { PreviewCard(preview: preview, mine: mine) }
                     if showsTime {
                         timeLine(on: mine ? .bubble : .plain)
-                            .foregroundStyle(mine ? Ink.onAccent.opacity(0.5) : Ink.faint)
+                            .foregroundStyle(mine ? Ink.onBubble.opacity(0.75) : Ink.faint)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .transition(.opacity)
                     }
@@ -1859,7 +1854,6 @@ fileprivate struct Bubble: View, Equatable {
         .fixedSize(horizontal: false, vertical: true)
         .background { shape }
         .clipShape(corners)
-        .overlay { if !mine { corners.strokeBorder(tint.opacity(0.22)) } }
         .help(message.status == .queued ? "Waiting to send" : "")
     }
 
@@ -1915,7 +1909,7 @@ fileprivate struct Bubble: View, Equatable {
     private var mediaUnavailable: some View {
         Label("Media unavailable", systemImage: "exclamationmark.triangle")
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(message.isMine ? Ink.onAccent.opacity(0.8) : Ink.dim)
+            .foregroundStyle(message.isMine ? Ink.onBubble.opacity(0.9) : Ink.dim)
     }
 
     @ViewBuilder private var droppedMedia: some View {
@@ -1929,7 +1923,7 @@ fileprivate struct Bubble: View, Equatable {
                     .font(.system(size: 12, weight: .semibold))
             }
         }
-        .foregroundStyle(message.isMine ? Ink.onAccent.opacity(0.8) : Ink.dim)
+        .foregroundStyle(message.isMine ? Ink.onBubble.opacity(0.9) : Ink.dim)
         .padding(.vertical, 2)
     }
 
@@ -1969,7 +1963,7 @@ fileprivate struct Bubble: View, Equatable {
             }
             if showsTime {
                 timeLine(on: mine && !bare ? .bubble : .plain)
-                    .foregroundStyle(mine && !bare ? Ink.onAccent.opacity(0.5) : Ink.faint)
+                    .foregroundStyle(mine && !bare ? Ink.onBubble.opacity(0.75) : Ink.faint)
                     .transition(.opacity)
             }
         }
@@ -2003,10 +1997,7 @@ fileprivate struct Bubble: View, Equatable {
     private var shape: some View {
         let mine = message.isMine
         return corners
-            .fill(mine ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Ink.raised))
-            .overlay {
-                if !mine { corners.strokeBorder(tint.opacity(0.22)) }
-            }
+            .fill(mine ? Ink.bubble : Ink.raised)
     }
 }
 
@@ -2100,18 +2091,18 @@ private struct NoteCardView: View {
             HStack(spacing: 12) {
                 Image(systemName: symbol)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(mine ? Ink.onAccent : theme.accent)
+                    .foregroundStyle(mine ? Ink.onBubble : theme.accent)
                     .frame(width: 40, height: 40)
-                    .background((mine ? Ink.onAccent : theme.accent).opacity(0.16), in: .rect(cornerRadius: 10, style: .continuous))
+                    .background((mine ? Ink.onBubble : theme.accent).opacity(0.16), in: .rect(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(card.title).font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(mine ? Ink.onAccent : Ink.text).lineLimit(2).multilineTextAlignment(.leading)
+                        .foregroundStyle(mine ? Ink.onBubble : Ink.text).lineLimit(2).multilineTextAlignment(.leading)
                     Text(subtitle).font(.system(size: 12))
-                        .foregroundStyle(mine ? Ink.onAccent.opacity(0.7) : Ink.dim)
+                        .foregroundStyle(mine ? Ink.onBubble.opacity(0.8) : Ink.dim)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(mine ? Ink.onAccent.opacity(0.6) : Ink.faint)
+                    .foregroundStyle(mine ? Ink.onBubble.opacity(0.78) : Ink.faint)
             }
             .frame(minWidth: 210, maxWidth: 270, alignment: .leading)
             .padding(.vertical, 4)
@@ -2147,20 +2138,20 @@ private struct PreviewCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     if let title = preview.title {
                         Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                            .foregroundStyle(mine ? Ink.onAccent.opacity(0.85) : Ink.text)
+                            .foregroundStyle(mine ? Ink.onBubble.opacity(0.95) : Ink.text)
                     }
                     // The real host, never the sender's own word for it.
                     Text(LinkPreviews.openable(URL(string: preview.url))?.host() ?? URL(string: preview.url)?.host() ?? "link")
                         .font(.system(size: 11))
-                        .foregroundStyle(mine ? Ink.onAccent.opacity(0.55) : Ink.faint)
+                        .foregroundStyle(mine ? Ink.onBubble.opacity(0.75) : Ink.faint)
                         .lineLimit(1)
                 }
                 .padding(10)
                 .frame(width: 250, alignment: .leading)
             }
-            .background(mine ? Ink.onAccent.opacity(0.1) : Ink.surface)
+            .background(mine ? Ink.onBubble.opacity(0.1) : Ink.surface)
             .clipShape(.rect(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(mine ? Ink.onAccent.opacity(0.08) : Ink.line))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(mine ? Ink.onBubble.opacity(0.08) : Ink.line))
         }
         .buttonStyle(.plain)
         .help(preview.url)
@@ -2174,7 +2165,7 @@ private struct EmojiButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(width: 38, height: 38)
-            .background(Circle().fill(selected ? AnyShapeStyle(theme.gradient.opacity(0.35)) : AnyShapeStyle(.clear)))
+            .background(Circle().fill(selected ? AnyShapeStyle(theme.accent.opacity(0.35)) : AnyShapeStyle(.clear)))
             .scaleEffect(configuration.isPressed ? 1.35 : 1)
             .animation(.snappy(duration: 0.25), value: configuration.isPressed)
     }
@@ -2198,7 +2189,7 @@ private struct ReactionChips: View {
                     }
                     .padding(.horizontal, 7).frame(height: 24)
                     .background(Ink.surface, in: .capsule)
-                    .overlay(Capsule().strokeBorder(reactions["me"] == emoji ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Ink.line)))
+                    .overlay(Capsule().strokeBorder(reactions["me"] == emoji ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.line)))
                 }
                 .buttonStyle(.plain)
                 // The heart is drawn, not text, so without this VoiceOver had nothing to say for it.
@@ -2225,17 +2216,17 @@ private struct VoiceBubble: View {
             if loading {
                 ProgressView()
                     .controlSize(.small)
-                    .tint(mine ? theme.colors[0] : Ink.onAccent)
+                    .tint(mine ? Ink.bubble : Ink.onAccent)
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(mine ? AnyShapeStyle(Ink.onAccent.opacity(0.8)) : AnyShapeStyle(theme.gradient)))
+                    .background(Circle().fill(mine ? AnyShapeStyle(Ink.onBubble.opacity(0.9)) : AnyShapeStyle(theme.accent)))
                     .accessibilityLabel("Voice note, loading")
             } else {
             Button { player.toggle(note, id: id) } label: {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(mine ? AnyShapeStyle(theme.colors[0]) : AnyShapeStyle(Ink.onAccent.opacity(0.85)))
+                    .foregroundStyle(mine ? AnyShapeStyle(Ink.bubble) : AnyShapeStyle(Ink.onAccent.opacity(0.85)))
                     .frame(width: 32, height: 32)
-                    .background(Circle().fill(mine ? AnyShapeStyle(Ink.onAccent.opacity(0.8)) : AnyShapeStyle(theme.gradient)))
+                    .background(Circle().fill(mine ? AnyShapeStyle(Ink.onBubble.opacity(0.9)) : AnyShapeStyle(theme.accent)))
                     .contentTransition(.symbolEffect(.replace))
             }
             .buttonStyle(.plain)
@@ -2244,19 +2235,19 @@ private struct VoiceBubble: View {
             // Gives up some of its length where there is little room (someone else's note in a group, with their picture
             // beside it): the length of the note was squeezed to nothing instead.
             Waveform(levels: note.levels, progress: open ? player.progress : 0,
-                     color: mine ? Ink.onAccent.opacity(0.75) : Ink.text)
+                     color: mine ? Ink.onBubble.opacity(0.85) : Ink.text)
                 .frame(minWidth: 80, idealWidth: 150, maxWidth: 150).frame(height: 28)
             Text(Duration.seconds(note.duration).formatted(.time(pattern: .minuteSecond)))
                 .fixedSize()
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(mine ? Ink.onAccent.opacity(0.6) : Ink.dim)
+                .foregroundStyle(mine ? Ink.onBubble.opacity(0.78) : Ink.dim)
             Button { Haptics.tick(); player.cycleRate() } label: {
                 Text(player.rate == 1 ? "1×" : (player.rate == 2 ? "2×" : "1.5×"))
                     .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(mine ? Ink.onAccent.opacity(0.85) : Ink.text)
+                    .foregroundStyle(mine ? Ink.onBubble.opacity(0.95) : Ink.text)
                     .frame(minWidth: 30)
                     .padding(.vertical, 3)
-                    .background(mine ? Ink.onAccent.opacity(0.18) : Ink.text.opacity(0.1), in: .capsule)
+                    .background(mine ? Ink.onBubble.opacity(0.18) : Ink.text.opacity(0.1), in: .capsule)
                     .contentTransition(.numericText())
             }
             .buttonStyle(.plain)
@@ -2340,7 +2331,7 @@ private struct RecordingBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Ink.raised.opacity(0.85), in: .capsule)
-        .overlay(Capsule().strokeBorder(theme.gradient.opacity(0.5)))
+        .overlay(Capsule().strokeBorder(theme.accent.opacity(0.5)))
     }
 }
 
@@ -2366,7 +2357,7 @@ private struct TypingDots: View {
             if !names.isEmpty {
                 HStack(spacing: 4) {
                     ForEach(0..<3) { i in
-                        Circle().fill(theme.gradient).frame(width: 7, height: 7)
+                        Circle().fill(theme.accent).frame(width: 7, height: 7)
                             .phaseAnimator(Platform.reduceMotion ? [0.0] : [0.0, -5.0, 0.0]) { v, y in v.offset(y: y) } animation: { _ in
                                 .easeInOut(duration: 0.35).delay(Double(i) * 0.12)
                             }
@@ -2393,7 +2384,7 @@ private struct SystemPill: View {
     var body: some View {
         Text(text)
             .font(.system(size: 11, weight: .bold))
-            .foregroundStyle(theme.gradient)
+            .foregroundStyle(theme.accent)
             .padding(.horizontal, 12).padding(.vertical, 5)
             .background(Ink.raised.opacity(0.6), in: .capsule)
             .overlay(Capsule().strokeBorder(theme.accent.opacity(0.25)))
@@ -2428,11 +2419,11 @@ private struct BlockedFold: View {
     }
 }
 
-/// Header button for the disappearing-message timer.
-private struct TimerMenu: View {
+/// How long messages last in this chat, behind whatever row it is given.
+private struct TimerMenu<Row: View>: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.theme) private var theme
     var conversation: Conversation
+    @ViewBuilder var row: Row
 
     var body: some View {
         let on = conversation.disappearAfter != nil
@@ -2449,23 +2440,13 @@ private struct TimerMenu: View {
                 }
             }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "timer")
-                if on { Text(Disappear.short(conversation.disappearAfter)) }
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(on ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Ink.dim))
-            .padding(.horizontal, on ? 12 : 0)
-            .frame(minWidth: 38, minHeight: 38)
-            .background(Ink.raised, in: .capsule)
-            .overlay(Capsule().strokeBorder(Ink.line))
+            row
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Disappearing messages")
         .accessibilityLabel("Disappearing messages")
+        .accessibilityValue(conversation.disappearAfter.map(Disappear.name) ?? "Off")
     }
 }
 
@@ -2491,13 +2472,13 @@ struct LinkBadge: View {
                     Circle().fill(theme.accent).frame(width: 8, height: 8)
                         .phaseAnimator([1.0, 2.6]) { v, s in v.scaleEffect(s).opacity(2.8 - s) } animation: { _ in .easeOut(duration: 1.4) }
                 }
-                Circle().fill(online ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Color.orange)).frame(width: 8, height: 8)
+                Circle().fill(online ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Color.orange)).frame(width: 8, height: 8)
             }
             Image(systemName: online ? "waveform.path.ecg" : "wifi.slash")
                 .contentTransition(.symbolEffect(.replace))
         }
         .font(.system(size: 12, weight: .bold))
-        .foregroundStyle(online ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Ink.faint))
+        .foregroundStyle(online ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.faint))
         .padding(.horizontal, 11).frame(height: 30)
         .glass(15)
         .animation(.smooth, value: online)
@@ -2543,33 +2524,15 @@ struct ConversationInfo: View {
                 Group {
                     HStack {
                         Text(c.kind == .direct || person != nil ? "Profile" : c.kind.label)
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Ink.text)
                         Spacer()
-                        // A look for this chat alone, from the built-in ones.
-                        Menu {
-                            Picker("Background", selection: Binding(get: { c.backdrop }, set: { model.setBackdrop($0, in: id) })) {
-                                Text("Same as other chats").tag(ChatBackground.Style?.none)
-                                ForEach(ChatBackground.Style.builtIn) { Text($0.name).tag(ChatBackground.Style?.some($0)) }
-                            }
-                        } label: { Image(systemName: "paintbrush") }
-                            .buttonStyle(IconButtonStyle(size: 26))
-                            .accessibilityLabel("Background for this chat")
-                        if !c.messages.isEmpty {
-                            Button {
-                                model.chatFind = ChatFind(conversation: id, query: "", target: nil)
-                                dismiss()
-                            } label: { Image(systemName: "magnifyingglass") }
-                                .buttonStyle(IconButtonStyle(size: 26))
-                                .accessibilityLabel("Search this chat")
-                        }
                         Button { dismiss() } label: { Image(systemName: "xmark") }
-                            .buttonStyle(IconButtonStyle(size: 26))
+                            .buttonStyle(IconButtonStyle(size: 30))
                             .keyboardShortcut(.cancelAction)
                             .accessibilityLabel("Close")
                     }
                     .padding(.horizontal, 20).padding(.vertical, 14)
-                    Rectangle().fill(Ink.line).frame(height: 1)
                 }
 
                 scroller {
@@ -2583,6 +2546,7 @@ struct ConversationInfo: View {
                             if c.isGroupLike { groupHero(c) } else { identity(c) }
                         }
                         if let persona = c.persona, model.isBurner(persona) { burnButton(persona) }
+                        chatCard(c)
                         switch c.kind {
                         case .direct: directSection(c)
                         case .channel where c.isAnnouncements: announcementsSection(c)
@@ -2593,7 +2557,7 @@ struct ConversationInfo: View {
                         if c.isGroupLike { leaveCard(c) }
                         else if c.kind != .direct || model.contact(c.members.first ?? "", in: c.persona) == nil { actions(c) }
                     }
-                    .padding(20)
+                    .padding(.horizontal, 16).padding(.vertical, 20)
                     .confirms($pending)
                     .opacity(arrived || flat ? 1 : 0)
                     .offset(y: arrived || flat ? 0 : 18)
@@ -2617,6 +2581,44 @@ struct ConversationInfo: View {
             .sheet(isPresented: $adding) { AddPeopleSheet(id: id) }
             .sheet(item: $profileOf) { MemberProfileSheet(fingerprint: $0.fingerprint, conversation: id) }
         }
+    }
+
+    /// How this chat behaves: how long messages last, and its background.
+    private func chatCard(_ c: Conversation) -> some View {
+        ProfileCard {
+            if c.kind == .direct || (c.kind == .group && !c.isOldFormat) {
+                TimerMenu(conversation: c) {
+                    manageRow("timer", "Disappearing messages") { picked(c.disappearAfter.map(Disappear.name) ?? "Off") }
+                }
+                RowDivider(inset: 56)
+            }
+            // A look for this chat alone, from the built-in ones.
+            Menu {
+                Picker("Background", selection: Binding(get: { c.backdrop }, set: { model.setBackdrop($0, in: id) })) {
+                    Text("Same as other chats").tag(ChatBackground.Style?.none)
+                    ForEach(ChatBackground.Style.builtIn) { Text($0.name).tag(ChatBackground.Style?.some($0)) }
+                }
+            } label: {
+                manageRow("paintbrush", "Background") { picked(c.backdrop?.name ?? "Same as others") }
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+        }
+    }
+
+    /// The value at the end of a row that opens a menu.
+    private func picked(_ value: String) -> some View {
+        HStack(spacing: 6) {
+            Text(value).font(.system(size: 15)).foregroundStyle(Ink.dim).lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.faint)
+        }
+    }
+
+    /// Closes the details and searches this chat.
+    func searchChat() {
+        model.chatFind = ChatFind(conversation: id, query: "", target: nil)
+        dismiss()
     }
 
     @ViewBuilder private func scroller<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -2667,17 +2669,17 @@ struct ConversationInfo: View {
                         handle: peer.handle, moreHandles: peer.moreHandles ?? [], bio: peer.bio, verified: peer.verified,
                         links: peer.links ?? [], walletChangedAt: peer.walletChangedAt, isMine: peer.isSelf,
                         signingKey: peer.signingKey, facts: peer.isSelf ? [] : friendFacts(peer, in: c, groups: shared.count)) {
-                HStack(spacing: 8) {
-                    ProfileActionTile(title: "Message", symbol: "bubble.left.fill", prominent: true) { dismiss() }
+                HStack(spacing: 12) {
                     if !peer.isSelf {
-                        ProfileActionTile(title: "Call", symbol: "phone.fill") {
+                        ProfileActionTile(title: "Call", symbol: "phone") {
                             dismiss()
                             model.startCall(with: peer.fingerprint, persona: c.persona)
                         }
                     }
-                    ProfileActionTile(title: c.muted ? "Unmute" : "Mute", symbol: c.muted ? "bell.fill" : "bell.slash.fill") {
+                    ProfileActionTile(title: c.muted ? "Unmute" : "Mute", symbol: c.muted ? "bell" : "bell.slash") {
                         model.toggleMute(c.id)
                     }
+                    if !c.messages.isEmpty { ProfileActionTile(title: "Search", symbol: "magnifyingglass") { searchChat() } }
                 }
             }
             ProfileTabs(notes: peer.notes ?? [],
@@ -2756,7 +2758,7 @@ struct ConversationInfo: View {
                                     if wanted != held, wanted != contact.name { model.rename(fp, to: wanted, persona: c.persona) }
                                 }
                         }
-                        RowDivider(inset: 52)
+                        RowDivider(inset: 56)
                         Button { pulseCheck = true } label: {
                             manageRow(contact.verified ? "checkmark.seal.fill" : "checkmark.seal", "Safety number") {
                                 HStack(spacing: 6) {
@@ -2769,12 +2771,12 @@ struct ConversationInfo: View {
                         }
                         .buttonStyle(.plain)
                         .sheet(isPresented: $pulseCheck) { PulseCheckView(fingerprint: fp, persona: c.persona) }
-                        RowDivider(inset: 52)
+                        RowDivider(inset: 56)
                     }
                     manageRow("lock.fill", "Encryption") {
                         Text(summary(c)).font(.system(size: 14)).foregroundStyle(Ink.faint)
                     }
-                    RowDivider(inset: 52)
+                    RowDivider(inset: 56)
                     Button { model.togglePin(id) } label: {
                         manageRow(c.pinned ? "pin.slash" : "pin", c.pinned ? "Unpin chat" : "Pin chat to top") { EmptyView() }
                     }
@@ -2788,7 +2790,7 @@ struct ConversationInfo: View {
                     }
                     .buttonStyle(.plain)
                     .sheet(item: $reporting) { ReportSheet(subject: $0) }
-                    RowDivider(inset: 52)
+                    RowDivider(inset: 56)
                     Button { confirmBlock = true } label: {
                         manageRow("hand.raised", "Block", tint: .red) { EmptyView() }
                     }
@@ -2802,7 +2804,7 @@ struct ConversationInfo: View {
                         Text("Deleted on your side; anything they send is dropped. They aren't told. Unblock in Privacy & Security.")
                     }
                     if !contact.hidden {
-                        RowDivider(inset: 52)
+                        RowDivider(inset: 56)
                         Button { confirmRemove = true } label: {
                             manageRow("person.crop.circle.badge.minus", "Remove contact", tint: .red) { EmptyView() }
                         }
@@ -2816,7 +2818,7 @@ struct ConversationInfo: View {
                             Text(RemoveContact.detail)
                         }
                     }
-                    RowDivider(inset: 52)
+                    RowDivider(inset: 56)
                 }
                 Button { confirmDelete = true } label: {
                     manageRow("trash", "Delete chat", tint: .red) { EmptyView() }
@@ -2836,15 +2838,15 @@ struct ConversationInfo: View {
 
     func manageRow<Trailing: View>(_ symbol: String, _ title: String, tint: Color? = nil,
                                            @ViewBuilder trailing: () -> Trailing) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint.map { $0.opacity(0.9) } ?? theme.accent).frame(width: 26)
-            Text(title).font(.system(size: 15)).foregroundStyle(tint.map { $0.opacity(0.9) } ?? Ink.text).lineLimit(1)
+        HStack(spacing: 14) {
+            Image(systemName: symbol).font(.system(size: 18))
+                .foregroundStyle(tint ?? Ink.dim).frame(width: 26)
+            Text(title).font(.system(size: 17)).foregroundStyle(tint ?? Ink.text).lineLimit(1)
             Spacer(minLength: 8)
             trailing()
         }
-        .padding(.horizontal, 14)
-        .frame(minHeight: 50)
+        .padding(.horizontal, 16)
+        .frame(minHeight: 54)
         .contentShape(.rect)
     }
 
@@ -2955,7 +2957,6 @@ struct Card<Content: View>: View {
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Ink.surface, in: .rect(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Ink.line))
             if let footer {
                 Text(footer)
                     .font(.system(size: 11))
@@ -3027,7 +3028,6 @@ struct ProfileActionStyle: ButtonStyle {
             .padding(.horizontal, 18)
             .frame(height: 38)
             .background(Ink.surface, in: .capsule)
-            .overlay(Capsule().strokeBorder(Ink.line))
             .opacity(configuration.isPressed ? 0.7 : 1)
             .contentShape(.capsule)
     }

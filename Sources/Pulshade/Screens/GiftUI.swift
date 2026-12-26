@@ -38,33 +38,33 @@ struct GiftBubble: View {
                     CollectibleArt(item: item, size: 64, animated: false)
                 } else {
                     Image(systemName: "gift").font(.system(size: 28)).frame(width: 64, height: 64)
-                        .foregroundStyle(mine ? Ink.onAccent.opacity(0.8) : Ink.dim)
+                        .foregroundStyle(mine ? Ink.onBubble.opacity(0.9) : Ink.dim)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item?.name ?? "Collectible")
                         .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(mine ? Ink.onAccent.opacity(0.92) : Ink.text)
+                        .foregroundStyle(mine ? Ink.onBubble : Ink.text)
                         .lineLimit(1)
                     Text(item.map { "#\(card.serial) of \($0.run)" } ?? "#\(card.serial)")
                         .font(.system(size: 12).monospacedDigit())
-                        .foregroundStyle(mine ? Ink.onAccent.opacity(0.65) : Ink.dim)
+                        .foregroundStyle(mine ? Ink.onBubble.opacity(0.8) : Ink.dim)
                     Text(status)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(mine ? Ink.onAccent.opacity(0.8) : Ink.dim)
+                        .foregroundStyle(mine ? Ink.onBubble.opacity(0.9) : Ink.dim)
                 }
                 Spacer(minLength: 0)
             }
             if let note = card.note {
                 Text(note)
                     .font(.system(size: 14))
-                    .foregroundStyle(mine ? Ink.onAccent.opacity(0.92) : Ink.text)
+                    .foregroundStyle(mine ? Ink.onBubble : Ink.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if canTakeBack {
                 Button("Take back") { confirmTakeBack = true }
                     .buttonStyle(.plain)
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(mine ? Ink.onAccent.opacity(0.92) : Ink.text)
+                    .foregroundStyle(mine ? Ink.onBubble : Ink.text)
             }
         }
         .frame(minWidth: 220, maxWidth: 280, alignment: .leading)

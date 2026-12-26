@@ -4,17 +4,8 @@ import PulshadeShared
 #endif
 
 enum Section: String, CaseIterable, Identifiable {
-    case chats, contacts, burn, people, settings
+    case chats, stories, burn, settings
     var id: String { rawValue }
-    var symbol: String {
-        switch self {
-        case .chats: "bubble.left.and.bubble.right.fill"
-        case .contacts: "person.2.fill"
-        case .burn: "flame.fill"
-        case .people: "qrcode"
-        case .settings: "gearshape.fill"
-        }
-    }
 }
 
 struct MainView: View {
@@ -190,27 +181,29 @@ private struct PhoneMainView: View {
     @State private var section: Section = .chats
     @State private var selection: Conversation.ID?
     @State private var switchingPersona = false
+    /// New chat is open. A username opened from a link is looked up there too.
+    @State private var composing = false
     @State private var screenHeight: CGFloat = 800
     /// The tabs in the order the tab bar shows them, which is the order a sideways swipe moves through.
-    private static let tabs: [Section] = [.chats, .contacts, .burn, .settings]
+    private static let tabs: [Section] = [.chats, .stories, .burn, .settings]
 
     var body: some View {
         TabView(selection: $section) {
             Tab("Chats", systemImage: "bubble.left.and.bubble.right", value: Section.chats) {
                 NavigationStack {
-                    ChatList(selection: $selection, section: $section)
+                    ChatList(selection: $selection, composing: $composing)
                         .background(Ink.base)
                         .toolbar(.hidden, for: .navigationBar)
                         .navigationDestination(item: $selection) { id in
-                            ConversationView(id: id).toolbar(.hidden, for: .navigationBar)
+                            ConversationView(id: id).toolbar(.hidden, for: .navigationBar, .tabBar)
                         }
                 }
             }
-            .badge(model.unreadInView)
-            Tab("Contacts", systemImage: "person.2", value: Section.contacts) {
-                ContactsView(openChat: open).background(Ink.base)
+            .badge(model.unreadInView + model.waitingForAYes)
+            Tab("Stories", systemImage: "circle.dashed.inset.filled", value: Section.stories) {
+                StoriesView().background(Ink.base)
             }
-            .badge(model.requests.count + model.groupOffers.count)
+            .badge(model.friendStories.count { $0.stories.contains { !$0.seen } })
             Tab("Burn", systemImage: "flame", value: Section.burn) {
                 LeaveView().background(Ink.base)
             }
@@ -253,15 +246,17 @@ private struct PhoneMainView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .sheet(isPresented: $composing) { NewConversationSheet(opened: open) }
         #if DEBUG
         .onAppear {
-            // Screenshots: PULSHADE_DEMO_SCREEN=contacts|burn|settings|chat opens that screen (Invite is a page in Account: PULSHADE_DEMO_SETTINGS=invite).
+            // Screenshots: PULSHADE_DEMO_SCREEN=new|stories|burn|settings|chat opens that screen (Invite is a page in Account: PULSHADE_DEMO_SETTINGS=invite).
             guard AppModel.demoRequested else { return }
             // PULSHADE_DEMO_CHAT=Kai opens the chat with that title.
             if let title = ProcessInfo.processInfo.environment["PULSHADE_DEMO_CHAT"],
                let chat = model.data.conversations.first(where: { $0.title == title }) { open(chat.id); return }
             guard let name = ProcessInfo.processInfo.environment["PULSHADE_DEMO_SCREEN"] else { return }
             if name == "chat", let first = model.data.conversations.first { open(first.id) }
+            else if name == "new" { composing = true }
             else if let s = Section(rawValue: name) { section = s }
         }
         #endif
@@ -271,7 +266,12 @@ private struct PhoneMainView: View {
             model.requestedConversation = nil
         }
         .onChange(of: model.openedHandle, initial: true) { _, handle in
-            if handle != nil { section = .contacts }
+            guard handle != nil, !composing else { return }
+            // Whatever the username came from (a scanned code, Add a friend) may still be closing.
+            Task {
+                await Platform.sheetsClosed()
+                composing = true
+            }
         }
         // The open chat was deleted (by them, another of your devices, a burn or a block): go back to the list
         // rather than leave an empty screen.
@@ -286,6 +286,7 @@ private struct PhoneMainView: View {
     }
 
     private func open(_ id: Conversation.ID) {
+        composing = false
         model.becomeOwner(of: id)
         section = .chats
         selection = id
@@ -299,7 +300,7 @@ private struct PhoneMainView: View {
         // time also makes iOS rebuild the tab bar.
         let avatar = model.activeProfile.avatar
         let key = avatar.map { "p-\($0.count)-\($0.hashValue)" }
-            ?? "a-\(model.fingerprint)-\(Signature.tint(for: model.fingerprint, model: model))"
+            ?? "a-\(model.fingerprint)-\(model.theme.id)-\(model.activeProfile.displayName)-\(Signature.tint(for: model.fingerprint, model: model))"
         if let kept = Self.keptIcon, kept.key == key { return kept.image }
         let made = drawAccountIcon()
         Self.keptIcon = (key, made)
@@ -311,7 +312,8 @@ private struct PhoneMainView: View {
     private func drawAccountIcon() -> Image {
         let size = CGSize(width: 28, height: 28)
         let picture: UIImage? = model.activeProfile.avatar.flatMap(UIImage.init(data:)) ?? {
-            let renderer = ImageRenderer(content: PulseArt(tint: Signature.tint(for: model.fingerprint, model: model), size: 28)
+            let renderer = ImageRenderer(content: PulseArt(tint: Signature.tint(for: model.fingerprint, model: model), size: 28,
+                                                           letter: Avatar.letter(model.activeProfile.displayName))
                 .frame(width: 28, height: 28))
             renderer.scale = 3
             return renderer.uiImage
@@ -462,38 +464,32 @@ private struct ChatList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
     @Binding var selection: Conversation.ID?
-    @Binding var section: Section
+    @Binding var composing: Bool
     @State private var filter: ConversationKind?
     @State private var search = ""
     /// Bumped by Return in the search field, which looks the typed @handle up.
     @State private var searchSubmitted = 0
     @FocusState private var searchFocused: Bool
     private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
-    @State private var composing = false
-    /// The story camera and viewer are shown from here, not from the story strip: it sits in a lazy list whose rows
-    /// SwiftUI throws away and rebuilds, and whatever they were showing went with them.
-    @State private var composingStory = false
+    /// A story opened from its owner's picture.
     @State private var viewingStory: StoryReel?
     @State private var confirmDelete: Conversation?
     @State private var confirmClear = false
-    @State private var scanningCode = false
     @State private var addingFriend = false
     @State private var choosingUsername = false
     @State private var savingRecovery = false
-    /// How tall the search bar and stories are together, so the list can snap past them.
-    @State private var storiesHeight: CGFloat = 0
-    /// Where the story strip is on screen, kept out of view state: it changes with every scroll frame.
-    @State private var stripBox = FrameBox()
+    /// How tall the search bar is, so the list can snap past it.
+    @State private var searchHeight: CGFloat = 0
     /// Showing the archived chats instead of the rest.
     @State private var showingArchive = false
-    /// Showing the message requests (chats from people not in your contacts) instead of the rest.
+    /// Showing the requests (to be friends, to join a group, and chats from people not in your contacts) instead of the rest.
     @State private var showingRequests = false
     /// The chats picked (held on a picture). Empty while not picking.
     @State private var picked: Set<Conversation.ID> = []
     /// A hold-and-slide over the pictures under way.
     @State private var paint: Paint?
     /// Where each chat row on screen is in the list, for the slide to find the row under the finger. Kept out of view
-    /// state, like `stripBox`.
+    /// state: it changes with every scroll frame.
     @State private var rowFrames = RowFrames()
     /// A row being swiped left, and the one left open with its buttons showing.
     @State private var swipe: RowSwipe?
@@ -506,7 +502,7 @@ private struct ChatList: View {
     @GestureState private var swipingRow = false
     /// Several chats waiting for "Delete" to be confirmed.
     @State private var confirmDeleteMany: [Conversation.ID] = []
-    /// Where the list's top left corner is on screen. Kept out of view state, like `stripBox`.
+    /// Where the list's top left corner is on screen. Kept out of view state too.
     @State private var listOrigin = PointBox()
     /// How far the list is pulled down past its top, and whether a pull is checking for new messages now.
     @State private var pullState = PullState()
@@ -516,6 +512,16 @@ private struct ChatList: View {
     #endif
 
     private var picking: Bool { !picked.isEmpty }
+    /// The title: which chats are showing.
+    private var heading: String {
+        switch filter {
+        case .none: "Chats"
+        case .direct: "Direct"
+        case .group: "Groups"
+        case .channel: "Channels"
+        case .broadcast: "Broadcasts"
+        }
+    }
 
     private struct Paint {
         /// Picking the rows passed over, or letting them go: whichever the first row wasn't.
@@ -543,20 +549,27 @@ private struct ChatList: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Lock on the left, scan and a new chat on the right, and the title between them.
-            HStack(spacing: 8) {
-                Button { Haptics.tick(); model.lock() } label: { Image(systemName: "lock.fill") }
+            // Lock on the left, a new chat on the right, and the title between them. The title also picks which chats show.
+            HStack(spacing: 0) {
+                Button { Haptics.tick(); model.lock() } label: { Image(systemName: "lock") }
                     .buttonStyle(BarButtonStyle())
                     .help("Lock Pulshade")
                     .accessibilityLabel("Lock")
                 Spacer(minLength: 4)
                 Menu {
+                    Picker("Show", selection: Binding(get: { filter }, set: { f in withAnimation(.snappy(duration: 0.25)) { filter = f } })) {
+                        Text("All chats").tag(ConversationKind?.none)
+                        Text("Direct").tag(ConversationKind?.some(.direct))
+                        Text("Groups").tag(ConversationKind?.some(.group))
+                        Text("Channels").tag(ConversationKind?.some(.channel))
+                    }
+                    Divider()
                     Button("Clear all chats…", role: .destructive) { confirmClear = true }
                         .disabled(model.clearableChats.isEmpty)
                 } label: {
-                    HStack(spacing: 4) {
-                        Text("Chats").font(.system(size: 20, weight: .bold)).foregroundStyle(Ink.text)
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Ink.faint)
+                    HStack(spacing: 5) {
+                        Text(heading).font(.system(size: 18, weight: .bold)).foregroundStyle(Ink.text)
+                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).foregroundStyle(Ink.dim)
                     }
                     // Checking for new messages: beside the heading, so the list stays where it is.
                     .overlay(alignment: .trailing) {
@@ -573,36 +586,23 @@ private struct ChatList: View {
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .accessibilityLabel("Chats, more")
+                .accessibilityLabel("\(heading). Choose which chats show")
                 Spacer(minLength: 4)
-                Button { scanningCode = true } label: { Image(systemName: "qrcode.viewfinder") }
-                    .buttonStyle(BarButtonStyle())
-                    .help("Scan a code")
-                    .accessibilityLabel("Scan a code")
                 Button { composing = true } label: { Image(systemName: "square.and.pencil") }
-                    .buttonStyle(BarButtonStyle(prominent: true))
+                    .buttonStyle(BarButtonStyle(tint: AnyShapeStyle(theme.accent)))
                     .keyboardShortcut("n")
                     .help("New  ⌘N")
                     .accessibilityLabel("New chat")
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 8)
+            .frame(height: 52)
 
-            // Search and stories scroll away with the chats, as in Telegram, so the list gets the whole screen;
-            // the filters stay pinned under the heading.
+            // Search scrolls away with the chats, so the list gets the whole screen.
             ScrollView {
-                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                    VStack(spacing: 0) {
-                        searchField
-                        // While searching, the results take the place of stories and filters, as in Telegram.
-                        if !searching {
-                            StoryStrip(composing: $composingStory, viewing: $viewingStory)
-                                .padding(.vertical, 12)
-                                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("chatlist")) } action: { stripBox.rect = $0 }
-                        }
-                    }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { storiesHeight = searching ? 0 : $0 }
+                LazyVStack(spacing: 0) {
+                    searchField
+                        .padding(.bottom, 8)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchHeight = searching ? 0 : $0 }
                     if searching {
                         ChatSearchResults(query: search, submitted: searchSubmitted) { id in
                             selection = id
@@ -610,20 +610,13 @@ private struct ChatList: View {
                         }
                         .padding(.top, 4)
                     } else {
-                        SwiftUI.Section {
-                            rows
-                        } header: {
-                            FilterChips(filter: $filter)
-                                .padding(.horizontal, 16)
-                                .padding(.bottom, 8)
-                                .background(Ink.base)
-                        }
+                        rows
                     }
                 }
             }
             .scrollIndicators(.never)
             .scrollDismissesKeyboard(.immediately)
-            .scrollTargetBehavior(StoriesSnap(height: storiesHeight))
+            .scrollTargetBehavior(SearchSnap(height: searchHeight))
             // Pull down to check for new messages now. Done here rather than with iOS's own pull to refresh, which
             // holds the whole list a spinner's height lower while it works: the chats sat away from where they were
             // drawn, and a tap opened the chat above or below. Here nothing moves: the ring shows in the gap the pull
@@ -709,15 +702,9 @@ private struct ChatList: View {
         } message: {
             Text("Every one-to-one chat is deleted for both sides. Groups, channels and lists stay.")
         }
-        .sheet(isPresented: $composing) {
-            NewConversationSheet { id in selection = id }
-        }
-        .sheet(isPresented: $scanningCode) { ScanSheet() }
         .sheet(isPresented: $addingFriend) { PeopleView(openChat: { id in selection = id }, inSheet: true) }
         .sheet(isPresented: $choosingUsername) { UsernameSheet() }
         .sheet(isPresented: $savingRecovery) { RecoverySheet() }
-        // Each cover on an anchor of its own: two full-screen covers on one view cancel each other out.
-        .background { Color.clear.storyCamera(isPresented: $composingStory) }
         .background {
             Color.clear.viewerCover(item: $viewingStory) { reel in
                 StoryViewer(stories: reel.stories, start: reel.start, following: reel.following, preceding: reel.preceding)
@@ -725,14 +712,14 @@ private struct ChatList: View {
         }
     }
 
-    /// A rounded bar, as in Telegram. It searches chats, contacts and messages, and finds anyone by @handle.
+    /// It searches chats, contacts and messages, and finds anyone by @handle.
     private var searchField: some View {
         HStack(spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Ink.faint)
-                TextField("", text: $search, prompt: Text("Search chats, people or @username").foregroundStyle(Ink.faint))
+                TextField("", text: $search, prompt: Text("Search").foregroundStyle(Ink.faint))
                     .autocorrectionDisabled()
                     .textFieldStyle(.plain)
                     .font(.system(size: 16))
@@ -754,9 +741,9 @@ private struct ChatList: View {
                 }
             }
             .padding(.horizontal, 12)
-            .frame(height: 38)
-            .background(Ink.raised, in: .capsule)
-            .contentShape(.capsule)
+            .frame(height: 40)
+            .background(Ink.surface, in: .rect(cornerRadius: 12))
+            .contentShape(.rect(cornerRadius: 12))
             .onTapGesture { searchFocused = true }
             if searchFocused || searching {
                 Button("Cancel") {
@@ -776,22 +763,31 @@ private struct ChatList: View {
         let archived = model.archivedConversations.filter { $0.isRequest != true }
         let requests = model.messageRequests
         if model.recoveryReminderDue, search.isEmpty { RecoveryReminder { savingRecovery = true } }
-        if model.sortedConversations.isEmpty, filter == nil, search.isEmpty {
+        let waiting = requests.count + model.waitingForAYes
+        if model.sortedConversations.isEmpty, filter == nil, search.isEmpty, !showingRequests {
+            if waiting > 0 { requestsRow(requests, waiting: waiting).padding(.horizontal, 8) }
             // Nothing here yet: say how to start, with or without a username.
             GettingStartedCard(addFriend: { addingFriend = true }, chooseUsername: { choosingUsername = true })
         } else {
             LazyVStack(spacing: 1) {
                 if showingRequests {
-                    requestsHeader(count: requests.count)
+                    requestsHeader
+                    RequestsList(openChat: { id in
+                        showingRequests = false
+                        selection = id
+                        model.markRead(id)
+                    })
                 } else if showingArchive {
                     archiveHeader(count: archived.count)
                 } else if filter == nil, search.isEmpty {
-                    if !requests.isEmpty { requestsRow(requests) }
+                    if waiting > 0 { requestsRow(requests, waiting: waiting) }
                     if !archived.isEmpty { archivedRow(archived) }
                 }
-                if items.isEmpty {
+                if items.isEmpty, showingRequests, waiting > 0 {
+                    // The ones above are all there are.
+                } else if items.isEmpty {
                     Constellation(symbol: showingRequests ? "tray" : showingArchive ? "archivebox" : (filter?.symbol ?? "bubble.left.and.bubble.right"),
-                                  text: !search.isEmpty ? "No results" : showingRequests ? "No message requests" : showingArchive ? "Nothing archived" : "No conversations")
+                                  text: !search.isEmpty ? "No results" : showingRequests ? "No requests" : showingArchive ? "Nothing archived" : "No conversations")
                         .padding(.top, 80)
                 } else {
                     ForEach(items) { c in row(c) }
@@ -1070,7 +1066,7 @@ private struct ChatList: View {
 
     // MARK: Archived
 
-    private var rowAvatar: CGFloat { 56 }
+    private var rowAvatar: CGFloat { 52 }
 
     /// At the top of the chats: the archived ones, folded into one row.
     private func archivedRow(_ archived: [Conversation]) -> some View {
@@ -1080,13 +1076,13 @@ private struct ChatList: View {
             withAnimation(.snappy(duration: 0.3)) { showingArchive = true; picked = []; opened = nil }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: "archivebox.fill")
+                Image(systemName: "archivebox")
                     .font(.system(size: rowAvatar * 0.36))
                     .foregroundStyle(Ink.dim)
                     .frame(width: rowAvatar, height: rowAvatar)
                     .background(Ink.raised, in: .circle)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Archived").font(.system(size: 16.5, weight: .semibold)).foregroundStyle(Ink.text)
+                    Text("Archived").font(.system(size: 17, weight: .semibold)).foregroundStyle(Ink.text)
                     Text(archived.prefix(5).map(\.title).joined(separator: ", "))
                         .font(.system(size: 15)).foregroundStyle(Ink.dim).lineLimit(1)
                 }
@@ -1108,51 +1104,48 @@ private struct ChatList: View {
         .transition(.opacity)
     }
 
-    /// At the top of the chats: chats from people not in your contacts, folded into one row.
-    private func requestsRow(_ requests: [Conversation]) -> some View {
-        let unread = requests.reduce(0) { $0 + $1.unread }
+    /// At the top of the chats: everyone waiting for a yes, folded into one row.
+    private func requestsRow(_ requests: [Conversation], waiting: Int) -> some View {
+        let names = model.waitingNames + requests.map(\.title)
         return Button {
             withAnimation(.snappy(duration: 0.3)) { showingRequests = true; showingArchive = false; picked = []; opened = nil }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: "tray.fill")
+                Image(systemName: "person.badge.plus")
                     .font(.system(size: rowAvatar * 0.36))
                     .foregroundStyle(Ink.dim)
                     .frame(width: rowAvatar, height: rowAvatar)
                     .background(Ink.raised, in: .circle)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Message requests").font(.system(size: 16.5, weight: .semibold)).foregroundStyle(Ink.text)
-                    Text(requests.prefix(5).map(\.title).joined(separator: ", "))
+                    Text("Requests").font(.system(size: 17, weight: .semibold)).foregroundStyle(Ink.text)
+                    Text(names.prefix(5).joined(separator: ", "))
                         .font(.system(size: 15)).foregroundStyle(Ink.dim).lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if unread > 0 {
-                    Text("\(unread)")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(Ink.onAccent.opacity(0.85))
-                        .padding(.horizontal, 7).frame(minWidth: 21, minHeight: 21)
-                        .background(theme.accent, in: .capsule)
-                }
+                Text("\(waiting)")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(Ink.onAccent.opacity(0.85))
+                    .padding(.horizontal, 7).frame(minWidth: 21, minHeight: 21)
+                    .background(theme.accent, in: .capsule)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 11)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Message requests, \(requests.count) chats")
+        .accessibilityLabel("Requests, \(waiting) waiting")
         .transition(.opacity)
     }
 
-    /// Over the message requests: the way back, and what they are.
-    private func requestsHeader(count: Int) -> some View {
+    /// Over the requests: the way back, and what they are.
+    private var requestsHeader: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
                 withAnimation(.snappy(duration: 0.3)) { showingRequests = false; picked = []; opened = nil }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
-                    Text("Message requests").font(.system(size: 15, weight: .semibold))
-                    Text("\(count)").font(.system(size: 13)).foregroundStyle(Ink.faint)
+                    Text("Requests").font(.system(size: 17, weight: .semibold))
                     Spacer()
                 }
                 .foregroundStyle(Ink.text)
@@ -1162,7 +1155,7 @@ private struct ChatList: View {
             .keyboardShortcut(picking ? nil : .cancelAction)
             .accessibilityLabel("Back to chats")
             Text("From people not in your contacts. They don't see that you've read them until you reply.")
-                .font(.system(size: 11.5)).foregroundStyle(Ink.faint)
+                .font(.system(size: 13)).foregroundStyle(Ink.dim)
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
     }
@@ -1175,7 +1168,7 @@ private struct ChatList: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
-                    Text("Archived").font(.system(size: 15, weight: .semibold))
+                    Text("Archived").font(.system(size: 17, weight: .semibold))
                     Text("\(count)").font(.system(size: 13)).foregroundStyle(Ink.faint)
                     Spacer()
                 }
@@ -1186,7 +1179,7 @@ private struct ChatList: View {
             .keyboardShortcut(picking ? nil : .cancelAction)
             .accessibilityLabel("Back to chats")
             Text("A new message brings a chat back, unless it's muted.")
-                .font(.system(size: 11.5)).foregroundStyle(Ink.faint)
+                .font(.system(size: 13)).foregroundStyle(Ink.dim)
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
     }
@@ -1197,10 +1190,9 @@ private final class RowFrames {
     var frames: [Conversation.ID: CGRect] = [:]
 }
 
-/// Like Telegram: the search bar and stories never stop half shown. A scroll that would end part way through them
-/// carries on to show them in full or hide them completely, whichever way it was going; past them, the chats
-/// scroll freely.
-private struct StoriesSnap: ScrollTargetBehavior {
+/// The search bar never stops half shown. A scroll that would end part way through it carries on to show it in full or
+/// hide it completely, whichever way it was going; past it, the chats scroll freely.
+private struct SearchSnap: ScrollTargetBehavior {
     var height: CGFloat
 
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
@@ -1211,33 +1203,6 @@ private struct StoriesSnap: ScrollTargetBehavior {
         else if context.velocity.dy < -0.1 { hide = false }
         else { hide = y > height / 2 }
         target.rect.origin.y = hide ? height : 0
-    }
-}
-
-private struct FilterChips: View {
-    @Environment(\.theme) private var theme
-    @Binding var filter: ConversationKind?
-
-    var body: some View {
-        HStack(spacing: 4) {
-            chip(nil, label: "All")
-            chip(.direct, label: "Direct")
-            chip(.group, label: "Groups")
-            chip(.channel, label: "Channels")
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func chip(_ kind: ConversationKind?, label: String) -> some View {
-        let on = filter == kind
-        return Button { withAnimation(.snappy(duration: 0.25)) { filter = kind } } label: {
-            Text(label)
-                .font(.system(size: 12, weight: on ? .semibold : .medium))
-                .foregroundStyle(on ? theme.accent : Ink.dim)
-                .padding(.horizontal, 9).frame(height: 24)
-                .background(on ? theme.wash : .clear, in: .rect(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -1259,10 +1224,10 @@ struct ChatRow: View {
     var peek: (() -> Void)? = nil
     @State private var hover = false
     /// Rows are roomy, like Telegram's and WhatsApp's.
-    private var avatarSize: CGFloat { 56 }
-    private var titleSize: CGFloat { 16.5 }
+    private var avatarSize: CGFloat { 52 }
+    private var titleSize: CGFloat { 17 }
     private var lineSize: CGFloat { 15 }
-    private var stampSize: CGFloat { 12.5 }
+    private var stampSize: CGFloat { 13 }
 
     /// Their live stories, when this is a one-to-one chat with someone who has posted.
     private var stories: [Story] {
@@ -1276,6 +1241,7 @@ struct ChatRow: View {
         var parts = [c.title]
         if let real = model.lookalike(in: c) { parts.append("Not your contact \(real)") }
         if c.unread > 0 { parts.append("\(c.unread) unread") }
+        if model.burner(c.persona) != nil { parts.append("One-time chat") }
         if let last = c.messages.last {
             let words = model.foldedAsBlocked(last, in: c) ? "Message from someone you blocked" : AppModel.snippet(of: last)
             parts.append(last.isMine ? "You: \(words)" : words)
@@ -1298,15 +1264,9 @@ struct ChatRow: View {
                            seed: c.kind == .direct ? (c.members.first ?? c.id.uuidString) : c.id.uuidString,
                            size: avatarSize, symbol: c.kind == .direct ? nil : c.kind.symbol, showsStory: false)
                         .overlay {
-                            if c.kind == .direct, let fp = c.members.first {
-                                Circle().strokeBorder(model.signature(fp).opacity(0.8), lineWidth: 1.5).padding(-2.5)
-                            }
-                        }
-                        .overlay {
                             if !stories.isEmpty {
                                 let fresh = stories.contains { !$0.seen }
-                                Circle().strokeBorder(fresh ? theme.accent : Ink.faint, lineWidth: 2.5).padding(-5)
-                                    .shadow(color: theme.accent.opacity(fresh ? 0.85 : 0), radius: fresh ? 5 : 0)
+                                Circle().strokeBorder(fresh ? theme.accent : Ink.faint.opacity(0.5), lineWidth: 2).padding(-4)
                             }
                         }
                         .opacity(picked == true ? 0 : 1)
@@ -1334,18 +1294,7 @@ struct ChatRow: View {
                 }), including: hold == nil && stories.isEmpty && picked == nil ? .none : .all)
                 .accessibilityAddTraits(stories.isEmpty && picked == nil ? [] : .isButton)
                 .accessibilityValue(picked == true ? "Selected" : "")
-                if let burner = model.burner(c.persona) {
-                    Image(systemName: "flame.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .background(Burn.gradient, in: .circle)
-                        .overlay(Circle().strokeBorder(Ink.base, lineWidth: 2))
-                        .offset(x: 3, y: 3)
-                        .help("Burns \(burner.burnsAt!.formatted(.relative(presentation: .named)))")
-                } else if c.kind != .direct {
-                    SymbolBadge(symbol: c.kind.symbol, size: 20).offset(x: 3, y: 3)
-                } else if let fp = c.members.first, model.isOnline(fp) {
+                if c.kind == .direct, let fp = c.members.first, model.isOnline(fp) {
                     OnlineDot(size: 14).offset(x: 2, y: 2)
                 }
             }
@@ -1364,14 +1313,11 @@ struct ChatRow: View {
                             .background(.red, in: .capsule)
                             .lineLimit(1)
                     }
-                    if stories.contains(where: { !$0.seen }) {
-                        Text("New story")
-                            .font(.system(size: stampSize - 1.5, weight: .semibold))
-                            .foregroundStyle(Ink.onAccent.opacity(0.9))
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(theme.accent, in: .capsule)
+                    if let burner = model.burner(c.persona), let at = burner.burnsAt {
+                        Image(systemName: "flame.fill").font(.system(size: 12)).foregroundStyle(.orange)
+                            .help("Burns \(at.formatted(.relative(presentation: .named)))")
                     }
-                    if c.muted { Image(systemName: "bell.slash.fill").font(.system(size: 10)).foregroundStyle(Ink.faint) }
+                    if c.muted { Image(systemName: "bell.slash.fill").font(.system(size: 11)).foregroundStyle(Ink.faint) }
                     Spacer(minLength: 4)
                     // Like Telegram: your own last message's ticks sit beside the time, top right.
                     if let last = c.messages.last, last.isMine {
@@ -1517,7 +1463,7 @@ private struct PersonaSwitcher: View {
             done()
         } label: {
             HStack(spacing: 10) {
-                Avatar(image: profile.avatar, seed: model.me(id)?.fingerprint ?? "", size: 34)
+                Avatar(image: profile.avatar, seed: model.me(id)?.fingerprint ?? "", size: 34, name: profile.displayName)
                     .overlay(Circle().strokeBorder(Signature.color(profile.color, seed: model.me(id)?.fingerprint ?? ""),
                                                    lineWidth: active ? 2 : 0).padding(-3))
                 VStack(alignment: .leading, spacing: 1) {
@@ -1527,9 +1473,9 @@ private struct PersonaSwitcher: View {
                 Spacer()
                 if unread > 0 {
                     Text("\(unread)").font(.system(size: 10, weight: .bold)).foregroundStyle(Ink.onAccent)
-                        .padding(.horizontal, 6).frame(height: 17).background(theme.gradient, in: .capsule)
+                        .padding(.horizontal, 6).frame(height: 17).background(theme.accent, in: .capsule)
                 }
-                if active { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(theme.gradient) }
+                if active { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(theme.accent) }
             }
             .padding(6)
             .background(active ? Ink.raised.opacity(0.8) : .clear, in: .rect(cornerRadius: 12))
@@ -1584,11 +1530,6 @@ private struct PullRing: View {
     }
 }
 
-/// A rectangle that can change without redrawing anything that holds it.
-private final class FrameBox {
-    var rect = CGRect.null
-}
-
 /// A point that can change without redrawing anything that holds it.
 private final class PointBox {
     var point = CGPoint.zero
@@ -1615,9 +1556,8 @@ private struct PersonaSwitchOverlay: View {
                             .frame(width: 128, height: 128)
                             .scaleEffect(shown ? 1.25 : 0.8).opacity(shown ? 0 : 1)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.9), value: shown)
-                        Avatar(image: flash.avatar, seed: flash.seed, size: 96, showsStory: false)
+                        Avatar(image: flash.avatar, seed: flash.seed, size: 96, name: flash.name, showsStory: false)
                             .overlay(Circle().strokeBorder(theme.accent, lineWidth: 3).padding(-5))
-                            .shadow(color: theme.accent.opacity(0.6), radius: 24)
                     }
                     VStack(spacing: 2) {
                         Text(flash.name).font(.system(size: 20, weight: .semibold)).foregroundStyle(Ink.text)

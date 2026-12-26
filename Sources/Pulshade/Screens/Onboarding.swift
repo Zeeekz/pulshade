@@ -64,7 +64,7 @@ struct ConnectionChoice: View {
 
     var body: some View {
         OnboardingPage(title: "How should PULSHADE connect?",
-                       subtitle: "Fast is set for you and suits most people. Choose Tor if the server should never see your IP address. You can change it later in Settings.", back: nil) {
+                       subtitle: "Fast is set for you and suits most people. Choose Tor if the server should never see your IP address. You can change it later on the Me tab.", back: nil) {
             VStack(spacing: 14) {
                 option(symbol: "bolt.fill", title: "Fast (recommended)",
                        detail: "Quick, and friends see their messages as delivered straight away. The server sees your IP address and roughly where you are.", tor: false)
@@ -128,7 +128,7 @@ enum ConnectionTerms {
 
     static func costs(tor: Bool) -> [String] {
         tor ? ["Friends see their messages to you as sent, not delivered, until you open PULSHADE. Notifications are not affected.",
-               "Slower: messages can arrive late, and some networks block Tor (Bridges in Settings can help).",
+               "Slower: messages can arrive late, and some networks block Tor (Bridges, under Network, can help).",
                "No link previews."]
             : ["The server sees your IP address and roughly where you are, and can tie your personas together by it.",
                "Your internet provider sees you use PULSHADE.",
@@ -545,7 +545,7 @@ struct RestoreFlow: View {
                 ForEach(choices, id: \.handle) { profile in
                     Button { withAnimation(.snappy) { chosen = profile.handle } } label: {
                         HStack(spacing: 12) {
-                            Avatar(image: profile.avatar, seed: profile.fingerprint, size: 44, showsStory: false)
+                            Avatar(image: profile.avatar, seed: profile.fingerprint, size: 44, name: profile.name, showsStory: false)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(profile.name.isEmpty ? "Anonymous" : profile.name)
                                     .font(.system(size: 15, weight: .medium)).foregroundStyle(Ink.text)
@@ -1109,7 +1109,7 @@ private struct StrengthBar: View {
         GeometryReader { geo in
             Capsule().fill(Ink.raised)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(theme.gradient).frame(width: geo.size.width * score)
+                    Capsule().fill(theme.accent).frame(width: geo.size.width * score)
                         .animation(.snappy, value: score)
                 }
         }
@@ -1127,7 +1127,6 @@ struct LargeFieldStyle: TextFieldStyle {
             .padding(.horizontal, 16)
             .frame(height: 50)
             .background(Ink.raised, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
     }
 }
 
@@ -1198,7 +1197,7 @@ struct PrivacyChoice: View {
 
     var body: some View {
         OnboardingPage(title: "Your privacy",
-                       subtitle: "Pick a starting point. You can change every setting later in Settings.",
+                       subtitle: "Pick a starting point. You can change every setting later on the Me tab.",
                        back: back) {
             VStack(alignment: .leading, spacing: 14) {
                 preset(symbol: "checkmark.shield.fill", title: "Recommended",
@@ -1248,7 +1247,6 @@ struct PrivacyChoice: View {
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Ink.raised, in: .rect(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Ink.line))
             .contentShape(.rect(cornerRadius: 14))
         }
         .buttonStyle(.plain)

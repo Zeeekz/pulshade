@@ -95,7 +95,6 @@ struct NoteReaderSheet: View {
                         .padding(16)
                 }
                 .background(Ink.raised, in: .rect(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
                 if note.isLocked {
                     Button { words = nil; password = "" } label: { Label("Lock again", systemImage: "lock.fill") }
                         .buttonStyle(ProfileActionStyle())
@@ -122,7 +121,6 @@ struct NoteReaderSheet: View {
                 #endif
                 .padding(.horizontal, 16).frame(minHeight: 50)
                 .background(Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
                 .onSubmit(tryOpen)
             if let problem { ProblemText(problem) }
             Button(action: tryOpen) {
@@ -131,7 +129,7 @@ struct NoteReaderSheet: View {
                     Text(working ? "Unlocking…" : "Unlock").font(.system(size: 16, weight: .semibold))
                 }
                 .foregroundStyle(Ink.onAccent).frame(maxWidth: .infinity, minHeight: 48)
-                .background(theme.gradient, in: .capsule)
+                .background(theme.accent, in: .capsule)
                 .opacity(password.isEmpty || working ? 0.4 : 1)
             }
             .buttonStyle(.plain)
@@ -234,7 +232,6 @@ struct NoteEditSheet: View {
                 .textFieldStyle(.plain).font(.system(size: 15)).foregroundStyle(Ink.text)
                 .padding(.horizontal, 16).frame(minHeight: 50)
                 .background(Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
                 .onSubmit(unlock)
             if let problem { ProblemText(problem) }
             primary(working ? "Unlocking…" : "Unlock", enabled: !unlockPassword.isEmpty && !working, action: unlock)
@@ -255,7 +252,6 @@ struct NoteEditSheet: View {
                         .frame(minHeight: 180)
                         .padding(10)
                         .background(Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
                     HStack {
                         Button { importing = true } label: { Label("Use a text file", systemImage: "doc.badge.plus") }
                             .buttonStyle(.plain).font(.system(size: 13, weight: .medium)).foregroundStyle(theme.accent)
@@ -378,7 +374,6 @@ struct NoteEditSheet: View {
     private func box<C: View>(@ViewBuilder _ content: () -> C) -> some View {
         content()
             .background(Ink.surface, in: .rect(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Ink.line))
     }
 
     private func field(_ prompt: String, _ binding: Binding<String>) -> some View {
@@ -395,7 +390,7 @@ struct NoteEditSheet: View {
                 Text(label).font(.system(size: 16, weight: .semibold))
             }
             .foregroundStyle(Ink.onAccent).frame(maxWidth: .infinity, minHeight: 48)
-            .background(theme.gradient, in: .capsule)
+            .background(theme.accent, in: .capsule)
             .opacity(enabled ? 1 : 0.35)
         }
         .buttonStyle(.plain)

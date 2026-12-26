@@ -48,10 +48,7 @@ struct JoinGroupSheet: View {
     private func hero(_ p: GroupPreview) -> some View {
         VStack(spacing: 12) {
             ZStack {
-                Circle().fill(theme.accent.opacity(0.16)).frame(width: 104, height: 104).blur(radius: 14)
-                Avatar(image: p.avatar, seed: p.group.uuidString, size: 84)
-                    .overlay(Circle().strokeBorder(theme.gradient, lineWidth: 2.5).padding(-4))
-                    .shadow(color: theme.accent.opacity(0.35), radius: 20)
+                Avatar(image: p.avatar, seed: p.group.uuidString, size: 84, symbol: ConversationKind.group.symbol)
             }
             Text(p.title).font(.system(size: 21, weight: .bold)).foregroundStyle(Ink.text)
                 .multilineTextAlignment(.center)
@@ -91,7 +88,6 @@ struct JoinGroupSheet: View {
                             .lineLimit(1...3)
                             .padding(10)
                             .background(Ink.raised, in: .rect(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Ink.line))
                             .onChange(of: note) { _, new in if new.count > 200 { note = String(new.prefix(200)) } }
                         Text("\(note.count)/200").font(.system(size: 10)).foregroundStyle(Ink.faint)
                     }
@@ -256,7 +252,7 @@ struct GroupLinksSection: View {
 
     private func requestRow(_ held: HeldJoin) -> some View {
         HStack(spacing: 12) {
-            Avatar(image: held.request.card.avatar, seed: held.request.card.fingerprint, size: 38)
+            Avatar(image: held.request.card.avatar, seed: held.request.card.fingerprint, size: 38, name: held.request.card.name)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(held.request.card.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
@@ -435,7 +431,6 @@ private struct LinkCodeSheet: View {
             VStack(spacing: 18) {
                 SheetHeader(symbol: "qrcode", title: link.label.isEmpty ? "Join link" : link.label)
                 QRCode(text: WebLinks.long(target), size: 220)
-                    .shadow(color: theme.accent.opacity(0.18), radius: 18)
                 Text(link.approval ? "Admins approve each request." : "Anyone with this link can join.")
                     .font(.system(size: 12)).foregroundStyle(Ink.dim).multilineTextAlignment(.center)
                 HStack(spacing: 10) {

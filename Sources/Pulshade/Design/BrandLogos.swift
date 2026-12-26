@@ -201,7 +201,6 @@ struct BrandTile: View {
         }
         .frame(width: size, height: size)
         .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 0.75))
-        .shadow(color: kind.brandColors.last?.opacity(0.28) ?? .clear, radius: size * 0.14, y: size * 0.05)
         .accessibilityHidden(true)
     }
 }

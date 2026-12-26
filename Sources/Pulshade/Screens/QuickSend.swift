@@ -135,7 +135,7 @@ struct QuickSendSheet: View {
     @ViewBuilder private func section(_ title: String, _ items: [Item]) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(title.uppercased()).font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.faint).padding(.leading, 4)
+                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Ink.dim).padding(.leading, 4)
                 VStack(spacing: 0) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                         if i > 0 { Divider().overlay(Ink.line).padding(.leading, 52) }
@@ -143,7 +143,6 @@ struct QuickSendSheet: View {
                     }
                 }
                 .background(Ink.surface, in: .rect(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Ink.line))
             }
         }
     }

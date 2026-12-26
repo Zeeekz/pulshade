@@ -96,7 +96,7 @@ Never. You add friends by scanning a code or sharing a link, so there is nothing
 ## Friends and chats
 
 **How do I add a friend?**
-Open **Add a friend** (on the empty chat list, in Contacts, or under New). There are three ways, and none needs the
+Open **Add a friend** (on the empty chat list, in New chat, or on the Me tab). There are three ways, and none needs the
 other person to have a username:
 
 - **In person:** one of you shows the QR code, the other scans it.

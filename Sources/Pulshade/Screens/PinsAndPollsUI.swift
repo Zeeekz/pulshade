@@ -69,10 +69,10 @@ struct PollBody: View {
 
     static let width: CGFloat = 256
 
-    private var strong: Color { mine ? Ink.onAccent.opacity(0.92) : Ink.text }
-    private var soft: Color { mine ? Ink.onAccent.opacity(0.66) : Ink.dim }
-    private var track: Color { mine ? Ink.onAccent.opacity(0.16) : Ink.text.opacity(0.09) }
-    private var fill: Color { mine ? Ink.onAccent.opacity(0.82) : theme.accent }
+    private var strong: Color { mine ? Ink.onBubble : Ink.text }
+    private var soft: Color { mine ? Ink.onBubble.opacity(0.8) : Ink.dim }
+    private var track: Color { mine ? Ink.onBubble.opacity(0.16) : Ink.text.opacity(0.09) }
+    private var fill: Color { mine ? Ink.onBubble.opacity(0.82) : theme.accent }
     private var showsResults: Bool { !chosen.isEmpty || !canVote }
 
     /// The share of the people who answered that chose an option, as a whole percentage.
@@ -107,11 +107,11 @@ struct PollBody: View {
             if !showsResults, card.multiple {
                 // Until something is ticked the button is a pale outline of itself, with words that can still be read.
                 let ready = !ticked.isEmpty
-                let fill = mine ? Ink.onAccent.opacity(0.92) : theme.accent
+                let fill = mine ? Ink.onBubble : theme.accent
                 Button { vote(ticked.sorted()) } label: {
                     Text("Vote")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(ready ? (mine ? theme.accent : Ink.onAccent) : soft)
+                        .foregroundStyle(ready ? (mine ? Ink.bubble : Ink.onAccent) : soft)
                         .frame(maxWidth: .infinity).frame(height: 34)
                         .background(fill.opacity(ready ? 1 : 0.16), in: .rect(cornerRadius: 9, style: .continuous))
                         .contentShape(.rect)
@@ -132,7 +132,7 @@ struct PollBody: View {
                     }
                     .buttonStyle(.plain)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(mine ? Ink.onAccent.opacity(0.92) : theme.accent)
+                    .foregroundStyle(mine ? Ink.onBubble : theme.accent)
                 }
             }
             if let note {

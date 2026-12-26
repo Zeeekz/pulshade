@@ -106,20 +106,19 @@ struct MemberProfileSheet: View {
     }
 }
 
-/// Invites to be friends from people you share a group with, in Contacts beside the other requests.
+/// Invites to be friends from people you share a group with, beside the other requests.
 struct GroupFriendInvitesSection: View {
     @Environment(AppModel.self) private var model
     @Environment(\.theme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("FROM YOUR GROUPS")
-                .font(.system(size: 11, weight: .medium)).tracking(0.4).foregroundStyle(Ink.faint).padding(.leading, 14)
+            BlockTitle("From your groups")
             VStack(spacing: 0) {
                 ForEach(Array(model.groupFriendInvites.enumerated()), id: \.element.id) { i, invite in
                     if i > 0 { RowDivider(inset: 74) }
                     HStack(alignment: .top, spacing: 14) {
-                        Avatar(image: invite.avatar, seed: invite.from, size: 44)
+                        Avatar(image: invite.avatar, seed: invite.from, size: 44, name: invite.name)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text(invite.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
@@ -135,17 +134,8 @@ struct GroupFriendInvitesSection: View {
                                     .background(Ink.raised.opacity(0.7), in: .rect(cornerRadius: 12))
                             }
                             HStack(spacing: 8) {
-                                Button { model.acceptFriendInvite(invite.id) } label: {
-                                    Label("Accept", systemImage: "checkmark")
-                                        .font(.system(size: 12, weight: .bold))
-                                        .foregroundStyle(Ink.onAccent.opacity(0.85))
-                                        .padding(.horizontal, 14).frame(height: 30)
-                                        .background(theme.gradient, in: .capsule)
-                                }
-                                .buttonStyle(.plain)
-                                Button { model.declineFriendInvite(invite.id) } label: { Image(systemName: "xmark") }
-                                    .buttonStyle(IconButtonStyle(size: 30))
-                                    .accessibilityLabel("Decline")
+                                Button("Accept") { model.acceptFriendInvite(invite.id) }.buttonStyle(AnswerButtonStyle(yes: true))
+                    Button("Decline") { model.declineFriendInvite(invite.id) }.buttonStyle(AnswerButtonStyle())
                                 Spacer(minLength: 0)
                             }
                             .padding(.top, 2)
@@ -155,12 +145,11 @@ struct GroupFriendInvitesSection: View {
                 }
             }
             .background(Ink.surface, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
         }
     }
 }
 
-/// Invites to channels from someone known only through a channel's code, in Contacts beside the other requests (a friend
+/// Invites to channels from someone known only through a channel's code, beside the other requests (a friend
 /// adding you puts you straight in). Nothing is joined until you say yes, and the one you say yes to is the only person a
 /// channel is followed through.
 struct GroupOffersSection: View {
@@ -169,8 +158,7 @@ struct GroupOffersSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("GROUP INVITES")
-                .font(.system(size: 11, weight: .medium)).tracking(0.4).foregroundStyle(Ink.faint).padding(.leading, 14)
+            BlockTitle("Group invites")
             VStack(spacing: 0) {
                 ForEach(Array(model.groupOffers.enumerated()), id: \.element.id) { i, offer in
                     if i > 0 { RowDivider(inset: 74) }
@@ -178,14 +166,13 @@ struct GroupOffersSection: View {
                 }
             }
             .background(Ink.surface, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
         }
     }
 
     private func row(_ offer: GroupOffer) -> some View {
         let kind = offer.invite.settings.kind
         return HStack(alignment: .top, spacing: 14) {
-            Avatar(image: offer.invite.settings.avatar, seed: offer.invite.settings.group.uuidString, size: 44)
+            Avatar(image: offer.invite.settings.avatar, seed: offer.invite.settings.group.uuidString, size: 44, symbol: kind.symbol)
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(offer.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
@@ -195,17 +182,8 @@ struct GroupOffersSection: View {
                 Text("\(offer.name) invites you to \(kind == .channel ? "follow" : "join")")
                     .font(.system(size: 12)).foregroundStyle(Ink.dim).lineLimit(2)
                 HStack(spacing: 8) {
-                    Button { model.acceptGroupOffer(offer.id) } label: {
-                        Label(kind == .channel ? "Follow" : "Join", systemImage: "checkmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(Ink.onAccent.opacity(0.85))
-                            .padding(.horizontal, 14).frame(height: 30)
-                            .background(theme.gradient, in: .capsule)
-                    }
-                    .buttonStyle(.plain)
-                    Button { model.declineGroupOffer(offer.id) } label: { Image(systemName: "xmark") }
-                        .buttonStyle(IconButtonStyle(size: 30))
-                        .accessibilityLabel("Decline")
+                    Button(kind == .channel ? "Follow" : "Join") { model.acceptGroupOffer(offer.id) }.buttonStyle(AnswerButtonStyle(yes: true))
+                    Button("Decline") { model.declineGroupOffer(offer.id) }.buttonStyle(AnswerButtonStyle())
                     Spacer(minLength: 0)
                 }
                 .padding(.top, 2)

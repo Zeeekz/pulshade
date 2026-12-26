@@ -63,11 +63,10 @@ struct PulseCheckView: View {
                         CameraPreview(session: scanner.session)
                             .frame(width: 260, height: 196)
                             .clipShape(.rect(cornerRadius: 20))
-                            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(theme.gradient, lineWidth: 2))
+                            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(theme.accent, lineWidth: 2))
                             .transition(.scale.combined(with: .opacity))
                     } else {
                         QRCode(text: code.scanText, size: 150)
-                            .shadow(color: code.colors[0].opacity(0.5), radius: 24)
                             .transition(.scale.combined(with: .opacity))
                     }
                 }
@@ -101,7 +100,7 @@ struct PulseCheckView: View {
                         Text(result ? "Verified" : outdated ? "\(model.displayName(fingerprint)) needs to update Pulshade first" : "Codes don't match")
                     }
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(result ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Color.red))
+                    .foregroundStyle(result ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Color.red))
                     .transition(.scale.combined(with: .opacity))
                 }
 
@@ -172,7 +171,6 @@ private struct BeatBridge: View {
                     .trim(from: max(0, head - 0.4), to: min(1, head))
                     .stroke(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing),
                             style: StrokeStyle(lineWidth: success ? 5 : 3.5, lineCap: .round, lineJoin: .round))
-                    .shadow(color: colors[0].opacity(success ? 1 : 0.7), radius: success ? 12 : 6)
             }
             .padding(.horizontal, 10)
         }

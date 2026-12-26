@@ -8,23 +8,9 @@ struct Backdrop: View {
     }
 }
 
-/// The signed-out and locked screens' background: the theme's darkest surface with one soft, still light falling from
-/// above in the accent colour. Nothing on it moves.
+/// The signed-out and locked screens' background: the same flat colour as everywhere else.
 struct Aurora: View {
-    @Environment(\.theme) private var theme
-
-    var body: some View {
-        ZStack {
-            Ink.void
-            Rectangle()
-                .fill(EllipticalGradient(colors: [theme.accent.opacity(theme.scheme == .light ? 0.10 : 0.13),
-                                                  theme.accent.opacity(0.03), .clear],
-                                         center: UnitPoint(x: 0.5, y: -0.1),
-                                         startRadiusFraction: 0, endRadiusFraction: 0.8))
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-    }
+    var body: some View { Backdrop() }
 }
 
 /// The lock screen's cover: the mark, the name and the word Locked on the plain background, with a quiet hint to swipe
@@ -101,8 +87,8 @@ struct GenerativeArt: View {
     }
 }
 
-/// A profile picture if there is one. Otherwise the PULSHADE heartbeat (or a group's or channel's symbol) in the
-/// owner's signature colour on a quiet disc, so a default picture looks like part of the app, not a placeholder.
+/// A profile picture if there is one. Otherwise the first letter of their name on a quiet disc in their colour, or a
+/// group's or channel's symbol on grey. Someone whose name isn't known gets the PULSHADE heartbeat.
 struct Avatar: View {
     @Environment(AppModel.self) private var model: AppModel?
     @Environment(\.theme) private var theme
@@ -110,6 +96,8 @@ struct Avatar: View {
     var seed: String
     var size: CGFloat = 44
     var symbol: String?
+    /// The name its letter comes from, for someone who isn't in your contacts yet. Otherwise it is looked up.
+    var name: String?
     /// Whether a story nobody here has watched yet makes the picture glow and tapping it open the story. Off where
     /// a tap means something else (the story viewer itself, a banner, a call, a list you pick from), and where the
     /// caller draws its own ring.
@@ -121,21 +109,32 @@ struct Avatar: View {
             if let image, let ns = DecodedImages.image(image) {
                 Image(platformImage: ns).resizable().scaledToFill()
             } else {
-                PulseArt(tint: Signature.tint(for: seed, model: model), size: size, symbol: symbol)
+                PulseArt(tint: Signature.tint(for: seed, model: model), size: size, symbol: symbol,
+                         letter: symbol == nil ? Self.letter(name ?? Self.known(seed, model)) : nil)
             }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .overlay(Circle().strokeBorder(Ink.line))
         .overlay {
             if reel != nil {
                 Circle().strokeBorder(theme.accent, lineWidth: max(1.5, size * 0.045))
                     .padding(-size * 0.07)
-                    .shadow(color: theme.accent.opacity(0.85), radius: max(3, size * 0.1))
                     .allowsHitTesting(false)
             }
         }
         .modifier(OpensStory(reel: reel, model: model))
+    }
+
+    /// The name you know this fingerprint by: your own, or a contact's.
+    private static func known(_ seed: String, _ model: AppModel?) -> String? {
+        guard let model else { return nil }
+        if seed == model.fingerprint || seed == "me" { return model.activeProfile.displayName }
+        return model.contact(seed)?.displayName
+    }
+
+    /// The first letter or number of a name, as a capital. Nil when it has none (a name made of emoji, or no name).
+    static func letter(_ name: String?) -> String? {
+        name?.first { $0.isLetter || $0.isNumber }.map { String($0).uppercased() }
     }
 }
 
@@ -158,28 +157,38 @@ private struct OpensStory: ViewModifier {
     }
 }
 
-/// The default picture itself: a disc washed in `tint`, lit softly from above, with the heartbeat or a symbol.
+/// The default picture itself: a flat disc in a quiet shade of `tint` with a letter or the heartbeat, or a symbol on grey.
 struct PulseArt: View {
     var tint: Color
     var size: CGFloat
     var symbol: String?
+    var letter: String?
 
     var body: some View {
+        let light = Ink.scheme == .light
+        let ink = light ? tint.mix(with: .black, by: 0.4) : tint.mix(with: .white, by: 0.35)
         ZStack {
-            Ink.raised
-            tint.opacity(Ink.scheme == .light ? 0.12 : 0.10)
-            RadialGradient(colors: [tint.opacity(0.28), .clear], center: UnitPoint(x: 0.5, y: -0.1),
-                           startRadius: 0, endRadius: size * 0.85)
             if let symbol {
+                Ink.raised
                 Image(systemName: symbol)
-                    .font(.system(size: size * 0.36, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .font(.system(size: size * 0.36, weight: .medium))
+                    .foregroundStyle(Ink.dim)
+            } else if let letter {
+                Ink.base
+                tint.opacity(light ? 0.18 : 0.26)
+                Text(letter)
+                    .font(.system(size: size * 0.42, weight: .semibold))
+                    .foregroundStyle(ink)
             } else {
+                Ink.base
+                tint.opacity(light ? 0.18 : 0.26)
                 PulseLine()
-                    .stroke(tint, style: StrokeStyle(lineWidth: max(1.2, size * 0.055), lineCap: .round, lineJoin: .round))
+                    .stroke(ink, style: StrokeStyle(lineWidth: max(1.2, size * 0.055), lineCap: .round, lineJoin: .round))
                     .frame(width: size * 0.6, height: size * 0.4)
             }
         }
+        // The name is always beside it.
+        .accessibilityHidden(true)
     }
 }
 
@@ -197,18 +206,15 @@ extension Signature {
     }
 }
 
-/// Spinning gradient ring around an avatar that has a story waiting.
+/// The ring around the picture of someone with a story: the accent colour while there is something new in it.
 struct StoryRing<Content: View>: View {
     @Environment(\.theme) private var theme
     var active: Bool
     var size: CGFloat
     /// 0...1 while the story is still going out: an arc fills slowly round the picture. Nil when it isn't.
     var uploading: Double?
-    /// Nobody has viewed it yet: the ring glows.
-    var glow = false
     @ViewBuilder var content: Content
     @State private var spin = false
-    @State private var pulse = false
 
     var body: some View {
         ZStack {
@@ -224,19 +230,13 @@ struct StoryRing<Content: View>: View {
                     .animation(.linear(duration: 2.4).repeatForever(autoreverses: false), value: spin)
             } else {
                 Circle()
-                    .strokeBorder(active ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.line), lineWidth: glow ? 2.5 : 2)
-                    .shadow(color: theme.accent.opacity(glow ? (pulse ? 0.95 : 0.45) : 0), radius: glow ? (pulse ? 9 : 4) : 0)
-                    .shadow(color: theme.accent.opacity(glow ? 0.5 : 0), radius: glow ? 3 : 0)
+                    .strokeBorder(active ? AnyShapeStyle(theme.accent) : AnyShapeStyle(Ink.line), lineWidth: 2)
             }
             content.padding(4)
         }
         .frame(width: size, height: size)
         .animation(.smooth(duration: 0.4), value: uploading == nil)
         .onAppear { spin = true }
-        .task(id: glow) {
-            guard glow else { pulse = false; return }
-            withAnimation(.easeInOut(duration: 1.3).repeatForever(autoreverses: true)) { pulse = true }
-        }
     }
 }
 
@@ -268,17 +268,13 @@ struct PulseMark: View {
         return ZStack {
             if phase != nil {
                 Circle()
-                    .fill(RadialGradient(colors: [theme.accent.opacity(0.22 + 0.25 * thump), .clear],
-                                         center: .center, startRadius: 0, endRadius: size * 0.85))
-                    .frame(width: size * 1.7, height: size * 1.7)
-                Circle()
                     .strokeBorder(theme.accent.opacity(0.55 * (1 - ripple)), lineWidth: 1.5)
                     .frame(width: size, height: size)
                     .scaleEffect(1 + ripple * 0.55)
                     .opacity(ripple > 0 ? 1 : 0)
             }
             ZStack {
-                MarkBubble().fill(theme.gradient)
+                MarkBubble().fill(theme.markGradient)
                 if phase != nil {
                     // A faint resting line so the mark always reads, with the live trace on top.
                     PulseLine()
@@ -366,9 +362,8 @@ struct Constellation: View {
                 .foregroundStyle(Ink.faint)
                 .frame(width: 72, height: 72)
                 .background(Circle().fill(Ink.surface))
-                .overlay(Circle().strokeBorder(Ink.line))
             if let text {
-                Text(text).font(.system(size: 13)).foregroundStyle(Ink.faint)
+                Text(text).font(.system(size: 15)).foregroundStyle(Ink.dim)
             }
         }
         .frame(maxWidth: 300)

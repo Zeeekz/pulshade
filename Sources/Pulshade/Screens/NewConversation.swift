@@ -10,6 +10,7 @@ struct NewConversationSheet: View {
     private enum Step: Equatable { case start, group, channel, link }
     @State private var step: Step = .start
     @State private var addingFriend = false
+    @State private var scanning = false
     @State private var title = ""
     @State private var avatar: Data?
     @State private var picked: Set<String> = []
@@ -17,8 +18,17 @@ struct NewConversationSheet: View {
     @State private var problem: String?
 
     var body: some View {
+        content
+            .sheet(isPresented: $scanning) { ScanSheet() }
+            // A username opened while this is up is looked up on the first page.
+            .onChange(of: model.openedHandle) { _, handle in
+                if handle != nil { addingFriend = false; step = .start }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
         if addingFriend {
-            PeopleView(openChat: { id in opened(id) }, inSheet: true)
+            PeopleView(openChat: { id in opened(id) }, inSheet: true, inNewChat: true)
         } else {
             switch step {
             case .start: start
@@ -34,48 +44,32 @@ struct NewConversationSheet: View {
 
     private var start: some View {
         PickerScreen(title: "New chat") {
-            VStack(spacing: 0) {
-                actionRow("person.3.fill", .hex(0x3D8BFD), "New group") { reset(); step = .group }
-                RowDivider(inset: 58)
-                actionRow("megaphone.fill", .hex(0xF08C2E), "New channel") { reset(); step = .channel }
-                RowDivider(inset: 58)
-                actionRow("person.badge.plus", .hex(0x34B36A), "Add a friend") { addingFriend = true }
-                RowDivider(inset: 58)
-                actionRow("link", .hex(0xE5484D), "One-time chat link") { step = .link }
+            ContactsView(openChat: { id in opened(id); dismiss() }, addFriend: { addingFriend = true }) {
+                VStack(spacing: 0) {
+                    actionRow("person.2", "New group") { reset(); step = .group }
+                    RowDivider(inset: 56)
+                    actionRow("megaphone", "New channel") { reset(); step = .channel }
+                    RowDivider(inset: 56)
+                    actionRow("person.badge.plus", "Add a friend") { addingFriend = true }
+                    RowDivider(inset: 56)
+                    actionRow("qrcode.viewfinder", "Scan a code") { scanning = true }
+                    RowDivider(inset: 56)
+                    actionRow("link", "One-time chat link") { step = .link }
+                }
+                .background(Ink.surface, in: .rect(cornerRadius: 14))
             }
-            .background(Ink.surface, in: .rect(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
-            ContactPickList(people: model.visibleContacts.filter { !$0.isSelf }, single: true, picked: $picked, chose: { person in
-                let convo = model.startConversation(kind: .direct, title: "", members: [person.fingerprint])
-                opened(convo.id)
-                dismiss()
-            })
         }
     }
 
-    private func actionRow(_ symbol: String, _ color: Color, _ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: symbol)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(color, in: .rect(cornerRadius: 8))
-                Text(title).font(.system(size: 15)).foregroundStyle(Ink.text)
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Ink.faint)
-            }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 50)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
+    private func actionRow(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { MenuLine(symbol: symbol, title: title) }
+            .buttonStyle(.plain)
     }
 
     /// The picture and name, side by side, as the first block of a new group or channel.
     private var nameBlock: some View {
         HStack(spacing: 14) {
-            AvatarPicker(image: $avatar, seed: seed, size: 64)
+            AvatarPicker(image: $avatar, seed: seed, size: 64, symbol: step == .channel ? ConversationKind.channel.symbol : ConversationKind.group.symbol)
             TextField("", text: $title, prompt: Text(step == .channel ? "Channel name" : "Group name").foregroundStyle(Ink.faint))
                 .autocorrectionDisabled()
                 .font(.system(size: 17)).foregroundStyle(Ink.text)
@@ -83,7 +77,6 @@ struct NewConversationSheet: View {
         }
         .padding(14)
         .background(Ink.surface, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.line))
     }
 
     private var groupForm: some View {

@@ -119,7 +119,6 @@ struct ChatPeek: View {
         }
         .background(Ink.base)
         .clipShape(.rect(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Ink.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.3), radius: 24, y: 10)
         .contentShape(.rect(cornerRadius: 18, style: .continuous))
     }
@@ -175,10 +174,10 @@ struct ChatPeek: View {
                     Text(text).font(.system(size: 15)).italic(described).lineLimit(8)
                         .multilineTextAlignment(.leading)
                 }
-                .foregroundStyle(mine ? Ink.onAccent : (described ? Ink.dim : Ink.text))
+                .foregroundStyle(mine ? Ink.onBubble : (described ? Ink.dim : Ink.text))
             }
             .padding(.horizontal, 11).padding(.vertical, 7)
-            .background(mine ? AnyShapeStyle(theme.gradient) : AnyShapeStyle(Ink.raised), in: .rect(cornerRadius: 16, style: .continuous))
+            .background(mine ? AnyShapeStyle(Ink.bubble) : AnyShapeStyle(Ink.raised), in: .rect(cornerRadius: 16, style: .continuous))
             if !mine { Spacer(minLength: 48) }
         }
     }

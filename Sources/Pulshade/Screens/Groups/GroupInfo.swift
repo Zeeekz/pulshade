@@ -20,19 +20,14 @@ extension ConversationInfo {
     /// your role, its description, a strip of numbers, and Mute, Pin and Add.
     func groupHero(_ c: Conversation) -> some View {
         let editable = c.amAdmin && !c.isOldFormat
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         return VStack(spacing: 0) {
-            ProfileCover().frame(height: 92)
             Group {
                 if editable {
-                    AvatarPicker(image: Binding(get: { avatar }, set: { avatar = $0; commitDetails(c) }), seed: c.id.uuidString, size: 96)
+                    AvatarPicker(image: Binding(get: { avatar }, set: { avatar = $0; commitDetails(c) }), seed: c.id.uuidString, size: 96, symbol: c.kind.symbol)
                 } else {
                     Avatar(image: c.avatar, seed: c.id.uuidString, size: 96, symbol: c.kind.symbol)
                 }
             }
-            .padding(4)
-            .background(Ink.surface, in: .circle)
-            .padding(.top, -52)
             VStack(spacing: 0) {
                 if editable {
                     TextField("", text: $title, prompt: Text("Name").foregroundStyle(Ink.faint))
@@ -59,14 +54,15 @@ extension ConversationInfo {
                 }
                 .padding(.top, 6)
                 aboutField(c, editable: editable).padding(.top, 12)
-                ProfileFactStrip(facts: groupFacts(c)).padding(.top, 14)
-                HStack(spacing: 8) {
-                    ProfileActionTile(title: c.muted ? "Unmute" : "Mute", symbol: c.muted ? "bell.fill" : "bell.slash.fill") {
+                ProfileFactLine(facts: groupFacts(c)).padding(.top, 10)
+                HStack(spacing: 4) {
+                    ProfileActionTile(title: c.muted ? "Unmute" : "Mute", symbol: c.muted ? "bell" : "bell.slash") {
                         model.toggleMute(id)
                     }
-                    ProfileActionTile(title: c.pinned ? "Unpin" : "Pin", symbol: c.pinned ? "pin.slash.fill" : "pin.fill") {
+                    ProfileActionTile(title: c.pinned ? "Unpin" : "Pin", symbol: c.pinned ? "pin.slash" : "pin") {
                         model.togglePin(id)
                     }
+                    if !c.messages.isEmpty { ProfileActionTile(title: "Search", symbol: "magnifyingglass") { searchChat() } }
                     if c.amAdmin && !c.isOldFormat && c.shared?.gone != true {
                         ProfileActionTile(title: c.kind == .channel ? "Add followers" : "Add members",
                                           symbol: "person.badge.plus", prominent: true) { adding = true }
@@ -76,11 +72,8 @@ extension ConversationInfo {
             }
             .padding(.horizontal, 16)
         }
-        .padding(.bottom, 16)
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
-        .background(Ink.surface)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(Ink.line, lineWidth: 1))
         .onDisappear { if c.amAdmin && (about != (c.about ?? "") || title != c.title) { commitDetails(c) } }
     }
 
@@ -274,7 +267,7 @@ extension ConversationInfo {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(Ink.onAccent)
                                 .padding(.horizontal, 14).padding(.vertical, 8)
-                                .background(theme.accent.gradient, in: .capsule)
+                                .background(theme.accent, in: .capsule)
                         }
                         .buttonStyle(.plain)
                     }
@@ -338,7 +331,7 @@ extension ConversationInfo {
         HStack(spacing: 10) {
             Button { if fp != "me" { profileOf = MemberRef(fingerprint: fp) } } label: {
             HStack(spacing: 12) {
-            Avatar(image: avatar, seed: seed, size: 34)
+            Avatar(image: avatar, seed: seed, size: 40, name: name)
             VStack(alignment: .leading, spacing: 1) {
                 Text(name).font(.system(size: 15)).foregroundStyle(Ink.text).lineLimit(1)
             }

@@ -152,7 +152,7 @@ struct ChatSearchResults: View {
     private func lookUp(_ handle: String) {
         guard !looking else { return }
         if DirectoryProfile.reportHandles.contains(handle) {
-            // Pulshade Safety lives in Contacts, which knows what to show for it.
+            // Pulshade Safety is found in New chat, which knows what to show for it.
             model.openedHandle = handle
             return
         }
@@ -192,7 +192,7 @@ struct ChatSearchResults: View {
     // MARK: Pieces
 
     private func header(_ title: String) -> some View {
-        Text(title.uppercased())
+        Text(title)
             .font(.system(size: 11, weight: .semibold))
             .tracking(0.4)
             .foregroundStyle(Ink.faint)
@@ -223,7 +223,7 @@ private struct PersonRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Avatar(image: avatar, seed: seed, size: rowAvatar, showsStory: false)
+            Avatar(image: avatar, seed: seed, size: rowAvatar, name: name, showsStory: false)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(name).font(.system(size: rowTitle, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
