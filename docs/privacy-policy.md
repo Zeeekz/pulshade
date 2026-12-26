@@ -91,7 +91,7 @@ names or keys, but it is kept for good: anyone who guesses a handle can see the 
 let it go. Apart from that record, which anyone can check, the server keeps a list for us of what happened to each handle in the last 90 days, by
 name and time but not by whom, to help with abuse and disputes over names. It isn't public.
 
-**Backup (on by default, switch in Settings).** So that Detaching a device can be instant, the app keeps an
+**Backup (on by default, switch under Me → Privacy & Security → Backup).** So that Detaching a device can be instant, the app keeps an
 encrypted copy of your profile, contacts, groups, personas and settings on the server, saved again a few minutes
 after they change, so your recovery code can restore it. We can't open it, and it isn't tied to your account on the
 server. It is deleted when you switch the backup off or Burn, and 180 days after it was last saved if the app never
@@ -183,7 +183,7 @@ request counts, the list of handle changes and the reports above). We have no ot
 
 - Wherever you download Pulshade from, such as the App Store, sees your IP address and what you download. These
   services have their own policies.
-- While notifications are on (the default; you can turn them off in Settings → Notifications), Pulshade
+- While notifications are on (the default; you can turn them off in Me → Notifications), Pulshade
   wakes your locked phone for new messages and friend requests. The app asks Apple's push service for a device token,
   and notifications go through Apple's service: Apple sees your device token and when a notification is
   delivered, never message contents, and Pulshade's server keeps your token, in memory and in a sealed file on its
@@ -191,7 +191,7 @@ request counts, the list of handle changes and the reports above). We have no ot
   notifications are on. Pulshade recommends turning notifications off if you need the strongest anonymity.
 - When Apple wakes your locked phone, Pulshade's helper connects to our server and hands back a
   one-time code from that wake-up, so your friend sees "delivered". It holds no keys and says nothing about the message.
-  You can turn it off in Settings → Notifications ("Confirm delivery when locked").
+  You can turn it off in Me → Notifications ("Confirm delivery when locked").
 - Link previews are off by default. When you turn them on, your device fetches the page you link to (and its picture)
   from that site directly, so the site sees that fetch. The people you send
   the preview to never contact it.

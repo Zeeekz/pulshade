@@ -2,7 +2,7 @@
 
 **Status: built, always on while notifications are on.** The relay wakes a locked phone through Apple's push service
 (APNs) when a message or a friend request arrives. There is no separate switch for it (from build 19): turning
-notifications off in Settings → Notifications (or on the sign-up screen) is what stops it, and then the iPhone only
+notifications off in Me → Notifications (or on the sign-up screen) is what stops it, and then the iPhone only
 receives while Pulshade is open, because iOS wakes a closed app only through Apple. An automatic lock keeps Pulshade
 receiving behind the passcode (unless a decoy or panic passcode is set, which needs the passcode to pick the account);
 a lock you press yourself closes everything.
@@ -46,5 +46,5 @@ a lock you press yourself closes everything.
 | Other mail | Receipts, typing signals and reactions don't wake the phone |
 
 It's like notifications in any app, minus the content. People who need the strongest anonymity should turn
-notifications off. Settings says so plainly under Notifications.
+notifications off. The app says so plainly under Me → Notifications.
 

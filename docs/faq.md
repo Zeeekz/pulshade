@@ -207,7 +207,7 @@ settings come back from the backup. Chats don't: they never leave your phone.
 **What is the backup?**
 A copy of your profile, contacts, groups, personas and settings (never the messages or any chat keys), encrypted
 with a key only your recovery code makes. After you log back in the app opens new chat keys with each contact, so mail
-sent while you were logged out can't be opened. We can't open it or link it to you. It is on by default and erased when you switch it off in Settings, Burn,
+sent while you were logged out can't be opened. We can't open it or link it to you. It is on by default and erased when you switch it off (under Me → Privacy & Security → Backup), Burn,
 or 180 days after its last save.
 
 **Can I use Pulshade on several devices?**
@@ -247,7 +247,7 @@ Try another network, or a VPN.
 
 **Why don't I get messages when the app is closed?**
 While notifications are on (the default), the server wakes your locked phone through Apple for new
-messages and friend requests; turn notifications off in Settings → Notifications and messages arrive only while the
+messages and friend requests; turn notifications off in Me → Notifications and messages arrive only while the
 app is open. Apple learns your phone was woken, and when, though never what was said. Turn notifications off if you
 need the strongest anonymity.
 

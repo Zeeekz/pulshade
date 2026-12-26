@@ -37,7 +37,7 @@ is next recovered.
   everything when it locks* and an automatic lock closes the vault like Lock does: keys and chats leave memory, and
   nothing comes in until you unlock. Either way it behaves the same with or without a decoy or panic passcode: typing
   one at a hidden account closes it and opens that one. New accounts wipe this device after 10 wrong guesses in a row
-  (5, 10, 20 or off in Settings). A 4-digit PIN from an older build has to be changed before anything else, and a
+  (5, 10, 20 or off under Me → Privacy & Security). A 4-digit PIN from an older build has to be changed before anything else, and a
   decoy or panic passcode set up then is chosen again in the same step, so it can still be typed on the new keypad.
   The keypad's length is only a hint: its Enter key takes a PIN of any length.
 - *Detach* wipes this device at once, with no questions and no waiting on the network: everything on it is
@@ -83,8 +83,7 @@ only the recovery code makes, filed under a throwaway public key derived from th
 else, so the server can't read it or tie it to your account. It is padded to a power of two (at least 64 KB), so its
 size says little. A few minutes after something in it changes (a random 1.5 to 10 minutes, so an upload can't be
 lined up with an edit) the app saves it again; it is also saved once a week, which restarts
-the server's 180-day clock. Only the main identity does this, never a decoy or panic account. Settings has a switch:
-off erases the copy at once. Burn erases it too. Restoring with the recovery code brings it back, and it stays on the
+the server's 180-day clock. Only the main identity does this, never a decoy or panic account. There is a switch under Me → Privacy & Security → Backup: off erases the copy at once. Burn erases it too. Restoring with the recovery code brings it back, and it stays on the
 server, saved over as things change. Each backup carries a count and the date it was made inside its seal. Restoring
 shows "Backup from <date>" and asks first; a device that still has the account's data refuses a copy older than the
 newest it made or restored. A freshly installed or detached device can't tell, so the date is what shows an old copy.
@@ -207,7 +206,7 @@ device id, so a friend who knows two of your personas sees two unrelated people.
 connections of its own, but they all come from your IP address, so the server could tie them together. A burner is a persona with a timer: when it ends (or you tap
 Burn now), it first leaves its groups and channels, so their members take it out, then its keys, contacts and chats
 are destroyed and the other side is told to forget it. Any persona can be burned
-the same way from its profile in Settings: its @handles are retired as in Burn, its chats are deleted for both sides,
+the same way from its profile on the Me tab: its @handles are retired as in Burn, its chats are deleted for both sides,
 its contacts forget it, and it's removed from your phone. The main identity and other personas are
 untouched.
 
@@ -269,7 +268,7 @@ time (for a burn, the day), never whose key.
 Letting go of a held handle early frees its spot at once, but the name then cools off for 30 days, tied to nobody,
 before anyone may claim it. If a handle you look up belongs to a different account than a contact who went by it, the
 app says so.
-A profile link copied from Settings carries a check of the owner's key (`pulshade://u/<handle>?k=…`), so it can't
+A profile link copied from the Me tab carries a check of the owner's key (`pulshade://u/<handle>?k=…`), so it can't
 open anyone else's profile, even after the name is free again. Lookups are by exact handle only (no listing or
 search) and rate-limited.
 

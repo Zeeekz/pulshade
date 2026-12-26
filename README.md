@@ -46,8 +46,7 @@ the app" in the [Privacy Policy](docs/privacy-policy.md). They're built to know 
   moment the message is deleted (the server's key for it is destroyed), once everyone it was sent to has it and the sending phone has said so (one-to-one chats), or after 30 days (7 in groups). Bigger photos and voice notes go the same way. A phone only ever holds a
   received file in memory.
   The server and the web server in front of it keep no request log. Your encrypted backup (profile, contacts, groups and settings; never messages or chat keys) is saved again as things change and erased 180
-  days after its last save, so a detached account's waits at most that long for its recovery code. Turn it off in
-  Settings and it's erased at once.
+  days after its last save, so a detached account's waits at most that long for its recovery code. Turn it off under Me → Privacy & Security → Backup and it's erased at once.
 
 The full design, from the key derivations to the decoy passcode's disk layout, is in
 [How Pulshade works](docs/how-it-works.md).
