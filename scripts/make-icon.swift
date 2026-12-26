@@ -1,6 +1,6 @@
 // Renders the Pulshade app icons: swift scripts/make-icon.swift
-// A round speech bubble with a heartbeat in it. Two versions, which iOS picks between: a dark bubble on turquoise, and
-// for Dark mode a white bubble on turquoise running into violet. Flat colour, nothing else.
+// A round speech bubble with a heartbeat in it: a dark bubble on turquoise. Flat colour, nothing else. The asset catalog
+// names the same picture for Dark mode too, because iOS darkens an icon that has none.
 import SwiftUI
 import AppKit
 
@@ -35,27 +35,19 @@ struct Bubble: Shape {
 }
 
 struct Icon: View {
-    var dark = false
     /// iOS wants a full square and rounds the corners itself.
     var bleed = true
 
     var body: some View {
         let side: CGFloat = bleed ? 1024 : 824
-        let background = dark
-            ? AnyShapeStyle(LinearGradient(colors: [c(0x45E6D2), c(0x6F7DFF)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            : AnyShapeStyle(teal)
-        let pulse = dark
-            ? AnyShapeStyle(LinearGradient(colors: [teal, c(0x6A78FF)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            : AnyShapeStyle(teal)
-        let bubble: Color = dark ? .white : ink
         ZStack {
-            RoundedRectangle(cornerRadius: bleed ? 0 : 186, style: .continuous).fill(background)
+            RoundedRectangle(cornerRadius: bleed ? 0 : 186, style: .continuous).fill(teal)
             ZStack {
-                Bubble().fill(bubble)
+                Bubble().fill(ink)
                 // A thin outline in the same colour rounds off the tip of the tail.
-                Bubble().stroke(bubble, style: StrokeStyle(lineWidth: 32, lineJoin: .round))
+                Bubble().stroke(ink, style: StrokeStyle(lineWidth: 32, lineJoin: .round))
                 Beat()
-                    .stroke(pulse, style: StrokeStyle(lineWidth: dark ? 60 : 56, lineCap: .round, lineJoin: .round))
+                    .stroke(teal, style: StrokeStyle(lineWidth: 56, lineCap: .round, lineJoin: .round))
                     .frame(width: 441, height: 256)
             }
             .frame(width: 585, height: 585)
@@ -78,6 +70,5 @@ MainActor.assumeIsolated {
     try! render(Icon(bleed: false)).write(to: URL(fileURLWithPath: "Resources/AppIcon.png"))
     let set = URL(fileURLWithPath: "ios/Assets.xcassets/AppIcon.appiconset")
     try! render(Icon()).write(to: set.appendingPathComponent("AppIcon.png"))
-    try! render(Icon(dark: true)).write(to: set.appendingPathComponent("AppIconDark.png"))
-    print("Wrote Resources/AppIcon.png and the two iPhone icons")
+    print("Wrote Resources/AppIcon.png and the iPhone icon")
 }

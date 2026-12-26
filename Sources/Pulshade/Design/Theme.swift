@@ -12,13 +12,11 @@ struct Theme: Identifiable, Equatable {
     var accent: Color { colors[0] }
     /// The accent as a filled shape (buttons, badges), with `Ink.onAccent` on top. Brighter than `accent` in Light.
     var fill: Color { ink.fill }
-    /// The bubble of the PULSHADE mark: dark on a light theme, white on a dark one, like the app's two icons.
-    var markBubble: Color { scheme == .light ? .hex(0x0D1117) : .white }
+    /// The bubble of the PULSHADE mark. The mark has two colours only, the app icon's: a dark bubble on a light theme, and
+    /// the same two swapped on a dark one, where a dark bubble wouldn't show.
+    var markBubble: Color { scheme == .light ? .hex(0x0D1117) : .hex(0x40E0D0) }
     /// The heartbeat in it.
-    var markPulse: LinearGradient {
-        LinearGradient(colors: scheme == .light ? [.hex(0x40E0D0), .hex(0x40E0D0)] : [.hex(0x40E0D0), .hex(0x6A78FF)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
+    var markPulse: Color { scheme == .light ? .hex(0x40E0D0) : .hex(0x0D1117) }
     /// The full palette, kept for the logo and onboarding artwork.
     var vivid: LinearGradient {
         LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
